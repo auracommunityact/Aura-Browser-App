@@ -37,4 +37,14 @@
     <string name="proceed_anyway">Proceed Anyway</string>
     <string name="incognito_badge">Incognito</string>
     <string name="about_description">Aura Browser is the official native Android web browser crafted by Aura Community ACT for speed, privacy, and intelligent web exploration.</string>
+    <string name="permission_dialog_header">Aura Browser • Website Permission</string>
+    <string name="permission_allow_this_visit">Allow this visit</string>
+    <string name="permission_allow_while_using">Allow while using this website</string>
+    <string name="permission_block">Block</string>
+    <string name="site_info_desc">Site information and permissions</string>
+    <string name="site_permissions_title">Website Permissions</string>
+    <string name="website_permissions_title">Website Permissions</string>
+    <string name="website_notifications_title">Website Notifications</string>
+    <string name="notification_center_title">Notifications</string>
+    <string name="notifications_desc">Open Aura Notification Center</string>
 </resources>

@@ -36,6 +36,17 @@ enum class HomeBackground(val displayName: String) {
     }
 }
 
+enum class NotificationLockScreenVisibility(val displayName: String) {
+    PUBLIC("Show full notification"),
+    PRIVATE("Hide sensitive content"),
+    SECRET("Don't show on lock screen");
+
+    companion object {
+        fun fromRaw(raw: String?): NotificationLockScreenVisibility =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: PRIVATE
+    }
+}
+
 data class BrowserPreferences(
     val searchEngine: SearchEngineType = SearchEngineType.GOOGLE,
     val themeMode: ThemeMode = ThemeMode.DARK,
@@ -48,7 +59,11 @@ data class BrowserPreferences(
     val showShortcutsOnHome: Boolean = true,
     val showBookmarksOnHome: Boolean = true,
     val downloadSubfolder: String = "Downloads/AuraBrowser",
-    val savedSessionUrls: List<String> = emptyList()
+    val savedSessionUrls: List<String> = emptyList(),
+    val websiteNotificationsEnabled: Boolean = true,
+    val notificationSoundEnabled: Boolean = true,
+    val notificationVibrationEnabled: Boolean = true,
+    val notificationLockScreenVisibility: NotificationLockScreenVisibility = NotificationLockScreenVisibility.PRIVATE
 )
 
 class SettingsRepository(private val context: Context) {
@@ -65,6 +80,10 @@ class SettingsRepository(private val context: Context) {
         val SHOW_BOOKMARKS = booleanPreferencesKey("show_bookmarks")
         val DOWNLOAD_SUBFOLDER = stringPreferencesKey("download_subfolder")
         val SAVED_SESSION_URLS = stringPreferencesKey("saved_session_urls")
+        val WEBSITE_NOTIFICATIONS_ENABLED = booleanPreferencesKey("website_notifications_enabled")
+        val NOTIFICATION_SOUND_ENABLED = booleanPreferencesKey("notification_sound_enabled")
+        val NOTIFICATION_VIBRATION_ENABLED = booleanPreferencesKey("notification_vibration_enabled")
+        val NOTIFICATION_LOCK_SCREEN = stringPreferencesKey("notification_lock_screen")
     }
 
     val preferencesFlow: Flow<BrowserPreferences> = context.auraDataStore.data.map { prefs ->
@@ -82,7 +101,11 @@ class SettingsRepository(private val context: Context) {
             showShortcutsOnHome = prefs[Keys.SHOW_SHORTCUTS] ?: true,
             showBookmarksOnHome = prefs[Keys.SHOW_BOOKMARKS] ?: true,
             downloadSubfolder = prefs[Keys.DOWNLOAD_SUBFOLDER] ?: "Downloads/AuraBrowser",
-            savedSessionUrls = sessionUrls
+            savedSessionUrls = sessionUrls,
+            websiteNotificationsEnabled = prefs[Keys.WEBSITE_NOTIFICATIONS_ENABLED] ?: true,
+            notificationSoundEnabled = prefs[Keys.NOTIFICATION_SOUND_ENABLED] ?: true,
+            notificationVibrationEnabled = prefs[Keys.NOTIFICATION_VIBRATION_ENABLED] ?: true,
+            notificationLockScreenVisibility = NotificationLockScreenVisibility.fromRaw(prefs[Keys.NOTIFICATION_LOCK_SCREEN])
         )
     }
 
@@ -128,6 +151,22 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setDownloadSubfolder(subfolder: String) {
         context.auraDataStore.edit { it[Keys.DOWNLOAD_SUBFOLDER] = subfolder }
+    }
+
+    suspend fun setWebsiteNotificationsEnabled(enabled: Boolean) {
+        context.auraDataStore.edit { it[Keys.WEBSITE_NOTIFICATIONS_ENABLED] = enabled }
+    }
+
+    suspend fun setNotificationSoundEnabled(enabled: Boolean) {
+        context.auraDataStore.edit { it[Keys.NOTIFICATION_SOUND_ENABLED] = enabled }
+    }
+
+    suspend fun setNotificationVibrationEnabled(enabled: Boolean) {
+        context.auraDataStore.edit { it[Keys.NOTIFICATION_VIBRATION_ENABLED] = enabled }
+    }
+
+    suspend fun setNotificationLockScreenVisibility(visibility: NotificationLockScreenVisibility) {
+        context.auraDataStore.edit { it[Keys.NOTIFICATION_LOCK_SCREEN] = visibility.name }
     }
 
     suspend fun saveNormalSessionUrls(urls: List<String>) {

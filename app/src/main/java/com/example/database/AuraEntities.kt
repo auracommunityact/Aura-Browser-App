@@ -52,3 +52,34 @@ data class ClosedTabEntity(
     val faviconUrl: String? = null,
     val closedAt: Long = System.currentTimeMillis()
 )
+
+@Entity(
+    tableName = "website_permissions",
+    indices = [Index(value = ["origin", "permissionType"], unique = true)]
+)
+data class WebsitePermissionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val origin: String,
+    val permissionType: String,
+    val permissionState: String,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+    val expiresAt: Long? = null,
+    val sessionOnly: Boolean = false
+)
+
+@Entity(
+    tableName = "website_notifications",
+    indices = [Index(value = ["origin"])]
+)
+data class WebsiteNotificationEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val origin: String,
+    val websiteName: String,
+    val faviconUrl: String? = null,
+    val title: String,
+    val message: String,
+    val targetUrl: String,
+    val timestamp: Long = System.currentTimeMillis(),
+    val isRead: Boolean = false
+)

@@ -44,9 +44,11 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Screenshot
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
@@ -109,6 +111,9 @@ fun BrowserScreen(
     onNewTab: (Boolean) -> Unit,
     onOpenLibrary: (LibrarySection) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenSiteSettings: () -> Unit,
+    onOpenNotificationCenter: () -> Unit,
+    unreadNotificationCount: Int,
     onOpenAiAssist: () -> Unit,
     onCapturePageForVisualLens: () -> Unit,
     onToggleFindInPage: (Boolean) -> Unit,
@@ -182,20 +187,27 @@ fun BrowserScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             val isHttps = SearchUrlResolver.isSecureUrl(tab.url)
-                            Icon(
-                                imageVector = when {
-                                    tab.isIncognito -> Icons.Filled.Shield
-                                    isHttps -> Icons.Filled.Lock
-                                    else -> Icons.Filled.LockOpen
-                                },
-                                contentDescription = if (isHttps) "Secure HTTPS" else "Connection status",
-                                tint = when {
-                                    tab.isIncognito -> AuraIncognitoAccent
-                                    isHttps -> AuraSecureGreen
-                                    else -> AuraWarningAmber
-                                },
-                                modifier = Modifier.size(16.dp)
-                            )
+                            IconButton(
+                                onClick = onOpenSiteSettings,
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .testTag("browser_site_info_button")
+                            ) {
+                                Icon(
+                                    imageVector = when {
+                                        tab.isIncognito -> Icons.Filled.Shield
+                                        isHttps -> Icons.Filled.Lock
+                                        else -> Icons.Filled.LockOpen
+                                    },
+                                    contentDescription = stringResource(R.string.site_info_desc),
+                                    tint = when {
+                                        tab.isIncognito -> AuraIncognitoAccent
+                                        isHttps -> AuraSecureGreen
+                                        else -> AuraWarningAmber
+                                    },
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
 
                             Box(
                                 modifier = Modifier.weight(1f),
@@ -614,6 +626,66 @@ fun BrowserScreen(
                                 onClick = {
                                     showOverflowMenu = false
                                     onOpenLibrary(LibrarySection.DOWNLOADS)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Site Settings & Permissions") },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Filled.Security,
+                                        contentDescription = null,
+                                        tint = AuraSecondaryBlue
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onOpenSiteSettings()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (unreadNotificationCount > 0) {
+                                            "Notifications ($unreadNotificationCount)"
+                                        } else {
+                                            stringResource(R.string.notification_center_title)
+                                        }
+                                    )
+                                },
+                                leadingIcon = { Icon(Icons.Filled.Notifications, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onOpenNotificationCenter()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Site Settings & Permissions") },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Filled.Security,
+                                        contentDescription = null,
+                                        tint = AuraSecondaryBlue
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onOpenSiteSettings()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (unreadNotificationCount > 0) {
+                                            "Notifications ($unreadNotificationCount)"
+                                        } else {
+                                            stringResource(R.string.notification_center_title)
+                                        }
+                                    )
+                                },
+                                leadingIcon = { Icon(Icons.Filled.Notifications, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onOpenNotificationCenter()
                                 }
                             )
                             DropdownMenuItem(

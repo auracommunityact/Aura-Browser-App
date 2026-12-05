@@ -41,6 +41,8 @@ object PrivacyManager {
         settings.allowUniversalAccessFromFileURLs = false
         settings.javaScriptCanOpenWindowsAutomatically = false
         settings.setSupportMultipleWindows(false)
+        settings.setGeolocationEnabled(true)
+        settings.loadsImagesAutomatically = true
         settings.builtInZoomControls = true
         settings.displayZoomControls = false
         settings.useWideViewPort = true
@@ -72,6 +74,55 @@ object PrivacyManager {
             webView,
             !isIncognito && preferences.acceptCookies && !preferences.blockThirdPartyCookies
         )
+    }
+
+    /**
+     * Applies per-origin content permissions (JavaScript, Images, Pop-ups) directly to a WebView.
+     */
+    fun applySiteContentPermissions(
+        webView: WebView,
+        permissions: Map<com.example.permissions.WebsitePermissionType, com.example.permissions.PermissionState>
+    ) {
+        val settings = webView.settings
+        val jsState = permissions[com.example.permissions.WebsitePermissionType.JAVASCRIPT]
+            ?: com.example.permissions.WebsitePermissionType.JAVASCRIPT.defaultState
+        val imagesState = permissions[com.example.permissions.WebsitePermissionType.IMAGES]
+            ?: com.example.permissions.WebsitePermissionType.IMAGES.defaultState
+        val popupsState = permissions[com.example.permissions.WebsitePermissionType.POPUPS]
+            ?: com.example.permissions.WebsitePermissionType.POPUPS.defaultState
+
+        settings.javaScriptEnabled = jsState != com.example.permissions.PermissionState.BLOCK
+        settings.loadsImagesAutomatically = imagesState != com.example.permissions.PermissionState.BLOCK
+        settings.javaScriptCanOpenWindowsAutomatically = popupsState == com.example.permissions.PermissionState.ALLOW
+    }
+
+    /**
+     * Clears cookies scoped specifically to the target origin without wiping unrelated websites.
+     */
+    fun clearSiteCookiesForOrigin(origin: String) {
+        val normalized = com.example.permissions.OriginNormalizer.normalizeOrigin(origin) ?: return
+        val host = com.example.permissions.OriginNormalizer.extractDisplayHost(normalized)
+        val cookieManager = CookieManager.getInstance()
+        val rawCookies = cookieManager.getCookie(normalized).orEmpty()
+        if (rawCookies.isNotBlank()) {
+            rawCookies.split(";").forEach { pair ->
+                val name = pair.substringBefore("=").trim()
+                if (name.isNotBlank()) {
+                    cookieManager.setCookie(normalized, "$name=; Max-Age=0; path=/")
+                    cookieManager.setCookie(normalized, "$name=; Max-Age=0; domain=$host; path=/")
+                    cookieManager.setCookie(normalized, "$name=; Max-Age=0; domain=.$host; path=/")
+                }
+            }
+            cookieManager.flush()
+        }
+    }
+
+    /**
+     * Clears WebStorage (localStorage, IndexedDB, WebSQL) scoped strictly to the target origin.
+     */
+    fun clearSiteDataForOrigin(origin: String) {
+        val normalized = com.example.permissions.OriginNormalizer.normalizeOrigin(origin) ?: return
+        WebStorage.getInstance().deleteOrigin(normalized)
     }
 
     fun clearIncognitoWebView(context: Context, webView: WebView) {

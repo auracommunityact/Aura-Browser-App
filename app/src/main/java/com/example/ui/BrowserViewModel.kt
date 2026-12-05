@@ -20,22 +20,37 @@ import com.example.database.BookmarkEntity
 import com.example.database.ClosedTabEntity
 import com.example.database.DownloadEntity
 import com.example.database.HistoryEntity
+import com.example.database.WebsiteNotificationEntity
+import com.example.database.WebsitePermissionEntity
 import com.example.downloads.AuraDownloadManager
 import com.example.history.HistoryRepository
 import com.example.navigation.AuraDestination
 import com.example.navigation.LibrarySection
+import com.example.notifications.WebNotificationCapabilities
+import com.example.notifications.WebsiteNotificationManager
+import com.example.permissions.AndroidPermissionChecker
+import com.example.permissions.AndroidPermissionStatus
+import com.example.permissions.OriginNormalizer
+import com.example.permissions.PendingPermissionPrompt
+import com.example.permissions.PermissionDecision
+import com.example.permissions.PermissionState
+import com.example.permissions.WebViewPermissionManager
+import com.example.permissions.WebsitePermissionRepository
+import com.example.permissions.WebsitePermissionType
 import com.example.privacy.ClearDataOptions
 import com.example.privacy.PrivacyManager
 import com.example.search.SearchEngineType
 import com.example.search.SearchUrlResolver
 import com.example.settings.BrowserPreferences
 import com.example.settings.HomeBackground
+import com.example.settings.NotificationLockScreenVisibility
 import com.example.settings.SettingsRepository
 import com.example.settings.ThemeMode
 import com.example.tabs.BrowserTab
 import com.example.tabs.TabManager
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -46,6 +61,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class QuickShortcut(
     val title: String,
@@ -82,7 +98,32 @@ class BrowserViewModel(
     private val settingsRepo = SettingsRepository(appContext)
     private val aiService = AuraAiService()
 
+    private val androidPermissionChecker = AndroidPermissionChecker(appContext)
+    val permissionRepository = WebsitePermissionRepository(database.websitePermissionDao())
+    val notificationManager = WebsiteNotificationManager(
+        context = appContext,
+        notificationDao = database.websiteNotificationDao(),
+        permissionRepository = permissionRepository,
+        androidChecker = androidPermissionChecker
+    )
+
     private var fileChooserLauncher: ((ValueCallback<Array<Uri>>, WebChromeClient.FileChooserParams?) -> Boolean)? = null
+    private var androidPermissionRequester: ((List<String>, (Map<String, Boolean>) -> Unit) -> Unit)? = null
+
+    val permissionManager = WebViewPermissionManager(
+        repository = permissionRepository,
+        androidChecker = androidPermissionChecker,
+        scope = viewModelScope,
+        onRequestAndroidPermissions = { perms, callback ->
+            val requester = androidPermissionRequester
+            if (requester != null) {
+                requester(perms, callback)
+            } else {
+                callback(perms.associateWith { androidPermissionChecker.isGranted(it) })
+            }
+        },
+        onStatusFeedback = { msg -> showMessage(msg) }
+    )
 
     val tabManager = TabManager(
         context = appContext,
@@ -107,19 +148,30 @@ class BrowserViewModel(
                 settingsRepo.saveNormalSessionUrls(normalUrls)
             }
         },
-        onDownloadRequested = { url, userAgent, contentDisposition, mimeType, isIncognito ->
-            viewModelScope.launch {
-                val result = downloadManager.enqueueDownload(
-                    url = url,
-                    userAgent = userAgent,
-                    contentDisposition = contentDisposition,
-                    mimeType = mimeType,
-                    isIncognito = isIncognito
-                )
-                result.onSuccess {
-                    showMessage("Downloading ${it.fileName}")
-                }.onFailure { err ->
-                    showMessage(err.localizedMessage ?: "Download could not be started")
+        onDownloadRequested = { tabId, url, userAgent, contentDisposition, mimeType, isIncognito ->
+            val pageOrigin = tabs.value.firstOrNull { it.id == tabId }?.url?.ifBlank { url } ?: url
+            val guessedFileName = android.webkit.URLUtil.guessFileName(url, contentDisposition, mimeType)
+            permissionManager.handleAutoDownloadRequest(
+                tabId = tabId,
+                rawOrigin = pageOrigin,
+                fileName = guessedFileName,
+                isIncognito = isIncognito
+            ) { allowed ->
+                if (allowed) {
+                    viewModelScope.launch {
+                        val result = downloadManager.enqueueDownload(
+                            url = url,
+                            userAgent = userAgent,
+                            contentDisposition = contentDisposition,
+                            mimeType = mimeType,
+                            isIncognito = isIncognito
+                        )
+                        result.onSuccess {
+                            showMessage("Downloading ${it.fileName}")
+                        }.onFailure { err ->
+                            showMessage(err.localizedMessage ?: "Download could not be started")
+                        }
+                    }
                 }
             }
         },
@@ -128,6 +180,82 @@ class BrowserViewModel(
                 callback.onReceiveValue(null)
                 false
             }
+        },
+        onWebPermissionRequest = { tabId, request, isIncognito ->
+            permissionManager.handleWebPermissionRequest(tabId, request, isIncognito)
+        },
+        onWebPermissionRequestCanceled = { tabId, request ->
+            permissionManager.handleWebPermissionRequestCanceled(tabId, request)
+        },
+        onGeolocationPrompt = { tabId, origin, callback, isIncognito ->
+            permissionManager.handleGeolocationPrompt(tabId, origin, callback, isIncognito)
+        },
+        onGeolocationHidePrompt = { tabId ->
+            permissionManager.handleGeolocationHidePrompt(tabId)
+        },
+        onOriginNavigated = { tabId, oldOrigin, newOrigin ->
+            permissionManager.onTabNavigated(tabId, oldOrigin, newOrigin)
+        },
+        onOriginReady = { tabId, webView, url, isIncognito ->
+            viewModelScope.launch {
+                val effective = permissionRepository.getEffectiveSitePermissions(url, tabId, isIncognito)
+                val notifState = effective[WebsitePermissionType.NOTIFICATIONS] ?: PermissionState.ASK
+                val effectiveNotif = if (preferences.value.websiteNotificationsEnabled) notifState else PermissionState.BLOCK
+                withContext(Dispatchers.Main) {
+                    PrivacyManager.applySiteContentPermissions(webView, effective)
+                    if (webView.settings.javaScriptEnabled && OriginNormalizer.isSecureOrigin(url)) {
+                        webView.evaluateJavascript(
+                            WebsiteNotificationManager.buildNotificationShimJs(effectiveNotif),
+                            null
+                        )
+                    }
+                }
+            }
+        },
+        onNotificationPermissionRequested = { tabId, webView, reqId, isIncognito ->
+            val authoritativeUrl = webView.url
+            permissionManager.handleWebsiteNotificationPermissionRequest(
+                tabId = tabId,
+                rawOrigin = authoritativeUrl,
+                isIncognito = isIncognito,
+                globalNotificationsEnabled = preferences.value.websiteNotificationsEnabled
+            ) { resolvedState ->
+                val jsState = when (resolvedState) {
+                    PermissionState.ALLOW -> "granted"
+                    PermissionState.BLOCK -> "denied"
+                    PermissionState.ASK -> "default"
+                }
+                webView.evaluateJavascript(
+                    "if(window.__auraResolveNotificationPermission){window.__auraResolveNotificationPermission('$reqId','$jsState');}",
+                    null
+                )
+            }
+        },
+        onWebsiteNotificationPosted = { tabId, webView, title, body, targetUrl, isIncognito ->
+            val authoritativeUrl = webView.url
+            val siteName = webView.title?.takeIf { it.isNotBlank() }
+                ?: OriginNormalizer.extractDisplayHost(authoritativeUrl.orEmpty())
+            viewModelScope.launch {
+                notificationManager.postWebsiteNotification(
+                    rawOrigin = authoritativeUrl,
+                    websiteName = siteName,
+                    title = title,
+                    body = body,
+                    rawTargetUrl = targetUrl,
+                    tabId = tabId,
+                    isIncognito = isIncognito,
+                    preferences = preferences.value
+                )
+            }
+        },
+        onTabSwitchedCallback = { previousTabId ->
+            permissionManager.onTabSwitched(previousTabId)
+        },
+        onTabClosedCallback = { tabId ->
+            permissionManager.onTabClosed(tabId)
+        },
+        onIncognitoSessionEnded = {
+            permissionRepository.clearIncognitoPermissions()
         }
     )
 
@@ -161,6 +289,29 @@ class BrowserViewModel(
         url.isNotBlank() && list.any { it.url == url }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), false)
 
+    // Website Permissions & Notification Center StateFlows
+    val activePermissionPrompt: StateFlow<PendingPermissionPrompt?> = permissionManager.activePrompt
+    val androidPermissionStatus: StateFlow<AndroidPermissionStatus> = permissionManager.androidStatus
+
+    val allWebsitePermissions: StateFlow<List<WebsitePermissionEntity>> = permissionRepository.allPersistentPermissions
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val incognitoWebsitePermissions: StateFlow<List<WebsitePermissionEntity>> = permissionRepository.incognitoPermissions
+
+    val websiteNotifications: StateFlow<List<WebsiteNotificationEntity>> = notificationManager.allNotifications
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val unreadNotificationCount: StateFlow<Int> = notificationManager.unreadCount
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), 0)
+
+    val webNotificationCapabilities: WebNotificationCapabilities = notificationManager.inspectCapabilities()
+
+    private val _isSiteSettingsSheetOpen = MutableStateFlow(false)
+    val isSiteSettingsSheetOpen: StateFlow<Boolean> = _isSiteSettingsSheetOpen.asStateFlow()
+
+    private val _activeSitePermissions = MutableStateFlow<Map<WebsitePermissionType, PermissionState>>(emptyMap())
+    val activeSitePermissions: StateFlow<Map<WebsitePermissionType, PermissionState>> = _activeSitePermissions.asStateFlow()
+
     private val _currentDestination = MutableStateFlow<AuraDestination>(AuraDestination.Home)
     val currentDestination: StateFlow<AuraDestination> = _currentDestination.asStateFlow()
 
@@ -187,6 +338,9 @@ class BrowserViewModel(
     val selectedAiImage: StateFlow<Bitmap?> = _selectedAiImage.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            permissionRepository.cleanupSessionAndExpiredOnStartup()
+        }
         observePreferencesForWebViews()
         startCloudSyncListeners()
     }
@@ -691,6 +845,249 @@ class BrowserViewModel(
         }
     }
 
+    // =========================================================================
+    // Website Permissions & Android Runtime Permissions Management
+    // =========================================================================
+
+    fun registerAndroidPermissionRequester(
+        requester: ((List<String>, (Map<String, Boolean>) -> Unit) -> Unit)?
+    ) {
+        androidPermissionRequester = requester
+    }
+
+    fun refreshAndroidPermissionStatus() {
+        permissionManager.refreshAndroidPermissionStatus()
+    }
+
+    fun submitPermissionDecision(promptId: String, decision: PermissionDecision) {
+        permissionManager.onUserDecision(promptId, decision)
+        refreshActiveSitePermissions()
+    }
+
+    fun requestAndroidPermissionsManually(permissions: List<String>) {
+        if (permissions.isEmpty()) return
+        val requester = androidPermissionRequester
+        if (requester != null) {
+            requester(permissions) { _ ->
+                permissionManager.refreshAndroidPermissionStatus()
+            }
+        } else {
+            openAndroidAppSettings()
+        }
+    }
+
+    fun openAndroidAppSettings() {
+        if (!androidPermissionChecker.openAppSettings()) {
+            showMessage("Unable to open Android app permission settings")
+        }
+    }
+
+    fun openSiteSettingsSheet() {
+        val tab = tabManager.getActiveTab() ?: return
+        if (tab.isHomePage || tab.url.isBlank()) {
+            showMessage("Open a website first to view site permissions")
+            return
+        }
+        refreshActiveSitePermissions()
+        _isSiteSettingsSheetOpen.value = true
+    }
+
+    fun closeSiteSettingsSheet() {
+        _isSiteSettingsSheetOpen.value = false
+    }
+
+    private fun refreshActiveSitePermissions() {
+        val tab = tabManager.getActiveTab() ?: return
+        if (tab.isHomePage || tab.url.isBlank()) return
+        viewModelScope.launch {
+            _activeSitePermissions.value = permissionRepository.getEffectiveSitePermissions(
+                rawOrigin = tab.url,
+                tabId = tab.id,
+                isIncognito = tab.isIncognito
+            )
+        }
+    }
+
+    fun setSitePermission(
+        origin: String,
+        type: WebsitePermissionType,
+        state: PermissionState,
+        isIncognito: Boolean = false
+    ) {
+        viewModelScope.launch {
+            if (type.requiresSecureOrigin && state == PermissionState.ALLOW && !OriginNormalizer.isSecureOrigin(origin)) {
+                showMessage("${type.displayName} requires a secure HTTPS connection")
+                return@launch
+            }
+            val active = tabManager.getActiveTab()
+            permissionRepository.setPermissionState(
+                rawOrigin = origin,
+                type = type,
+                state = state,
+                tabId = active?.id,
+                isIncognito = isIncognito
+            )
+            val updated = permissionRepository.getEffectiveSitePermissions(
+                rawOrigin = origin,
+                tabId = active?.id.orEmpty(),
+                isIncognito = isIncognito
+            )
+            if (active != null && !active.isHomePage && OriginNormalizer.isSameOrigin(active.url, origin)) {
+                _activeSitePermissions.value = updated
+            }
+            val requiresReload = type == WebsitePermissionType.JAVASCRIPT || type == WebsitePermissionType.IMAGES
+            withContext(Dispatchers.Main) {
+                tabManager.applySitePermissionsForOrigin(
+                    origin = origin,
+                    permissions = updated,
+                    reloadMatchingTabs = requiresReload
+                )
+            }
+            if (state == PermissionState.ALLOW) {
+                val missingOs = androidPermissionChecker.missingPermissionsFor(listOf(type))
+                if (missingOs.isNotEmpty()) {
+                    showMessage("Also grant Android ${type.displayName} permission in System Settings or when prompted")
+                }
+            }
+        }
+    }
+
+    fun resetSitePermissions(origin: String, isIncognito: Boolean = false) {
+        viewModelScope.launch {
+            permissionRepository.resetOrigin(origin, isIncognito)
+            val active = tabManager.getActiveTab()
+            val updated = permissionRepository.getEffectiveSitePermissions(
+                rawOrigin = origin,
+                tabId = active?.id.orEmpty(),
+                isIncognito = isIncognito
+            )
+            if (active != null && !active.isHomePage && OriginNormalizer.isSameOrigin(active.url, origin)) {
+                _activeSitePermissions.value = updated
+            }
+            withContext(Dispatchers.Main) {
+                tabManager.applySitePermissionsForOrigin(origin, updated, reloadMatchingTabs = false)
+            }
+            showMessage("Permissions reset for ${OriginNormalizer.extractDisplayHost(origin)}")
+        }
+    }
+
+    fun blockAllSitePermissions(origin: String, isIncognito: Boolean = false) {
+        viewModelScope.launch {
+            permissionRepository.blockAllForOrigin(origin, isIncognito)
+            val active = tabManager.getActiveTab()
+            val updated = permissionRepository.getEffectiveSitePermissions(
+                rawOrigin = origin,
+                tabId = active?.id.orEmpty(),
+                isIncognito = isIncognito
+            )
+            if (active != null && !active.isHomePage && OriginNormalizer.isSameOrigin(active.url, origin)) {
+                _activeSitePermissions.value = updated
+            }
+            withContext(Dispatchers.Main) {
+                tabManager.applySitePermissionsForOrigin(origin, updated, reloadMatchingTabs = true)
+            }
+            showMessage("Blocked all permissions for ${OriginNormalizer.extractDisplayHost(origin)}")
+        }
+    }
+
+    fun clearSiteCookies(origin: String) {
+        PrivacyManager.clearSiteCookiesForOrigin(origin)
+        showMessage("Cookies cleared for ${OriginNormalizer.extractDisplayHost(origin)}")
+    }
+
+    fun clearSiteData(origin: String) {
+        PrivacyManager.clearSiteDataForOrigin(origin)
+        PrivacyManager.clearSiteCookiesForOrigin(origin)
+        showMessage("Site data cleared for ${OriginNormalizer.extractDisplayHost(origin)}")
+    }
+
+    fun resetAllWebsitePermissions() {
+        viewModelScope.launch {
+            permissionRepository.resetAllPersistentPermissions()
+            refreshActiveSitePermissions()
+            showMessage("All website permissions reset to defaults")
+        }
+    }
+
+    // =========================================================================
+    // Website Notification Center & Notification Settings
+    // =========================================================================
+
+    fun openNotificationTargetUrl(url: String?, notificationId: Long? = null) {
+        if (notificationId != null) {
+            viewModelScope.launch {
+                notificationManager.markAsRead(notificationId)
+            }
+        }
+        if (url.isNullOrBlank() || !OriginNormalizer.isSafeNavigationUrl(url)) {
+            showMessage("Blocked unsafe notification link")
+            return
+        }
+        openUrl(url, inNewTab = false)
+    }
+
+    fun markNotificationRead(id: Long) {
+        viewModelScope.launch {
+            notificationManager.markAsRead(id)
+        }
+    }
+
+    fun markAllNotificationsRead() {
+        viewModelScope.launch {
+            notificationManager.markAllAsRead()
+            showMessage("All notifications marked as read")
+        }
+    }
+
+    fun deleteNotification(id: Long) {
+        viewModelScope.launch {
+            notificationManager.deleteNotification(id)
+        }
+    }
+
+    fun clearAllNotifications() {
+        viewModelScope.launch {
+            notificationManager.clearAllNotifications()
+            showMessage("Notification history cleared")
+        }
+    }
+
+    fun updateWebsiteNotificationsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.setWebsiteNotificationsEnabled(enabled)
+            notificationManager.ensureNotificationChannel(preferences.value.copy(websiteNotificationsEnabled = enabled))
+        }
+    }
+
+    fun updateNotificationSoundEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.setNotificationSoundEnabled(enabled)
+            notificationManager.ensureNotificationChannel(preferences.value.copy(notificationSoundEnabled = enabled))
+        }
+    }
+
+    fun updateNotificationVibrationEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.setNotificationVibrationEnabled(enabled)
+            notificationManager.ensureNotificationChannel(preferences.value.copy(notificationVibrationEnabled = enabled))
+        }
+    }
+
+    fun updateNotificationLockScreenVisibility(visibility: NotificationLockScreenVisibility) {
+        viewModelScope.launch {
+            settingsRepo.setNotificationLockScreenVisibility(visibility)
+            notificationManager.ensureNotificationChannel(
+                preferences.value.copy(notificationLockScreenVisibility = visibility)
+            )
+        }
+    }
+
+    fun openNotificationChannelSettings() {
+        if (!notificationManager.openChannelSettings()) {
+            showMessage("Unable to open Android notification channel settings")
+        }
+    }
+
     fun showMessage(msg: String) {
         _snackbarMessage.value = msg
     }
@@ -701,6 +1098,7 @@ class BrowserViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        permissionManager.revokeAllPending()
         tabManager.destroyAll()
     }
 }

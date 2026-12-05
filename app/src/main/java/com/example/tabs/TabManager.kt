@@ -3,11 +3,16 @@ package com.example.tabs
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.webkit.GeolocationPermissions
+import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import com.example.browser.AuraWebViewFactory
 import com.example.browser.WebViewEventCallbacks
+import com.example.permissions.OriginNormalizer
+import com.example.permissions.PermissionState
+import com.example.permissions.WebsitePermissionType
 import com.example.privacy.PrivacyManager
 import com.example.search.SearchUrlResolver
 import com.example.settings.BrowserPreferences
@@ -22,6 +27,7 @@ class TabManager(
     private val onClosedTabSaved: (title: String, url: String) -> Unit,
     private val onSessionChanged: (normalUrls: List<String>) -> Unit,
     private val onDownloadRequested: (
+        tabId: String,
         url: String,
         userAgent: String,
         contentDisposition: String,
@@ -31,9 +37,23 @@ class TabManager(
     private val onFileChooserRequested: (
         ValueCallback<Array<Uri>>,
         WebChromeClient.FileChooserParams?
-    ) -> Boolean
+    ) -> Boolean,
+    private val onWebPermissionRequest: (tabId: String, request: PermissionRequest, isIncognito: Boolean) -> Unit = { _, req, _ -> req.deny() },
+    private val onWebPermissionRequestCanceled: (tabId: String, request: PermissionRequest) -> Unit = { _, _ -> },
+    private val onGeolocationPrompt: (tabId: String, origin: String?, callback: GeolocationPermissions.Callback?, isIncognito: Boolean) -> Unit = { _, origin, cb, _ ->
+        if (origin != null) cb?.invoke(origin, false, false)
+    },
+    private val onGeolocationHidePrompt: (tabId: String) -> Unit = {},
+    private val onOriginNavigated: (tabId: String, oldOrigin: String?, newOrigin: String?) -> Unit = { _, _, _ -> },
+    private val onOriginReady: (tabId: String, webView: WebView, url: String, isIncognito: Boolean) -> Unit = { _, _, _, _ -> },
+    private val onNotificationPermissionRequested: (tabId: String, webView: WebView, reqId: String, isIncognito: Boolean) -> Unit = { _, _, _, _ -> },
+    private val onWebsiteNotificationPosted: (tabId: String, webView: WebView, title: String, body: String, targetUrl: String, isIncognito: Boolean) -> Unit = { _, _, _, _, _, _ -> },
+    private val onTabSwitchedCallback: (previousTabId: String?) -> Unit = {},
+    private val onTabClosedCallback: (tabId: String) -> Unit = {},
+    private val onIncognitoSessionEnded: () -> Unit = {}
 ) {
     private val webViews = LinkedHashMap<String, WebView>()
+    private val lastOriginsByTab = HashMap<String, String>()
     private var currentPreferences: BrowserPreferences = BrowserPreferences()
 
     private val _tabs = MutableStateFlow<List<BrowserTab>>(emptyList())
@@ -44,6 +64,14 @@ class TabManager(
 
     private val callbacks = object : WebViewEventCallbacks {
         override fun onPageStarted(tabId: String, url: String) {
+            val newOrigin = OriginNormalizer.normalizeOrigin(url)
+            val oldOrigin = lastOriginsByTab[tabId]
+            if (newOrigin != null) {
+                lastOriginsByTab[tabId] = newOrigin
+            }
+            if (oldOrigin != null && oldOrigin != newOrigin) {
+                onOriginNavigated(tabId, oldOrigin, newOrigin)
+            }
             updateTab(tabId) { tab ->
                 tab.copy(
                     url = url,
@@ -131,6 +159,7 @@ class TabManager(
             isIncognito: Boolean
         ) {
             this@TabManager.onDownloadRequested(
+                tabId,
                 url,
                 userAgent,
                 contentDisposition,
@@ -144,6 +173,51 @@ class TabManager(
             params: WebChromeClient.FileChooserParams?
         ): Boolean {
             return this@TabManager.onFileChooserRequested(callback, params)
+        }
+
+        override fun onPermissionRequest(tabId: String, request: PermissionRequest, isIncognito: Boolean) {
+            onWebPermissionRequest(tabId, request, isIncognito)
+        }
+
+        override fun onPermissionRequestCanceled(tabId: String, request: PermissionRequest) {
+            onWebPermissionRequestCanceled(tabId, request)
+        }
+
+        override fun onGeolocationPermissionsShowPrompt(
+            tabId: String,
+            origin: String?,
+            callback: GeolocationPermissions.Callback?,
+            isIncognito: Boolean
+        ) {
+            onGeolocationPrompt(tabId, origin, callback, isIncognito)
+        }
+
+        override fun onGeolocationPermissionsHidePrompt(tabId: String) {
+            onGeolocationHidePrompt(tabId)
+        }
+
+        override fun onOriginReady(tabId: String, webView: WebView, url: String, isIncognito: Boolean) {
+            this@TabManager.onOriginReady(tabId, webView, url, isIncognito)
+        }
+
+        override fun onNotificationPermissionRequested(
+            tabId: String,
+            webView: WebView,
+            reqId: String,
+            isIncognito: Boolean
+        ) {
+            this@TabManager.onNotificationPermissionRequested(tabId, webView, reqId, isIncognito)
+        }
+
+        override fun onWebsiteNotificationPosted(
+            tabId: String,
+            webView: WebView,
+            title: String,
+            body: String,
+            targetUrl: String,
+            isIncognito: Boolean
+        ) {
+            this@TabManager.onWebsiteNotificationPosted(tabId, webView, title, body, targetUrl, isIncognito)
         }
     }
 
@@ -213,7 +287,9 @@ class TabManager(
 
     fun selectTab(tabId: String) {
         if (_tabs.value.any { it.id == tabId }) {
-            _activeTabId.value?.let { previousId ->
+            val previousId = _activeTabId.value
+            if (previousId != null && previousId != tabId) {
+                onTabSwitchedCallback(previousId)
                 webViews[previousId]?.let { prevWv ->
                     val preview = AuraWebViewFactory.capturePreviewBitmap(prevWv)
                     if (preview != null) {
@@ -226,6 +302,14 @@ class TabManager(
     }
 
     fun loadUrlInTab(tabId: String, url: String) {
+        val oldOrigin = lastOriginsByTab[tabId]
+        val newOrigin = OriginNormalizer.normalizeOrigin(url)
+        if (oldOrigin != null && oldOrigin != newOrigin) {
+            onOriginNavigated(tabId, oldOrigin, newOrigin)
+        }
+        if (newOrigin != null) {
+            lastOriginsByTab[tabId] = newOrigin
+        }
         updateTab(tabId) {
             it.copy(
                 url = url,
@@ -240,6 +324,10 @@ class TabManager(
     }
 
     fun setTabHomePage(tabId: String) {
+        val oldOrigin = lastOriginsByTab.remove(tabId)
+        if (oldOrigin != null) {
+            onOriginNavigated(tabId, oldOrigin, null)
+        }
         webViews[tabId]?.stopLoading()
         updateTab(tabId) {
             it.copy(
@@ -249,6 +337,36 @@ class TabManager(
                 errorState = null,
                 pendingSslError = null
             )
+        }
+    }
+
+    fun applySitePermissionsForOrigin(
+        origin: String,
+        permissions: Map<WebsitePermissionType, PermissionState>,
+        reloadMatchingTabs: Boolean = false
+    ) {
+        val normalized = OriginNormalizer.normalizeOrigin(origin) ?: return
+        val notifState = permissions[WebsitePermissionType.NOTIFICATIONS] ?: PermissionState.ASK
+        val jsPerm = when (notifState) {
+            PermissionState.ALLOW -> "granted"
+            PermissionState.BLOCK -> "denied"
+            PermissionState.ASK -> "default"
+        }
+        _tabs.value.forEach { tab ->
+            if (!tab.isHomePage && OriginNormalizer.isSameOrigin(tab.url, normalized)) {
+                webViews[tab.id]?.let { wv ->
+                    PrivacyManager.applySiteContentPermissions(wv, permissions)
+                    if (wv.settings.javaScriptEnabled) {
+                        wv.evaluateJavascript(
+                            "if(window.__auraSetNotificationPermission){window.__auraSetNotificationPermission('$jsPerm');}",
+                            null
+                        )
+                    }
+                    if (reloadMatchingTabs) {
+                        wv.reload()
+                    }
+                }
+            }
         }
     }
 
@@ -357,6 +475,9 @@ class TabManager(
         if (index == -1) return
         val removed = list[index]
 
+        onTabClosedCallback(tabId)
+        lastOriginsByTab.remove(tabId)
+
         if (!removed.isIncognito && !removed.isHomePage && removed.url.isNotBlank()) {
             onClosedTabSaved(removed.title, removed.url)
         }
@@ -366,6 +487,7 @@ class TabManager(
         val remaining = list.filterNot { it.id == tabId }
         if (removed.isIncognito && remaining.none { it.isIncognito }) {
             PrivacyManager.endIncognitoSession(context)
+            onIncognitoSessionEnded()
         }
 
         if (remaining.isEmpty()) {
@@ -384,6 +506,8 @@ class TabManager(
     fun closeAllTabs(incognitoMode: Boolean) {
         val toClose = _tabs.value.filter { it.isIncognito == incognitoMode }
         toClose.forEach { tab ->
+            onTabClosedCallback(tab.id)
+            lastOriginsByTab.remove(tab.id)
             if (!tab.isIncognito && !tab.isHomePage && tab.url.isNotBlank()) {
                 onClosedTabSaved(tab.title, tab.url)
             }
@@ -391,6 +515,7 @@ class TabManager(
         }
         if (incognitoMode) {
             PrivacyManager.endIncognitoSession(context)
+            onIncognitoSessionEnded()
         }
         val remaining = _tabs.value.filter { it.isIncognito != incognitoMode }
         if (remaining.isEmpty()) {
@@ -433,6 +558,8 @@ class TabManager(
 
     fun destroyAll() {
         val hasIncognito = _tabs.value.any { it.isIncognito }
+        _tabs.value.forEach { onTabClosedCallback(it.id) }
+        lastOriginsByTab.clear()
         webViews.forEach { (id, wv) ->
             val isIncognito = _tabs.value.firstOrNull { it.id == id }?.isIncognito == true
             if (isIncognito) {
@@ -444,6 +571,7 @@ class TabManager(
         webViews.clear()
         if (hasIncognito) {
             PrivacyManager.endIncognitoSession(context)
+            onIncognitoSessionEnded()
         }
     }
 

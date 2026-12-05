@@ -89,3 +89,69 @@ interface ClosedTabDao {
     @Query("DELETE FROM closed_tabs")
     suspend fun clearAll()
 }
+
+@Dao
+interface WebsitePermissionDao {
+    @Query("SELECT * FROM website_permissions ORDER BY updatedAt DESC")
+    fun observeAll(): Flow<List<WebsitePermissionEntity>>
+
+    @Query("SELECT * FROM website_permissions WHERE origin = :origin ORDER BY permissionType ASC")
+    fun observeByOrigin(origin: String): Flow<List<WebsitePermissionEntity>>
+
+    @Query("SELECT * FROM website_permissions WHERE permissionType = :permissionType ORDER BY updatedAt DESC")
+    fun observeByType(permissionType: String): Flow<List<WebsitePermissionEntity>>
+
+    @Query("SELECT * FROM website_permissions WHERE origin = :origin AND permissionType = :permissionType LIMIT 1")
+    suspend fun getPermission(origin: String, permissionType: String): WebsitePermissionEntity?
+
+    @Query("SELECT * FROM website_permissions WHERE origin = :origin")
+    suspend fun getAllForOrigin(origin: String): List<WebsitePermissionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: WebsitePermissionEntity): Long
+
+    @Query("DELETE FROM website_permissions WHERE origin = :origin AND permissionType = :permissionType")
+    suspend fun deleteByOriginAndType(origin: String, permissionType: String)
+
+    @Query("DELETE FROM website_permissions WHERE origin = :origin")
+    suspend fun deleteByOrigin(origin: String)
+
+    @Query("DELETE FROM website_permissions WHERE sessionOnly = 1")
+    suspend fun deleteAllSessionOnly()
+
+    @Query("DELETE FROM website_permissions WHERE expiresAt IS NOT NULL AND expiresAt <= :now")
+    suspend fun deleteExpired(now: Long)
+
+    @Query("DELETE FROM website_permissions")
+    suspend fun clearAll()
+}
+
+@Dao
+interface WebsiteNotificationDao {
+    @Query("SELECT * FROM website_notifications ORDER BY timestamp DESC")
+    fun observeAll(): Flow<List<WebsiteNotificationEntity>>
+
+    @Query("SELECT COUNT(*) FROM website_notifications WHERE isRead = 0")
+    fun observeUnreadCount(): Flow<Int>
+
+    @Query("SELECT * FROM website_notifications WHERE origin = :origin ORDER BY timestamp DESC")
+    fun observeByOrigin(origin: String): Flow<List<WebsiteNotificationEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: WebsiteNotificationEntity): Long
+
+    @Query("UPDATE website_notifications SET isRead = 1 WHERE id = :id")
+    suspend fun markAsRead(id: Long)
+
+    @Query("UPDATE website_notifications SET isRead = 1")
+    suspend fun markAllAsRead()
+
+    @Query("DELETE FROM website_notifications WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM website_notifications WHERE origin = :origin")
+    suspend fun deleteByOrigin(origin: String)
+
+    @Query("DELETE FROM website_notifications")
+    suspend fun clearAll()
+}

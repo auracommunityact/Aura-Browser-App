@@ -7,6 +7,9 @@ import android.graphics.Canvas
 import android.net.Uri
 import android.net.http.SslError
 import android.view.ViewGroup
+import android.webkit.GeolocationPermissions
+import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
 import android.webkit.SslErrorHandler
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -14,6 +17,7 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.example.notifications.WebsiteNotificationManager
 import com.example.privacy.PrivacyManager
 import com.example.settings.BrowserPreferences
 import com.example.tabs.PendingSslError
@@ -39,6 +43,59 @@ interface WebViewEventCallbacks {
         callback: ValueCallback<Array<Uri>>,
         params: WebChromeClient.FileChooserParams?
     ): Boolean
+    fun onPermissionRequest(tabId: String, request: PermissionRequest, isIncognito: Boolean)
+    fun onPermissionRequestCanceled(tabId: String, request: PermissionRequest)
+    fun onGeolocationPermissionsShowPrompt(
+        tabId: String,
+        origin: String?,
+        callback: GeolocationPermissions.Callback?,
+        isIncognito: Boolean
+    )
+    fun onGeolocationPermissionsHidePrompt(tabId: String)
+    fun onOriginReady(tabId: String, webView: WebView, url: String, isIncognito: Boolean)
+    fun onNotificationPermissionRequested(
+        tabId: String,
+        webView: WebView,
+        reqId: String,
+        isIncognito: Boolean
+    )
+    fun onWebsiteNotificationPosted(
+        tabId: String,
+        webView: WebView,
+        title: String,
+        body: String,
+        targetUrl: String,
+        isIncognito: Boolean
+    )
+}
+
+/**
+ * Strictly scoped, hardened JavaScript bridge exposing ONLY Notification API delegation.
+ * Never trusts origins from JavaScript; always resolves authoritative webView.url on the main thread.
+ */
+private class ScopedNotificationBridge(
+    private val tabId: String,
+    private val webView: WebView,
+    private val isIncognito: Boolean,
+    private val callbacks: WebViewEventCallbacks
+) {
+    @JavascriptInterface
+    fun requestPermission(reqId: String?) {
+        val safeReqId = reqId?.take(32)?.filter { it.isLetterOrDigit() || it == '_' } ?: return
+        webView.post {
+            callbacks.onNotificationPermissionRequested(tabId, webView, safeReqId, isIncognito)
+        }
+    }
+
+    @JavascriptInterface
+    fun postNotification(title: String?, body: String?, targetUrl: String?) {
+        val safeTitle = title.orEmpty().take(140)
+        val safeBody = body.orEmpty().take(420)
+        val safeUrl = targetUrl.orEmpty().take(1024)
+        webView.post {
+            callbacks.onWebsiteNotificationPosted(tabId, webView, safeTitle, safeBody, safeUrl, isIncognito)
+        }
+    }
 }
 
 object AuraWebViewFactory {
@@ -65,6 +122,16 @@ object AuraWebViewFactory {
                 preferences = preferences,
                 isIncognito = isIncognito,
                 isDesktopMode = isDesktopMode
+            )
+
+            addJavascriptInterface(
+                ScopedNotificationBridge(
+                    tabId = tabId,
+                    webView = this,
+                    isIncognito = isIncognito,
+                    callbacks = callbacks
+                ),
+                WebsiteNotificationManager.BRIDGE_NAME
             )
 
             webViewClient = object : WebViewClient() {
@@ -103,6 +170,9 @@ object AuraWebViewFactory {
                     super.onPageStarted(view, url, favicon)
                     if (!url.isNullOrBlank()) {
                         callbacks.onPageStarted(tabId, url)
+                        if (view != null) {
+                            callbacks.onOriginReady(tabId, view, url, isIncognito)
+                        }
                     }
                     if (favicon != null) {
                         callbacks.onFaviconReceived(tabId, favicon)
@@ -112,6 +182,9 @@ object AuraWebViewFactory {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     val resolvedUrl = url.orEmpty()
+                    if (view != null && resolvedUrl.isNotBlank()) {
+                        callbacks.onOriginReady(tabId, view, resolvedUrl, isIncognito)
+                    }
                     val resolvedTitle = view?.title?.takeIf { it.isNotBlank() } ?: resolvedUrl
                     val preview = view?.let { capturePreviewBitmap(it) }
                     callbacks.onPageFinished(
@@ -191,6 +264,29 @@ object AuraWebViewFactory {
                 ): Boolean {
                     if (filePathCallback == null) return false
                     return callbacks.onFileChooserRequested(filePathCallback, fileChooserParams)
+                }
+
+                override fun onPermissionRequest(request: PermissionRequest?) {
+                    if (request != null) {
+                        callbacks.onPermissionRequest(tabId, request, isIncognito)
+                    }
+                }
+
+                override fun onPermissionRequestCanceled(request: PermissionRequest?) {
+                    if (request != null) {
+                        callbacks.onPermissionRequestCanceled(tabId, request)
+                    }
+                }
+
+                override fun onGeolocationPermissionsShowPrompt(
+                    origin: String?,
+                    callback: GeolocationPermissions.Callback?
+                ) {
+                    callbacks.onGeolocationPermissionsShowPrompt(tabId, origin, callback, isIncognito)
+                }
+
+                override fun onGeolocationPermissionsHidePrompt() {
+                    callbacks.onGeolocationPermissionsHidePrompt(tabId)
                 }
             }
 

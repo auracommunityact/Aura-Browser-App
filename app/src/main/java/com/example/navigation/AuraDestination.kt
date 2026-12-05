@@ -13,6 +13,9 @@ sealed interface AuraDestination {
     data object Tabs : AuraDestination
     data class Library(val initialSection: LibrarySection = LibrarySection.HISTORY) : AuraDestination
     data object Settings : AuraDestination
+    data object WebsitePermissions : AuraDestination
+    data object NotificationCenter : AuraDestination
+    data object NotificationSettings : AuraDestination
 }
 
 object AuraRoutes {
@@ -21,4 +24,7 @@ object AuraRoutes {
     const val ROUTE_TABS = "tabs"
     const val ROUTE_LIBRARY = "library"
     const val ROUTE_SETTINGS = "settings"
+    const val ROUTE_WEBSITE_PERMISSIONS = "website_permissions"
+    const val ROUTE_NOTIFICATION_CENTER = "notification_center"
+    const val ROUTE_NOTIFICATION_SETTINGS = "notification_settings"
 }

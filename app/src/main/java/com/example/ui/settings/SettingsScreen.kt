@@ -25,11 +25,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -94,6 +98,10 @@ fun SettingsScreen(
     onShowBookmarksOnHomeChanged: (Boolean) -> Unit,
     onClearBrowsingData: (ClearDataOptions) -> Unit,
     onOpenSystemDownloads: () -> Unit,
+    onOpenWebsitePermissions: () -> Unit,
+    onOpenNotificationSettings: () -> Unit,
+    onOpenNotificationCenter: () -> Unit,
+    unreadNotificationCount: Int,
     onSignOut: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -364,7 +372,15 @@ fun SettingsScreen(
                             checked = preferences.desktopModeDefault,
                             onCheckedChange = onDesktopModeDefaultChanged
                         )
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
+                        SettingsNavRow(
+                            icon = Icons.Filled.AdminPanelSettings,
+                            title = stringResource(R.string.website_permissions_title),
+                            subtitle = "Camera, microphone, location, JavaScript & Android OS access",
+                            onClick = onOpenWebsitePermissions,
+                            testTagName = "settings_website_permissions_row"
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
                         Button(
                             onClick = { showClearDataDialog = true },
                             colors = ButtonDefaults.buttonColors(containerColor = AuraDangerRed),
@@ -377,6 +393,35 @@ fun SettingsScreen(
                             Spacer(Modifier.width(8.dp))
                             Text(stringResource(R.string.clear_browsing_data))
                         }
+                    }
+                }
+
+                // Notifications
+                item {
+                    SettingsSectionCard(title = "Notifications") {
+                        SettingsNavRow(
+                            icon = Icons.Filled.NotificationsActive,
+                            title = stringResource(R.string.website_notifications_title),
+                            subtitle = if (preferences.websiteNotificationsEnabled) {
+                                "Enabled • Sound, vibration, lock screen & per-site rules"
+                            } else {
+                                "Disabled • Manage notification channels & website rules"
+                            },
+                            onClick = onOpenNotificationSettings,
+                            testTagName = "settings_website_notifications_row"
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        SettingsNavRow(
+                            icon = Icons.Filled.Notifications,
+                            title = "Aura Notification Center",
+                            subtitle = if (unreadNotificationCount > 0) {
+                                "$unreadNotificationCount unread website notifications"
+                            } else {
+                                "View and manage website notification history"
+                            },
+                            onClick = onOpenNotificationCenter,
+                            testTagName = "settings_notification_center_row"
+                        )
                     }
                 }
 
@@ -516,6 +561,58 @@ private fun SettingsSwitchRow(
         )
     }
 }
+
+@Composable
+private fun SettingsNavRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    testTagName: String
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.background,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTagName)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = AuraSecondaryBlue,
+                modifier = Modifier.size(22.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+
 
 @Composable
 private fun WallpaperOptionCard(

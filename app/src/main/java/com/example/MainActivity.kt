@@ -1,8 +1,10 @@
 package com.example
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.webkit.ValueCallback
@@ -15,7 +17,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -39,12 +40,20 @@ import com.example.cloud.AuraAiMode
 import com.example.cloud.AuraAuthManager
 import com.example.cloud.configureAppCheck
 import com.example.navigation.AuraDestination
+import com.example.notifications.WebsiteNotificationManager
+import com.example.permissions.OriginNormalizer
+import com.example.permissions.WebsitePermissionType
 import com.example.ui.BrowserViewModel
 import com.example.ui.auth.AuraAuthScreen
 import com.example.ui.browser.BrowserScreen
 import com.example.ui.components.AuraAiSheet
 import com.example.ui.home.HomeScreen
 import com.example.ui.library.LibraryScreen
+import com.example.ui.notifications.NotificationCenterScreen
+import com.example.ui.notifications.NotificationSettingsScreen
+import com.example.ui.permissions.SiteSettingsSheet
+import com.example.ui.permissions.WebsitePermissionDialog
+import com.example.ui.permissions.WebsitePermissionsScreen
 import com.example.ui.settings.SettingsScreen
 import com.example.ui.tabs.TabManagerScreen
 import com.example.ui.theme.AuraBrowserTheme
@@ -52,11 +61,13 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.flow.MutableStateFlow
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
 
     private var activeViewModel: BrowserViewModel? = null
+    private val pendingNotificationUrl = MutableStateFlow<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -64,12 +75,25 @@ class MainActivity : ComponentActivity() {
         // STEP 1: Configure Firebase App Check with launch Intent BEFORE any UI, ViewModels, or Firebase operations.
         configureAppCheck(this, intent)
 
+        extractSafeNotificationUrl(intent)?.let { pendingNotificationUrl.value = it }
+
         enableEdgeToEdge()
 
         setContent {
+            val notifUrl by pendingNotificationUrl.collectAsStateWithLifecycle()
             AuraBrowserRoot(
+                pendingNotificationUrl = notifUrl,
+                onConsumeNotificationUrl = { pendingNotificationUrl.value = null },
                 onBindViewModel = { vm -> activeViewModel = vm }
             )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractSafeNotificationUrl(intent)?.let { safeUrl ->
+            pendingNotificationUrl.value = safeUrl
         }
     }
 
@@ -81,11 +105,20 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         activeViewModel?.tabManager?.onResume()
+        activeViewModel?.refreshAndroidPermissionStatus()
+    }
+
+    private fun extractSafeNotificationUrl(intent: Intent?): String? {
+        if (intent?.action != WebsiteNotificationManager.ACTION_OPEN_WEBSITE_NOTIFICATION) return null
+        val candidate = intent.getStringExtra(WebsiteNotificationManager.EXTRA_NOTIFICATION_URL)
+        return candidate?.takeIf { OriginNormalizer.isSafeNavigationUrl(it) }
     }
 }
 
 @Composable
 private fun AuraBrowserRoot(
+    pendingNotificationUrl: String?,
+    onConsumeNotificationUrl: () -> Unit,
     onBindViewModel: (BrowserViewModel?) -> Unit
 ) {
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
@@ -113,6 +146,8 @@ private fun AuraBrowserRoot(
         key(uid) {
             AuthenticatedAuraBrowser(
                 currentUser = user,
+                pendingNotificationUrl = pendingNotificationUrl,
+                onConsumeNotificationUrl = onConsumeNotificationUrl,
                 onBindViewModel = onBindViewModel
             )
         }
@@ -122,6 +157,8 @@ private fun AuraBrowserRoot(
 @Composable
 private fun AuthenticatedAuraBrowser(
     currentUser: FirebaseUser,
+    pendingNotificationUrl: String?,
+    onConsumeNotificationUrl: () -> Unit,
     onBindViewModel: (BrowserViewModel?) -> Unit
 ) {
     val context = LocalContext.current
@@ -145,6 +182,13 @@ private fun AuthenticatedAuraBrowser(
         onDispose { onBindViewModel(null) }
     }
 
+    LaunchedEffect(pendingNotificationUrl) {
+        if (!pendingNotificationUrl.isNullOrBlank()) {
+            viewModel.openNotificationTargetUrl(pendingNotificationUrl)
+            onConsumeNotificationUrl()
+        }
+    }
+
     val tabs by viewModel.tabs.collectAsStateWithLifecycle()
     val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
     val activeTabId by viewModel.activeTabId.collectAsStateWithLifecycle()
@@ -164,6 +208,15 @@ private fun AuthenticatedAuraBrowser(
     val aiUiState by viewModel.aiUiState.collectAsStateWithLifecycle()
     val selectedAiImage by viewModel.selectedAiImage.collectAsStateWithLifecycle()
 
+    // Permission & Notification Center States
+    val activePermissionPrompt by viewModel.activePermissionPrompt.collectAsStateWithLifecycle()
+    val androidPermissionStatus by viewModel.androidPermissionStatus.collectAsStateWithLifecycle()
+    val savedWebsitePermissions by viewModel.allWebsitePermissions.collectAsStateWithLifecycle()
+    val websiteNotifications by viewModel.websiteNotifications.collectAsStateWithLifecycle()
+    val unreadNotificationCount by viewModel.unreadNotificationCount.collectAsStateWithLifecycle()
+    val isSiteSettingsSheetOpen by viewModel.isSiteSettingsSheetOpen.collectAsStateWithLifecycle()
+    val activeSitePermissions by viewModel.activeSitePermissions.collectAsStateWithLifecycle()
+
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(snackbarMessage) {
@@ -171,6 +224,35 @@ private fun AuthenticatedAuraBrowser(
         if (!msg.isNullOrBlank()) {
             snackbarHostState.showSnackbar(msg)
             viewModel.consumeMessage()
+        }
+    }
+
+    // Real Android Runtime Permissions Launcher (Level A) via Activity Result APIs
+    var pendingAndroidPermCallback by remember { mutableStateOf<((Map<String, Boolean>) -> Unit)?>(null) }
+    val androidPermissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        val cb = pendingAndroidPermCallback
+        pendingAndroidPermCallback = null
+        viewModel.refreshAndroidPermissionStatus()
+        cb?.invoke(result)
+    }
+
+    DisposableEffect(viewModel, androidPermissionsLauncher) {
+        viewModel.registerAndroidPermissionRequester { permissions, callback ->
+            pendingAndroidPermCallback?.invoke(emptyMap())
+            pendingAndroidPermCallback = callback
+            try {
+                androidPermissionsLauncher.launch(permissions.toTypedArray())
+            } catch (_: Exception) {
+                pendingAndroidPermCallback = null
+                callback(emptyMap())
+            }
+        }
+        onDispose {
+            pendingAndroidPermCallback?.invoke(emptyMap())
+            pendingAndroidPermCallback = null
+            viewModel.registerAndroidPermissionRequester(null)
         }
     }
 
@@ -278,6 +360,8 @@ private fun AuthenticatedAuraBrowser(
                             onOpenTabs = { viewModel.navigateTo(AuraDestination.Tabs) },
                             onOpenIncognitoTab = { viewModel.openNewTab(isIncognito = true) },
                             onOpenLibrary = { section -> viewModel.navigateTo(AuraDestination.Library(section)) },
+                            onOpenNotificationCenter = { viewModel.navigateTo(AuraDestination.NotificationCenter) },
+                            unreadNotificationCount = unreadNotificationCount,
                             onOpenSettings = { viewModel.navigateTo(AuraDestination.Settings) },
                             onOpenAiAssist = { mode -> viewModel.openAiSheet(mode) }
                         )
@@ -303,6 +387,9 @@ private fun AuthenticatedAuraBrowser(
                                 onNewTab = { incognito -> viewModel.openNewTab(incognito) },
                                 onOpenLibrary = { section -> viewModel.navigateTo(AuraDestination.Library(section)) },
                                 onOpenSettings = { viewModel.navigateTo(AuraDestination.Settings) },
+                                onOpenSiteSettings = { viewModel.openSiteSettingsSheet() },
+                                onOpenNotificationCenter = { viewModel.navigateTo(AuraDestination.NotificationCenter) },
+                                unreadNotificationCount = unreadNotificationCount,
                                 onOpenAiAssist = { viewModel.openAiSheet(AuraAiMode.WEB_SEARCH) },
                                 onCapturePageForVisualLens = { viewModel.captureActivePageForVisualLens() },
                                 onToggleFindInPage = { viewModel.toggleFindInPage(it) },
@@ -365,6 +452,10 @@ private fun AuthenticatedAuraBrowser(
                             onShowBookmarksOnHomeChanged = { viewModel.updateShowBookmarksOnHome(it) },
                             onClearBrowsingData = { viewModel.clearBrowsingData(it) },
                             onOpenSystemDownloads = { viewModel.openSystemDownloads() },
+                            onOpenWebsitePermissions = { viewModel.navigateTo(AuraDestination.WebsitePermissions) },
+                            onOpenNotificationSettings = { viewModel.navigateTo(AuraDestination.NotificationSettings) },
+                            onOpenNotificationCenter = { viewModel.navigateTo(AuraDestination.NotificationCenter) },
+                            unreadNotificationCount = unreadNotificationCount,
                             onSignOut = {
                                 AuraAuthManager.signOut(
                                     credentialManager = credentialManager,
@@ -374,8 +465,112 @@ private fun AuthenticatedAuraBrowser(
                             onBack = { viewModel.returnToMainView() }
                         )
                     }
+
+                    AuraDestination.WebsitePermissions -> {
+                        WebsitePermissionsScreen(
+                            androidStatus = androidPermissionStatus,
+                            savedPermissions = savedWebsitePermissions,
+                            onRequestAndroidPermissions = { viewModel.requestAndroidPermissionsManually(it) },
+                            onOpenAndroidAppSettings = { viewModel.openAndroidAppSettings() },
+                            onUpdateWebsitePermission = { origin, type, state ->
+                                viewModel.setSitePermission(origin, type, state, isIncognito = false)
+                            },
+                            onResetOriginPermissions = { origin ->
+                                viewModel.resetSitePermissions(origin, isIncognito = false)
+                            },
+                            onResetAllPermissions = { viewModel.resetAllWebsitePermissions() },
+                            onBack = { viewModel.navigateTo(AuraDestination.Settings) }
+                        )
+                    }
+
+                    AuraDestination.NotificationCenter -> {
+                        NotificationCenterScreen(
+                            notifications = websiteNotifications,
+                            unreadCount = unreadNotificationCount,
+                            onOpenNotification = { item ->
+                                viewModel.openNotificationTargetUrl(item.targetUrl, item.id)
+                            },
+                            onMarkRead = { viewModel.markNotificationRead(it) },
+                            onMarkAllRead = { viewModel.markAllNotificationsRead() },
+                            onDeleteNotification = { viewModel.deleteNotification(it) },
+                            onClearAll = { viewModel.clearAllNotifications() },
+                            onOpenNotificationSettings = { viewModel.navigateTo(AuraDestination.NotificationSettings) },
+                            onBack = { viewModel.returnToMainView() }
+                        )
+                    }
+
+                    AuraDestination.NotificationSettings -> {
+                        NotificationSettingsScreen(
+                            preferences = preferences,
+                            androidStatus = androidPermissionStatus,
+                            capabilities = viewModel.webNotificationCapabilities,
+                            savedPermissions = savedWebsitePermissions,
+                            onToggleWebsiteNotifications = { viewModel.updateWebsiteNotificationsEnabled(it) },
+                            onToggleSound = { viewModel.updateNotificationSoundEnabled(it) },
+                            onToggleVibration = { viewModel.updateNotificationVibrationEnabled(it) },
+                            onSelectLockScreenVisibility = { viewModel.updateNotificationLockScreenVisibility(it) },
+                            onRequestAndroidNotificationPermission = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    viewModel.requestAndroidPermissionsManually(listOf(Manifest.permission.POST_NOTIFICATIONS))
+                                } else {
+                                    viewModel.openAndroidAppSettings()
+                                }
+                            },
+                            onOpenNotificationChannelSettings = { viewModel.openNotificationChannelSettings() },
+                            onUpdateSiteNotificationPermission = { origin, state ->
+                                viewModel.setSitePermission(
+                                    origin = origin,
+                                    type = WebsitePermissionType.NOTIFICATIONS,
+                                    state = state,
+                                    isIncognito = false
+                                )
+                            },
+                            onClearNotificationHistory = { viewModel.clearAllNotifications() },
+                            onOpenNotificationCenter = { viewModel.navigateTo(AuraDestination.NotificationCenter) },
+                            onBack = { viewModel.navigateTo(AuraDestination.Settings) }
+                        )
+                    }
                 }
             }
+        }
+
+        // Custom Aura Browser Website Permission Dialog (Level B)
+        activePermissionPrompt?.let { prompt ->
+            WebsitePermissionDialog(
+                prompt = prompt,
+                onDecision = { decision ->
+                    viewModel.submitPermissionDecision(prompt.id, decision)
+                }
+            )
+        }
+
+        // Website Settings Dashboard (Site Information Sheet)
+        val currentTab = activeTab
+        if (isSiteSettingsSheetOpen && currentTab != null && !currentTab.isHomePage && currentTab.url.isNotBlank()) {
+            val origin = OriginNormalizer.normalizeOrigin(currentTab.url) ?: currentTab.url
+            SiteSettingsSheet(
+                tab = currentTab,
+                sitePermissions = activeSitePermissions,
+                androidStatus = androidPermissionStatus,
+                onChangePermission = { type, state ->
+                    viewModel.setSitePermission(
+                        origin = origin,
+                        type = type,
+                        state = state,
+                        isIncognito = currentTab.isIncognito
+                    )
+                },
+                onResetSitePermissions = {
+                    viewModel.resetSitePermissions(origin, isIncognito = currentTab.isIncognito)
+                },
+                onBlockAllSitePermissions = {
+                    viewModel.blockAllSitePermissions(origin, isIncognito = currentTab.isIncognito)
+                },
+                onClearSiteCookies = { viewModel.clearSiteCookies(origin) },
+                onClearSiteData = { viewModel.clearSiteData(origin) },
+                onOpenGlobalPermissions = { viewModel.navigateTo(AuraDestination.WebsitePermissions) },
+                onDismiss = { viewModel.closeSiteSettingsSheet() }
+            )
         }
 
         if (isAiSheetOpen) {
