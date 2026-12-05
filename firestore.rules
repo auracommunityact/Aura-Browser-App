@@ -1,0 +1,126 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidBookmark(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+             data.url is string && data.url.size() >= 1 && data.url.size() <= 2048 &&
+             data.folder is string && data.folder.size() >= 1 && data.folder.size() <= 60 &&
+             (!('faviconUrl' in data) || data.faviconUrl == null || (data.faviconUrl is string && data.faviconUrl.size() <= 2048)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidHistoryItem(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 300 &&
+             data.url is string && data.url.size() >= 1 && data.url.size() <= 2048 &&
+             (!('faviconUrl' in data) || data.faviconUrl == null || (data.faviconUrl is string && data.faviconUrl.size() <= 2048)) &&
+             data.visitCount is int && data.visitCount >= 1 && data.visitCount <= 100000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPreferences(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.searchEngine is string && data.searchEngine in ['GOOGLE', 'DUCKDUCKGO', 'BING', 'BRAVE'] &&
+             data.themeMode is string && data.themeMode in ['DARK', 'LIGHT', 'SYSTEM'] &&
+             data.homeBackground is string && data.homeBackground in ['MIDNIGHT', 'AURORA_MESH', 'ORBITAL_HORIZON', 'OBSIDIAN_GRADIENT'] &&
+             data.httpsOnly is bool &&
+             data.blockThirdPartyCookies is bool &&
+             data.desktopModeDefault is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      match /bookmarks/{bookmarkId} {
+        allow get: if isOwner(userId) && isValidId(bookmarkId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(bookmarkId) &&
+                         incoming().keys().hasAll(['userId', 'title', 'url', 'folder', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'url', 'folder', 'faviconUrl', 'createdAt', 'updatedAt']) &&
+                         isValidBookmark(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(bookmarkId) &&
+                         isValidBookmark(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'url', 'folder', 'faviconUrl', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(bookmarkId);
+      }
+
+      match /history/{historyId} {
+        allow get: if isOwner(userId) && isValidId(historyId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(historyId) &&
+                         incoming().keys().hasAll(['userId', 'title', 'url', 'visitCount', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'url', 'faviconUrl', 'visitCount', 'createdAt', 'updatedAt']) &&
+                         isValidHistoryItem(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(historyId) &&
+                         isValidHistoryItem(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'url', 'faviconUrl', 'visitCount', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(historyId);
+      }
+
+      match /preferences/{prefId} {
+        allow get: if isOwner(userId) && prefId == 'browser';
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         prefId == 'browser' &&
+                         incoming().keys().hasAll([
+                           'userId', 'searchEngine', 'themeMode', 'homeBackground',
+                           'httpsOnly', 'blockThirdPartyCookies', 'desktopModeDefault',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'searchEngine', 'themeMode', 'homeBackground',
+                           'httpsOnly', 'blockThirdPartyCookies', 'desktopModeDefault',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidPreferences(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         prefId == 'browser' &&
+                         isValidPreferences(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'searchEngine', 'themeMode', 'homeBackground',
+                           'httpsOnly', 'blockThirdPartyCookies', 'desktopModeDefault',
+                           'updatedAt'
+                         ]);
+        allow delete: if isOwner(userId) && prefId == 'browser';
+      }
+    }
+  }
+}

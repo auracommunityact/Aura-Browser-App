@@ -1,0 +1,153 @@
+{
+  "entities": {
+    "CloudBookmark": {
+      "title": "CloudBookmark",
+      "description": "A user bookmark synced across devices in Aura Browser.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID matching request.auth.uid."
+        },
+        "title": {
+          "type": "string",
+          "description": "Display title of the bookmarked website (1-200 chars)."
+        },
+        "url": {
+          "type": "string",
+          "description": "Target website URL (1-2048 chars)."
+        },
+        "folder": {
+          "type": "string",
+          "description": "Bookmark folder category (1-60 chars)."
+        },
+        "faviconUrl": {
+          "type": "string",
+          "description": "Optional favicon URL for the bookmark (max 2048 chars)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "title", "url", "folder", "createdAt", "updatedAt"]
+    },
+    "CloudHistoryItem": {
+      "title": "CloudHistoryItem",
+      "description": "A synced normal-mode browsing history entry for a user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID matching request.auth.uid."
+        },
+        "title": {
+          "type": "string",
+          "description": "Page title (1-300 chars)."
+        },
+        "url": {
+          "type": "string",
+          "description": "Visited URL (1-2048 chars)."
+        },
+        "faviconUrl": {
+          "type": "string",
+          "description": "Optional favicon URL (max 2048 chars)."
+        },
+        "visitCount": {
+          "type": "integer",
+          "description": "Number of visits to this URL (1-100000)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "title", "url", "visitCount", "createdAt", "updatedAt"]
+    },
+    "CloudPreferences": {
+      "title": "CloudPreferences",
+      "description": "User browser settings synced across devices.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID matching request.auth.uid."
+        },
+        "searchEngine": {
+          "type": "string",
+          "enum": ["GOOGLE", "DUCKDUCKGO", "BING", "BRAVE"],
+          "description": "Selected default search engine."
+        },
+        "themeMode": {
+          "type": "string",
+          "enum": ["DARK", "LIGHT", "SYSTEM"],
+          "description": "Selected visual theme mode."
+        },
+        "homeBackground": {
+          "type": "string",
+          "enum": ["MIDNIGHT", "AURORA_MESH", "ORBITAL_HORIZON", "OBSIDIAN_GRADIENT"],
+          "description": "Selected home wallpaper style."
+        },
+        "httpsOnly": {
+          "type": "boolean",
+          "description": "Whether HTTPS-First upgrade is enabled."
+        },
+        "blockThirdPartyCookies": {
+          "type": "boolean",
+          "description": "Whether third-party cookies are blocked."
+        },
+        "desktopModeDefault": {
+          "type": "boolean",
+          "description": "Whether desktop user agent is enabled by default."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "searchEngine",
+        "themeMode",
+        "homeBackground",
+        "httpsOnly",
+        "blockThirdPartyCookies",
+        "desktopModeDefault",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/bookmarks/{bookmarkId}": {
+      "schema": { "$ref": "#/entities/CloudBookmark" },
+      "description": "Per-user synced Aura Browser bookmarks."
+    },
+    "/users/{userId}/history/{historyId}": {
+      "schema": { "$ref": "#/entities/CloudHistoryItem" },
+      "description": "Per-user synced normal browsing history (never includes Incognito)."
+    },
+    "/users/{userId}/preferences/{prefId}": {
+      "schema": { "$ref": "#/entities/CloudPreferences" },
+      "description": "Per-user synced Aura Browser preferences document."
+    }
+  }
+}

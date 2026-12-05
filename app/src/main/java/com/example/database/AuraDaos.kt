@@ -1,0 +1,91 @@
+package com.example.database
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface HistoryDao {
+    @Query("SELECT * FROM history ORDER BY visitedAt DESC")
+    fun observeAll(): Flow<List<HistoryEntity>>
+
+    @Query("SELECT * FROM history ORDER BY visitedAt DESC LIMIT :limit")
+    fun observeRecent(limit: Int): Flow<List<HistoryEntity>>
+
+    @Query("SELECT * FROM history WHERE title LIKE '%' || :query || '%' OR url LIKE '%' || :query || '%' ORDER BY visitedAt DESC")
+    fun search(query: String): Flow<List<HistoryEntity>>
+
+    @Query("SELECT * FROM history WHERE url = :url LIMIT 1")
+    suspend fun getByUrl(url: String): HistoryEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: HistoryEntity): Long
+
+    @Query("DELETE FROM history WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM history")
+    suspend fun clearAll()
+}
+
+@Dao
+interface BookmarkDao {
+    @Query("SELECT * FROM bookmarks ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<BookmarkEntity>>
+
+    @Query("SELECT * FROM bookmarks WHERE url = :url LIMIT 1")
+    suspend fun getByUrl(url: String): BookmarkEntity?
+
+    @Query("SELECT EXISTS(SELECT 1 FROM bookmarks WHERE url = :url)")
+    fun observeIsBookmarked(url: String): Flow<Boolean>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(bookmark: BookmarkEntity): Long
+
+    @Query("DELETE FROM bookmarks WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM bookmarks WHERE url = :url")
+    suspend fun deleteByUrl(url: String)
+
+    @Query("DELETE FROM bookmarks")
+    suspend fun clearAll()
+}
+
+@Dao
+interface DownloadDao {
+    @Query("SELECT * FROM downloads ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<DownloadEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(item: DownloadEntity): Long
+
+    @Query("UPDATE downloads SET status = :status, localPath = :localPath WHERE systemDownloadId = :systemDownloadId")
+    suspend fun updateStatus(systemDownloadId: Long, status: String, localPath: String)
+
+    @Query("DELETE FROM downloads WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM downloads")
+    suspend fun clearAll()
+}
+
+@Dao
+interface ClosedTabDao {
+    @Query("SELECT * FROM closed_tabs ORDER BY closedAt DESC LIMIT 30")
+    fun observeAll(): Flow<List<ClosedTabEntity>>
+
+    @Query("SELECT * FROM closed_tabs ORDER BY closedAt DESC LIMIT 1")
+    suspend fun getLatest(): ClosedTabEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(item: ClosedTabEntity): Long
+
+    @Query("DELETE FROM closed_tabs WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM closed_tabs")
+    suspend fun clearAll()
+}
