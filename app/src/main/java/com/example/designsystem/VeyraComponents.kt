@@ -111,15 +111,15 @@ fun VeyraLogoMark(
     Surface(
         modifier = modifier.size(size),
         shape = RoundedCornerShape(cornerRadius),
-        color = VeyraMidnightNavy,
+        color = Color.Black,
         border = if (showBorder) {
-            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
         } else {
             null
         }
     ) {
         Image(
-            painter = painterResource(id = R.drawable.img_veyra_launcher_fg_1796539823521),
+            painter = painterResource(id = R.drawable.img_veyra_logo),
             contentDescription = "VEYRA Browser Logo",
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()

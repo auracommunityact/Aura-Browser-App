@@ -140,7 +140,7 @@ fun AuraBrandEmblem(
     Surface(
         modifier = modifier.size(size),
         shape = RoundedCornerShape(size * 0.28f),
-        color = AuraBackgroundDark,
+        color = Color.Black,
         border = BorderStroke(
             width = 1.5.dp,
             brush = Brush.linearGradient(listOf(AuraSecondaryBlue, AuraPrimaryBlue))
@@ -148,7 +148,7 @@ fun AuraBrandEmblem(
         shadowElevation = 8.dp
     ) {
         Image(
-            painter = painterResource(id = R.drawable.img_veyra_launcher_fg_1796539823521),
+            painter = painterResource(id = R.drawable.img_veyra_logo),
             contentDescription = stringResource(R.string.app_name),
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()

@@ -6,6 +6,6 @@
         android:gravity="center">
         <bitmap
             android:gravity="fill"
-            android:src="@drawable/img_veyra_launcher_fg_1796539823521" />
+            android:src="@drawable/img_veyra_logo" />
     </item>
 </layer-list>
