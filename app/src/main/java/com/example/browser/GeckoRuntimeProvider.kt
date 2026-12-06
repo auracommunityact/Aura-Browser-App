@@ -14,7 +14,7 @@ import org.mozilla.geckoview.StorageController
 
 data class GeckoEngineInfo(
     val engineName: String = "Mozilla GeckoView",
-    val version: String = "161.0.20261130185826",
+    val version: String = "153.0.20260810162159",
     val runtimeInitialized: Boolean = false,
     val trackingProtectionActive: Boolean = true,
     val httpsOnlyActive: Boolean = true,
@@ -37,7 +37,7 @@ data class GeckoEngineInfo(
 object GeckoRuntimeProvider {
 
     private const val TAG = "GeckoRuntimeProvider"
-    const val GECKOVIEW_VERSION = "161.0.20261130185826"
+    const val GECKOVIEW_VERSION = "153.0.20260810162159"
 
     @Volatile
     private var runtime: GeckoRuntime? = null

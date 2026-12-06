@@ -411,7 +411,7 @@ class VeyraWebAuthnAndPasskeyTest {
 
     @Test
     fun geckoRuntimeSettings_enablesLoginAutofillWebManifestAndUsesUpgradedGeckoView() {
-        assertEquals("161.0.20261130185826", GeckoRuntimeProvider.GECKOVIEW_VERSION)
+        assertEquals("153.0.20260810162159", GeckoRuntimeProvider.GECKOVIEW_VERSION)
         val settings = GeckoRuntimeProvider.buildRuntimeSettings(BrowserPreferences())
         assertTrue(settings.loginAutofillEnabled)
         assertTrue(settings.webManifestEnabled)
