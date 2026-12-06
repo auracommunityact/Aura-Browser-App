@@ -47,4 +47,14 @@
     <string name="website_notifications_title">Website Notifications</string>
     <string name="notification_center_title">Notifications</string>
     <string name="notifications_desc">Open Aura Notification Center</string>
+    <string name="open_in_custom_tab">Open in Chrome Custom Tab</string>
+    <string name="google_oauth_title">Google Sign-In Requires Secure Browser Tab</string>
+    <string name="google_oauth_body">Google blocks sign-in inside embedded WebViews for account security. Opening this website in a Chrome Custom Tab lets you sign in securely with Google.</string>
+    <string name="google_oauth_cookie_notice">Note: Chrome Custom Tabs uses its own cookie store separate from Aura WebView tabs. To stay signed in while browsing this website, open the website itself in a Chrome Custom Tab.</string>
+    <string name="google_oauth_open_site_custom_tab">Open Website in Custom Tab</string>
+    <string name="google_oauth_open_auth_custom_tab">Open Sign-In Page Only</string>
+    <string name="popup_window_title">Sign-In Window</string>
+    <string name="close_popup_desc">Close popup window</string>
+    <string name="js_dialog_ok">OK</string>
+    <string name="js_dialog_cancel">Cancel</string>
 </resources>

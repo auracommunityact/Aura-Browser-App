@@ -36,6 +36,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.browser.WebAuthDetector
 import com.example.cloud.AuraAiMode
 import com.example.cloud.AuraAuthManager
 import com.example.cloud.configureAppCheck
@@ -43,9 +44,13 @@ import com.example.navigation.AuraDestination
 import com.example.notifications.WebsiteNotificationManager
 import com.example.permissions.OriginNormalizer
 import com.example.permissions.WebsitePermissionType
+import com.example.privacy.PrivacyManager
 import com.example.ui.BrowserViewModel
 import com.example.ui.auth.AuraAuthScreen
 import com.example.ui.browser.BrowserScreen
+import com.example.ui.browser.GoogleOAuthPromptDialog
+import com.example.ui.browser.JsWebDialog
+import com.example.ui.browser.PopupWebViewOverlay
 import com.example.ui.components.AuraAiSheet
 import com.example.ui.home.HomeScreen
 import com.example.ui.library.LibraryScreen
@@ -68,6 +73,7 @@ class MainActivity : ComponentActivity() {
 
     private var activeViewModel: BrowserViewModel? = null
     private val pendingNotificationUrl = MutableStateFlow<String?>(null)
+    private val pendingOAuthCallbackUri = MutableStateFlow<Uri?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -76,14 +82,18 @@ class MainActivity : ComponentActivity() {
         configureAppCheck(this, intent)
 
         extractSafeNotificationUrl(intent)?.let { pendingNotificationUrl.value = it }
+        extractOAuthCallbackUri(intent)?.let { pendingOAuthCallbackUri.value = it }
 
         enableEdgeToEdge()
 
         setContent {
             val notifUrl by pendingNotificationUrl.collectAsStateWithLifecycle()
+            val oauthCallback by pendingOAuthCallbackUri.collectAsStateWithLifecycle()
             AuraBrowserRoot(
                 pendingNotificationUrl = notifUrl,
                 onConsumeNotificationUrl = { pendingNotificationUrl.value = null },
+                pendingOAuthCallbackUri = oauthCallback,
+                onConsumeOAuthCallbackUri = { pendingOAuthCallbackUri.value = null },
                 onBindViewModel = { vm -> activeViewModel = vm }
             )
         }
@@ -95,11 +105,19 @@ class MainActivity : ComponentActivity() {
         extractSafeNotificationUrl(intent)?.let { safeUrl ->
             pendingNotificationUrl.value = safeUrl
         }
+        extractOAuthCallbackUri(intent)?.let { oauthUri ->
+            pendingOAuthCallbackUri.value = oauthUri
+        }
     }
 
     override fun onPause() {
         super.onPause()
         activeViewModel?.tabManager?.onPause()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        PrivacyManager.flushCookies()
     }
 
     override fun onResume() {
@@ -113,12 +131,20 @@ class MainActivity : ComponentActivity() {
         val candidate = intent.getStringExtra(WebsiteNotificationManager.EXTRA_NOTIFICATION_URL)
         return candidate?.takeIf { OriginNormalizer.isSafeNavigationUrl(it) }
     }
+
+    private fun extractOAuthCallbackUri(intent: Intent?): Uri? {
+        if (intent?.action != Intent.ACTION_VIEW) return null
+        val data = intent.data ?: return null
+        return data.takeIf { WebAuthDetector.isAppOAuthCallbackUri(it) }
+    }
 }
 
 @Composable
 private fun AuraBrowserRoot(
     pendingNotificationUrl: String?,
     onConsumeNotificationUrl: () -> Unit,
+    pendingOAuthCallbackUri: Uri?,
+    onConsumeOAuthCallbackUri: () -> Unit,
     onBindViewModel: (BrowserViewModel?) -> Unit
 ) {
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
@@ -148,6 +174,8 @@ private fun AuraBrowserRoot(
                 currentUser = user,
                 pendingNotificationUrl = pendingNotificationUrl,
                 onConsumeNotificationUrl = onConsumeNotificationUrl,
+                pendingOAuthCallbackUri = pendingOAuthCallbackUri,
+                onConsumeOAuthCallbackUri = onConsumeOAuthCallbackUri,
                 onBindViewModel = onBindViewModel
             )
         }
@@ -159,6 +187,8 @@ private fun AuthenticatedAuraBrowser(
     currentUser: FirebaseUser,
     pendingNotificationUrl: String?,
     onConsumeNotificationUrl: () -> Unit,
+    pendingOAuthCallbackUri: Uri?,
+    onConsumeOAuthCallbackUri: () -> Unit,
     onBindViewModel: (BrowserViewModel?) -> Unit
 ) {
     val context = LocalContext.current
@@ -189,6 +219,13 @@ private fun AuthenticatedAuraBrowser(
         }
     }
 
+    LaunchedEffect(pendingOAuthCallbackUri) {
+        if (pendingOAuthCallbackUri != null) {
+            viewModel.handleOAuthCallbackUri(pendingOAuthCallbackUri)
+            onConsumeOAuthCallbackUri()
+        }
+    }
+
     val tabs by viewModel.tabs.collectAsStateWithLifecycle()
     val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
     val activeTabId by viewModel.activeTabId.collectAsStateWithLifecycle()
@@ -216,6 +253,11 @@ private fun AuthenticatedAuraBrowser(
     val unreadNotificationCount by viewModel.unreadNotificationCount.collectAsStateWithLifecycle()
     val isSiteSettingsSheetOpen by viewModel.isSiteSettingsSheetOpen.collectAsStateWithLifecycle()
     val activeSitePermissions by viewModel.activeSitePermissions.collectAsStateWithLifecycle()
+
+    // Web Auth, Popup Windows & JS Dialogs
+    val activePopupWindow by viewModel.activePopupWindow.collectAsStateWithLifecycle()
+    val pendingGoogleOAuthPrompt by viewModel.pendingGoogleOAuthPrompt.collectAsStateWithLifecycle()
+    val pendingJsDialog by viewModel.pendingJsDialog.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -256,7 +298,7 @@ private fun AuthenticatedAuraBrowser(
         }
     }
 
-    // Real Website File Upload Support (WebChromeClient.onShowFileChooser)
+    // Real Website File Upload Support (WebChromeClient.onShowFileChooser — single & multi-file, zero storage permissions)
     var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     val fileChooserLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -265,8 +307,17 @@ private fun AuthenticatedAuraBrowser(
         pendingFileCallback = null
         if (callback != null) {
             val uris = if (result.resultCode == Activity.RESULT_OK) {
-                WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
-                    ?: result.data?.data?.let { arrayOf(it) }
+                val data = result.data
+                val clipData = data?.clipData
+                when {
+                    clipData != null && clipData.itemCount > 0 -> {
+                        Array(clipData.itemCount) { idx -> clipData.getItemAt(idx).uri }
+                    }
+                    else -> {
+                        WebChromeClient.FileChooserParams.parseResult(result.resultCode, data)
+                            ?: data?.data?.let { arrayOf(it) }
+                    }
+                }
             } else {
                 null
             }
@@ -278,19 +329,23 @@ private fun AuthenticatedAuraBrowser(
         viewModel.registerFileChooserHandler { callback, params ->
             pendingFileCallback?.onReceiveValue(null)
             pendingFileCallback = callback
-            val chooserIntent = try {
-                params?.createIntent() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "*/*"
+            val allowMultiple = params?.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE
+            val acceptedMimeTypes = params?.acceptTypes
+                ?.map { it.trim() }
+                ?.filter { it.isNotBlank() && it.contains("/") }
+                .orEmpty()
+            val chooserIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = if (acceptedMimeTypes.size == 1) acceptedMimeTypes.first() else "*/*"
+                if (acceptedMimeTypes.size > 1) {
+                    putExtra(Intent.EXTRA_MIME_TYPES, acceptedMimeTypes.toTypedArray())
                 }
-            } catch (_: Exception) {
-                Intent(Intent.ACTION_GET_CONTENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "*/*"
+                if (allowMultiple) {
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                 }
             }
             try {
-                fileChooserLauncher.launch(chooserIntent)
+                fileChooserLauncher.launch(Intent.createChooser(chooserIntent, "Choose file to upload"))
                 true
             } catch (_: Exception) {
                 pendingFileCallback = null
@@ -395,7 +450,8 @@ private fun AuthenticatedAuraBrowser(
                                 onToggleFindInPage = { viewModel.toggleFindInPage(it) },
                                 onUpdateFindQuery = { viewModel.updateFindQuery(it) },
                                 onFindNext = { viewModel.findNextMatch(it) },
-                                onResolveSslError = { viewModel.resolveSslError(it) }
+                                onResolveSslError = { viewModel.resolveSslError(it) },
+                                onOpenInCustomTab = { viewModel.openActiveTabInCustomTab(context) }
                             )
                         }
                     }
@@ -585,6 +641,38 @@ private fun AuthenticatedAuraBrowser(
                 onSubmitQuery = { viewModel.runAiQuery(it) },
                 onOpenUrlInTab = { url -> viewModel.openUrl(url, inNewTab = true) },
                 onDismiss = { viewModel.closeAiSheet() }
+            )
+        }
+
+        // Live Popup WebView Overlay (preserves window.opener / postMessage for popup logins & OTP)
+        activePopupWindow?.let { popup ->
+            PopupWebViewOverlay(
+                popup = popup,
+                onNavigateBack = { viewModel.navigateBackInPopup() },
+                onClose = { viewModel.closeActivePopup() }
+            )
+        }
+
+        // Transparent Google OAuth / YouTube Google Login handoff to Chrome Custom Tab
+        pendingGoogleOAuthPrompt?.let { oauthPrompt ->
+            GoogleOAuthPromptDialog(
+                prompt = oauthPrompt,
+                onOpenWebsiteInCustomTab = {
+                    viewModel.openGoogleOAuthInCustomTab(context, openWebsiteRoot = true)
+                },
+                onOpenAuthUrlInCustomTab = {
+                    viewModel.openGoogleOAuthInCustomTab(context, openWebsiteRoot = false)
+                },
+                onDismiss = { viewModel.dismissGoogleOAuthPrompt() }
+            )
+        }
+
+        // Website JavaScript Alert / Confirm / Prompt Dialog (for signup, OTP, and password reset flows)
+        pendingJsDialog?.let { jsDialog ->
+            JsWebDialog(
+                dialog = jsDialog,
+                onConfirm = { promptVal -> viewModel.resolveJsDialog(confirmed = true, promptValue = promptVal) },
+                onCancel = { viewModel.resolveJsDialog(confirmed = false) }
             )
         }
     }

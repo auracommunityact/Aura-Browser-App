@@ -10,6 +10,10 @@ import android.webkit.WebView
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.bookmarks.BookmarkRepository
+import com.example.browser.CustomTabAuthLauncher
+import com.example.browser.OAuthCallbackResult
+import com.example.browser.OAuthPkceManager
+import com.example.browser.WebAuthDetector
 import com.example.cloud.AuraAiMode
 import com.example.cloud.AuraAiService
 import com.example.cloud.AuraAiUiState
@@ -46,7 +50,10 @@ import com.example.settings.HomeBackground
 import com.example.settings.NotificationLockScreenVisibility
 import com.example.settings.SettingsRepository
 import com.example.settings.ThemeMode
+import com.example.tabs.ActivePopupWindow
 import com.example.tabs.BrowserTab
+import com.example.tabs.PendingGoogleOAuthPrompt
+import com.example.tabs.PendingJsDialog
 import com.example.tabs.TabManager
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -97,6 +104,7 @@ class BrowserViewModel(
     private val downloadManager = AuraDownloadManager(appContext, database.downloadDao())
     private val settingsRepo = SettingsRepository(appContext)
     private val aiService = AuraAiService()
+    val oauthPkceManager = OAuthPkceManager()
 
     private val androidPermissionChecker = AndroidPermissionChecker(appContext)
     val permissionRepository = WebsitePermissionRepository(database.websitePermissionDao())
@@ -248,6 +256,36 @@ class BrowserViewModel(
                 )
             }
         },
+        onGoogleOAuthDetected = { tabId, oauthUrl, parentUrl, isFromPopup ->
+            val preferredSite = WebAuthDetector.resolvePreferredCustomTabSiteUrl(oauthUrl, parentUrl)
+            val isYouTube = WebAuthDetector.isYouTubeSignIn(oauthUrl, parentUrl)
+            val displayHost = OriginNormalizer.extractDisplayHost(preferredSite).ifBlank {
+                OriginNormalizer.extractDisplayHost(oauthUrl)
+            }
+            _pendingGoogleOAuthPrompt.value = PendingGoogleOAuthPrompt(
+                tabId = tabId,
+                oauthUrl = oauthUrl,
+                parentUrl = parentUrl,
+                preferredSiteUrl = preferredSite,
+                siteDisplayHost = displayHost,
+                isYouTube = isYouTube,
+                isFromPopup = isFromPopup
+            )
+        },
+        onOAuthCallbackRedirect = { _, callbackUri ->
+            handleOAuthCallbackUri(callbackUri)
+        },
+        onJsDialogRequested = { dialog ->
+            cancelPendingJsDialog()
+            _pendingJsDialog.value = dialog
+        },
+        onHttpAuthError = { _, _, statusCode ->
+            when (statusCode) {
+                401 -> showMessage("Authentication required (HTTP 401). Please sign in again.")
+                403 -> showMessage("Access denied by website (HTTP 403).")
+                in 500..599 -> showMessage("Website server error (HTTP $statusCode). Please retry.")
+            }
+        },
         onTabSwitchedCallback = { previousTabId ->
             permissionManager.onTabSwitched(previousTabId)
         },
@@ -261,6 +299,13 @@ class BrowserViewModel(
 
     val tabs: StateFlow<List<BrowserTab>> = tabManager.tabs
     val activeTabId: StateFlow<String?> = tabManager.activeTabId
+    val activePopupWindow: StateFlow<ActivePopupWindow?> = tabManager.activePopupWindow
+
+    private val _pendingGoogleOAuthPrompt = MutableStateFlow<PendingGoogleOAuthPrompt?>(null)
+    val pendingGoogleOAuthPrompt: StateFlow<PendingGoogleOAuthPrompt?> = _pendingGoogleOAuthPrompt.asStateFlow()
+
+    private val _pendingJsDialog = MutableStateFlow<PendingJsDialog?>(null)
+    val pendingJsDialog: StateFlow<PendingJsDialog?> = _pendingJsDialog.asStateFlow()
 
     val activeTab: StateFlow<BrowserTab?> = combine(tabs, activeTabId) { list, id ->
         list.firstOrNull { it.id == id } ?: list.firstOrNull()
@@ -1088,6 +1133,88 @@ class BrowserViewModel(
         }
     }
 
+    // =========================================================================
+    // Website Auth, Chrome Custom Tabs, Popup Windows & JS Dialogs
+    // =========================================================================
+
+    fun openUrlInCustomTab(launcherContext: Context, rawUrl: String) {
+        val result = CustomTabAuthLauncher.launchSecureTab(launcherContext, rawUrl)
+        result.onFailure { err ->
+            showMessage(err.localizedMessage ?: "Unable to open Chrome Custom Tab")
+        }
+    }
+
+    fun openActiveTabInCustomTab(launcherContext: Context) {
+        val url = activeTab.value?.url?.takeIf { it.isNotBlank() && !activeTab.value!!.isHomePage }
+        if (url == null) {
+            showMessage("Open a website first to launch it in a Chrome Custom Tab")
+            return
+        }
+        openUrlInCustomTab(launcherContext, url)
+    }
+
+    fun openGoogleOAuthInCustomTab(launcherContext: Context, openWebsiteRoot: Boolean) {
+        val prompt = _pendingGoogleOAuthPrompt.value ?: return
+        _pendingGoogleOAuthPrompt.value = null
+        val target = if (openWebsiteRoot) prompt.preferredSiteUrl else prompt.oauthUrl
+        openUrlInCustomTab(launcherContext, target)
+    }
+
+    fun dismissGoogleOAuthPrompt() {
+        _pendingGoogleOAuthPrompt.value = null
+    }
+
+    fun closeActivePopup() {
+        tabManager.closeActivePopup()
+    }
+
+    fun navigateBackInPopup(): Boolean = tabManager.navigateBackInPopup()
+
+    fun resolveJsDialog(confirmed: Boolean, promptValue: String? = null) {
+        val dialog = _pendingJsDialog.value ?: return
+        _pendingJsDialog.value = null
+        when (dialog) {
+            is PendingJsDialog.Alert -> if (confirmed) dialog.result.confirm() else dialog.result.cancel()
+            is PendingJsDialog.Confirm -> if (confirmed) dialog.result.confirm() else dialog.result.cancel()
+            is PendingJsDialog.Prompt -> {
+                if (confirmed) {
+                    dialog.result.confirm(promptValue.orEmpty())
+                } else {
+                    dialog.result.cancel()
+                }
+            }
+        }
+    }
+
+    private fun cancelPendingJsDialog() {
+        val existing = _pendingJsDialog.value ?: return
+        _pendingJsDialog.value = null
+        try {
+            when (existing) {
+                is PendingJsDialog.Alert -> existing.result.cancel()
+                is PendingJsDialog.Confirm -> existing.result.cancel()
+                is PendingJsDialog.Prompt -> existing.result.cancel()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun handleOAuthCallbackUri(callbackUri: Uri) {
+        when (val result = oauthPkceManager.validateCallback(callbackUri)) {
+            is OAuthCallbackResult.Success -> {
+                showMessage("Authentication callback verified securely.")
+                val returnUrl = result.returnPageUrl
+                if (!returnUrl.isNullOrBlank() && OriginNormalizer.isSafeNavigationUrl(returnUrl)) {
+                    openUrl(returnUrl, inNewTab = false)
+                }
+            }
+
+            is OAuthCallbackResult.Failure -> {
+                showMessage(result.userMessage)
+            }
+        }
+    }
+
     fun showMessage(msg: String) {
         _snackbarMessage.value = msg
     }
@@ -1098,6 +1225,7 @@ class BrowserViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        cancelPendingJsDialog()
         permissionManager.revokeAllPending()
         tabManager.destroyAll()
     }

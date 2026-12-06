@@ -7,6 +7,10 @@ import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewDatabase
+import com.example.browser.WebAuthDiagnostics
+import com.example.permissions.OriginNormalizer
+import com.example.permissions.PermissionState
+import com.example.permissions.WebsitePermissionType
 import com.example.settings.BrowserPreferences
 
 data class ClearDataOptions(
@@ -30,33 +34,47 @@ object PrivacyManager {
         isDesktopMode: Boolean
     ) {
         val settings = webView.settings
+
+        // Core web compatibility required for login, signup, OTP, and SPA auth flows
         settings.javaScriptEnabled = true
-        settings.domStorageEnabled = !isIncognito
+        settings.domStorageEnabled = true
+        @Suppress("DEPRECATION")
         settings.databaseEnabled = !isIncognito
+
+        // Strictly harden file & content access (never enable globally)
         settings.allowFileAccess = false
         settings.allowContentAccess = false
         @Suppress("DEPRECATION")
         settings.allowFileAccessFromFileURLs = false
         @Suppress("DEPRECATION")
         settings.allowUniversalAccessFromFileURLs = false
-        settings.javaScriptCanOpenWindowsAutomatically = false
-        settings.setSupportMultipleWindows(false)
+
+        // Enable real multi-window / popup support so WebChromeClient.onCreateWindow()
+        // preserves window.opener for login, SSO, OTP, and payment verification popups.
+        // Unsolicited non-gesture ad popups are filtered inside onCreateWindow().
+        settings.setSupportMultipleWindows(true)
+        settings.javaScriptCanOpenWindowsAutomatically = true
+
         settings.setGeolocationEnabled(true)
         settings.loadsImagesAutomatically = true
         settings.builtInZoomControls = true
         settings.displayZoomControls = false
         settings.useWideViewPort = true
         settings.loadWithOverviewMode = true
+
+        // Never enable MIXED_CONTENT_ALWAYS_ALLOW globally
         settings.mixedContentMode = if (preferences.httpsOnly) {
             WebSettings.MIXED_CONTENT_NEVER_ALLOW
         } else {
             WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         }
+
         settings.cacheMode = if (isIncognito) {
             WebSettings.LOAD_NO_CACHE
         } else {
             WebSettings.LOAD_DEFAULT
         }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             settings.safeBrowsingEnabled = true
         }
@@ -68,40 +86,63 @@ object PrivacyManager {
             "$defaultUa$MOBILE_USER_AGENT_SUFFIX"
         }
 
-        val cookieManager = CookieManager.getInstance()
-        cookieManager.setAcceptCookie(!isIncognito && preferences.acceptCookies)
-        cookieManager.setAcceptThirdPartyCookies(
-            webView,
-            !isIncognito && preferences.acceptCookies && !preferences.blockThirdPartyCookies
-        )
+        // CRITICAL FIX: CookieManager.setAcceptCookie() is process-global across all WebViews.
+        // Never disable global cookies just because an Incognito tab is created, otherwise
+        // every normal tab's login sessions break immediately.
+        try {
+            val cookieManager = CookieManager.getInstance()
+            if (!isIncognito) {
+                cookieManager.setAcceptCookie(preferences.acceptCookies)
+            }
+            cookieManager.setAcceptThirdPartyCookies(
+                webView,
+                !isIncognito && preferences.acceptCookies && !preferences.blockThirdPartyCookies
+            )
+        } catch (e: Exception) {
+            WebAuthDiagnostics.logCookieIssue("Failed to configure CookieManager: ${e.message}")
+        }
     }
 
     /**
-     * Applies per-origin content permissions (JavaScript, Images, Pop-ups) directly to a WebView.
+     * Persists in-memory WebView cookies to disk so normal login sessions survive app restarts.
+     */
+    fun flushCookies() {
+        try {
+            CookieManager.getInstance().flush()
+        } catch (e: Exception) {
+            WebAuthDiagnostics.logCookieIssue("Failed to flush cookies: ${e.message}")
+        }
+    }
+
+    /**
+     * Applies per-origin content permissions (JavaScript, Images) to a WebView.
+     * Note: Pop-up filtering is enforced inside WebChromeClient.onCreateWindow() so that
+     * user-initiated login/OAuth/OTP popups are never silently broken by default settings.
      */
     fun applySiteContentPermissions(
         webView: WebView,
-        permissions: Map<com.example.permissions.WebsitePermissionType, com.example.permissions.PermissionState>
+        permissions: Map<WebsitePermissionType, PermissionState>
     ) {
         val settings = webView.settings
-        val jsState = permissions[com.example.permissions.WebsitePermissionType.JAVASCRIPT]
-            ?: com.example.permissions.WebsitePermissionType.JAVASCRIPT.defaultState
-        val imagesState = permissions[com.example.permissions.WebsitePermissionType.IMAGES]
-            ?: com.example.permissions.WebsitePermissionType.IMAGES.defaultState
-        val popupsState = permissions[com.example.permissions.WebsitePermissionType.POPUPS]
-            ?: com.example.permissions.WebsitePermissionType.POPUPS.defaultState
+        val jsState = permissions[WebsitePermissionType.JAVASCRIPT]
+            ?: WebsitePermissionType.JAVASCRIPT.defaultState
+        val imagesState = permissions[WebsitePermissionType.IMAGES]
+            ?: WebsitePermissionType.IMAGES.defaultState
 
-        settings.javaScriptEnabled = jsState != com.example.permissions.PermissionState.BLOCK
-        settings.loadsImagesAutomatically = imagesState != com.example.permissions.PermissionState.BLOCK
-        settings.javaScriptCanOpenWindowsAutomatically = popupsState == com.example.permissions.PermissionState.ALLOW
+        settings.javaScriptEnabled = jsState != PermissionState.BLOCK
+        settings.loadsImagesAutomatically = imagesState != PermissionState.BLOCK
+        // Keep multiple windows enabled so WebChromeClient.onCreateWindow can selectively
+        // allow auth/user-gesture popups and block unsolicited popups per-origin.
+        settings.setSupportMultipleWindows(true)
+        settings.javaScriptCanOpenWindowsAutomatically = true
     }
 
     /**
      * Clears cookies scoped specifically to the target origin without wiping unrelated websites.
      */
     fun clearSiteCookiesForOrigin(origin: String) {
-        val normalized = com.example.permissions.OriginNormalizer.normalizeOrigin(origin) ?: return
-        val host = com.example.permissions.OriginNormalizer.extractDisplayHost(normalized)
+        val normalized = OriginNormalizer.normalizeOrigin(origin) ?: return
+        val host = OriginNormalizer.extractDisplayHost(normalized)
         val cookieManager = CookieManager.getInstance()
         val rawCookies = cookieManager.getCookie(normalized).orEmpty()
         if (rawCookies.isNotBlank()) {
@@ -121,24 +162,34 @@ object PrivacyManager {
      * Clears WebStorage (localStorage, IndexedDB, WebSQL) scoped strictly to the target origin.
      */
     fun clearSiteDataForOrigin(origin: String) {
-        val normalized = com.example.permissions.OriginNormalizer.normalizeOrigin(origin) ?: return
+        val normalized = OriginNormalizer.normalizeOrigin(origin) ?: return
         WebStorage.getInstance().deleteOrigin(normalized)
     }
 
     fun clearIncognitoWebView(context: Context, webView: WebView) {
         webView.stopLoading()
         webView.clearCache(true)
+        @Suppress("DEPRECATION")
         webView.clearFormData()
         webView.clearHistory()
         webView.clearMatches()
+        @Suppress("DEPRECATION")
         WebViewDatabase.getInstance(context).clearFormData()
+        @Suppress("DEPRECATION")
         WebViewDatabase.getInstance(context).clearHttpAuthUsernamePassword()
     }
 
     fun endIncognitoSession(context: Context) {
-        CookieManager.getInstance().removeSessionCookies(null)
-        CookieManager.getInstance().flush()
+        try {
+            val cookieManager = CookieManager.getInstance()
+            cookieManager.removeSessionCookies(null)
+            cookieManager.flush()
+        } catch (e: Exception) {
+            WebAuthDiagnostics.logCookieIssue("Failed to clear incognito session cookies: ${e.message}")
+        }
+        @Suppress("DEPRECATION")
         WebViewDatabase.getInstance(context).clearFormData()
+        @Suppress("DEPRECATION")
         WebViewDatabase.getInstance(context).clearHttpAuthUsernamePassword()
     }
 
@@ -165,7 +216,9 @@ object PrivacyManager {
         }
         if (options.clearSiteStorage) {
             WebStorage.getInstance().deleteAllData()
+            @Suppress("DEPRECATION")
             WebViewDatabase.getInstance(context).clearFormData()
+            @Suppress("DEPRECATION")
             WebViewDatabase.getInstance(context).clearHttpAuthUsernamePassword()
         }
         if (options.clearHistory) {

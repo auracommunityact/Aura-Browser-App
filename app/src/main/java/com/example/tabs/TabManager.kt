@@ -3,6 +3,7 @@ package com.example.tabs
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.view.ViewGroup
 import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
@@ -48,12 +49,23 @@ class TabManager(
     private val onOriginReady: (tabId: String, webView: WebView, url: String, isIncognito: Boolean) -> Unit = { _, _, _, _ -> },
     private val onNotificationPermissionRequested: (tabId: String, webView: WebView, reqId: String, isIncognito: Boolean) -> Unit = { _, _, _, _ -> },
     private val onWebsiteNotificationPosted: (tabId: String, webView: WebView, title: String, body: String, targetUrl: String, isIncognito: Boolean) -> Unit = { _, _, _, _, _, _ -> },
+    private val onGoogleOAuthDetected: (tabId: String, oauthUrl: String, parentUrl: String?, isFromPopup: Boolean) -> Unit = { _, _, _, _ -> },
+    private val onOAuthCallbackRedirect: (tabId: String, callbackUri: Uri) -> Unit = { _, _ -> },
+    private val onJsDialogRequested: (PendingJsDialog) -> Unit = { dialog ->
+        when (dialog) {
+            is PendingJsDialog.Alert -> dialog.result.cancel()
+            is PendingJsDialog.Confirm -> dialog.result.cancel()
+            is PendingJsDialog.Prompt -> dialog.result.cancel()
+        }
+    },
+    private val onHttpAuthError: (tabId: String, url: String, statusCode: Int) -> Unit = { _, _, _ -> },
     private val onTabSwitchedCallback: (previousTabId: String?) -> Unit = {},
     private val onTabClosedCallback: (tabId: String) -> Unit = {},
     private val onIncognitoSessionEnded: () -> Unit = {}
 ) {
     private val webViews = LinkedHashMap<String, WebView>()
     private val lastOriginsByTab = HashMap<String, String>()
+    private val popupsAllowedOrigins = HashSet<String>()
     private var currentPreferences: BrowserPreferences = BrowserPreferences()
 
     private val _tabs = MutableStateFlow<List<BrowserTab>>(emptyList())
@@ -61,6 +73,9 @@ class TabManager(
 
     private val _activeTabId = MutableStateFlow<String?>(null)
     val activeTabId: StateFlow<String?> = _activeTabId.asStateFlow()
+
+    private val _activePopupWindow = MutableStateFlow<ActivePopupWindow?>(null)
+    val activePopupWindow: StateFlow<ActivePopupWindow?> = _activePopupWindow.asStateFlow()
 
     private val callbacks = object : WebViewEventCallbacks {
         override fun onPageStarted(tabId: String, url: String) {
@@ -141,6 +156,10 @@ class TabManager(
             }
         }
 
+        override fun onHttpAuthError(tabId: String, url: String, statusCode: Int) {
+            this@TabManager.onHttpAuthError(tabId, url, statusCode)
+        }
+
         override fun onSslError(tabId: String, sslError: PendingSslError) {
             updateTab(tabId) { tab ->
                 tab.copy(
@@ -148,6 +167,70 @@ class TabManager(
                     pendingSslError = sslError
                 )
             }
+        }
+
+        override fun onRenderProcessCrashed(tabId: String) {
+            val tab = _tabs.value.firstOrNull { it.id == tabId } ?: return
+            destroyWebView(tabId, tab.isIncognito)
+            updateTab(tabId) {
+                it.copy(
+                    isLoading = false,
+                    errorState = WebErrorState(
+                        errorCode = -999,
+                        description = "This webpage renderer stopped unexpectedly. Tap Retry to reload safely.",
+                        failingUrl = it.url
+                    )
+                )
+            }
+        }
+
+        override fun onGoogleOAuthDetected(
+            tabId: String,
+            oauthUrl: String,
+            parentUrl: String?,
+            isFromPopup: Boolean
+        ) {
+            this@TabManager.onGoogleOAuthDetected(tabId, oauthUrl, parentUrl, isFromPopup)
+        }
+
+        override fun onOAuthCallbackRedirect(tabId: String, callbackUri: Uri) {
+            this@TabManager.onOAuthCallbackRedirect(tabId, callbackUri)
+        }
+
+        override fun onPopupWindowOpened(popup: ActivePopupWindow) {
+            closeActivePopup()
+            _activePopupWindow.value = popup
+        }
+
+        override fun onPopupWindowUpdated(
+            popupId: String,
+            url: String?,
+            title: String?,
+            progress: Int?,
+            isLoading: Boolean?
+        ) {
+            _activePopupWindow.update { current ->
+                if (current == null || current.id != popupId) {
+                    current
+                } else {
+                    current.copy(
+                        url = url ?: current.url,
+                        title = title?.takeIf { it.isNotBlank() } ?: current.title,
+                        progress = progress ?: current.progress,
+                        isLoading = isLoading ?: current.isLoading
+                    )
+                }
+            }
+        }
+
+        override fun onPopupWindowClosed(popupId: String) {
+            if (_activePopupWindow.value?.id == popupId) {
+                closeActivePopup()
+            }
+        }
+
+        override fun onJsDialogRequested(dialog: PendingJsDialog) {
+            this@TabManager.onJsDialogRequested(dialog)
         }
 
         override fun onDownloadRequested(
@@ -237,6 +320,15 @@ class TabManager(
                 )
             }
         }
+        _activePopupWindow.value?.let { popup ->
+            val parentTab = _tabs.value.firstOrNull { it.id == popup.parentTabId }
+            PrivacyManager.applySecureWebViewSettings(
+                webView = popup.webView,
+                preferences = preferences,
+                isIncognito = parentTab?.isIncognito == true,
+                isDesktopMode = parentTab?.isDesktopMode == true
+            )
+        }
     }
 
     fun getActiveTab(): BrowserTab? {
@@ -252,7 +344,11 @@ class TabManager(
                 tabId = tab.id,
                 isIncognito = tab.isIncognito,
                 isDesktopMode = tab.isDesktopMode,
-                preferences = currentPreferences,
+                preferencesProvider = { currentPreferences },
+                isPopupsAllowedForOrigin = { rawUrl ->
+                    val origin = OriginNormalizer.normalizeOrigin(rawUrl)
+                    origin != null && origin in popupsAllowedOrigins
+                },
                 callbacks = callbacks
             )
         }
@@ -260,26 +356,48 @@ class TabManager(
 
     fun allWebViews(): Collection<WebView> = webViews.values
 
+    fun closeActivePopup() {
+        val popup = _activePopupWindow.value ?: return
+        _activePopupWindow.value = null
+        try {
+            popup.webView.stopLoading()
+            (popup.webView.parent as? ViewGroup)?.removeView(popup.webView)
+            popup.webView.destroy()
+        } catch (_: Exception) {
+        }
+    }
+
+    fun navigateBackInPopup(): Boolean {
+        val popup = _activePopupWindow.value ?: return false
+        return if (popup.webView.canGoBack()) {
+            popup.webView.goBack()
+            true
+        } else {
+            closeActivePopup()
+            true
+        }
+    }
+
     fun createTab(
         initialUrl: String? = null,
         isIncognito: Boolean = false,
         switchToNewTab: Boolean = true
     ): BrowserTab {
-        val hasUrl = !initialUrl.isNullOrBlank()
+        val safeUrl = initialUrl?.takeIf { it.isNotBlank() }
         val tab = BrowserTab(
-            url = initialUrl.orEmpty(),
-            title = if (hasUrl) SearchUrlResolver.extractHost(initialUrl!!) else if (isIncognito) "Incognito Tab" else "New Tab",
+            url = safeUrl.orEmpty(),
+            title = if (safeUrl != null) SearchUrlResolver.extractHost(safeUrl) else if (isIncognito) "Incognito Tab" else "New Tab",
             isIncognito = isIncognito,
             isDesktopMode = currentPreferences.desktopModeDefault,
-            isHomePage = !hasUrl
+            isHomePage = safeUrl == null
         )
         _tabs.update { it + tab }
         if (switchToNewTab || _activeTabId.value == null) {
             _activeTabId.value = tab.id
         }
-        if (hasUrl) {
+        if (safeUrl != null) {
             val wv = getOrCreateWebView(tab.id)
-            wv?.loadUrl(initialUrl!!)
+            wv?.loadUrl(safeUrl)
         }
         if (!isIncognito) notifyNormalSessionChanged()
         return tab
@@ -289,6 +407,9 @@ class TabManager(
         if (_tabs.value.any { it.id == tabId }) {
             val previousId = _activeTabId.value
             if (previousId != null && previousId != tabId) {
+                if (_activePopupWindow.value?.parentTabId == previousId) {
+                    closeActivePopup()
+                }
                 onTabSwitchedCallback(previousId)
                 webViews[previousId]?.let { prevWv ->
                     val preview = AuraWebViewFactory.capturePreviewBitmap(prevWv)
@@ -302,6 +423,9 @@ class TabManager(
     }
 
     fun loadUrlInTab(tabId: String, url: String) {
+        if (_activePopupWindow.value?.parentTabId == tabId) {
+            closeActivePopup()
+        }
         val oldOrigin = lastOriginsByTab[tabId]
         val newOrigin = OriginNormalizer.normalizeOrigin(url)
         if (oldOrigin != null && oldOrigin != newOrigin) {
@@ -324,6 +448,9 @@ class TabManager(
     }
 
     fun setTabHomePage(tabId: String) {
+        if (_activePopupWindow.value?.parentTabId == tabId) {
+            closeActivePopup()
+        }
         val oldOrigin = lastOriginsByTab.remove(tabId)
         if (oldOrigin != null) {
             onOriginNavigated(tabId, oldOrigin, null)
@@ -346,6 +473,13 @@ class TabManager(
         reloadMatchingTabs: Boolean = false
     ) {
         val normalized = OriginNormalizer.normalizeOrigin(origin) ?: return
+        val popupsState = permissions[WebsitePermissionType.POPUPS] ?: WebsitePermissionType.POPUPS.defaultState
+        if (popupsState == PermissionState.ALLOW) {
+            popupsAllowedOrigins.add(normalized)
+        } else {
+            popupsAllowedOrigins.remove(normalized)
+        }
+
         val notifState = permissions[WebsitePermissionType.NOTIFICATIONS] ?: PermissionState.ASK
         val jsPerm = when (notifState) {
             PermissionState.ALLOW -> "granted"
@@ -406,8 +540,8 @@ class TabManager(
         val tab = _tabs.value.firstOrNull { it.id == tabId } ?: return
         updateTab(tabId) { it.copy(errorState = null, isLoading = true, progress = 15) }
         val wv = getOrCreateWebView(tabId)
-        if (!wv?.url.isNullOrBlank()) {
-            wv?.reload()
+        if (wv != null && !wv.url.isNullOrBlank()) {
+            wv.reload()
         } else if (tab.url.isNotBlank()) {
             wv?.loadUrl(tab.url)
         }
@@ -475,6 +609,9 @@ class TabManager(
         if (index == -1) return
         val removed = list[index]
 
+        if (_activePopupWindow.value?.parentTabId == tabId) {
+            closeActivePopup()
+        }
         onTabClosedCallback(tabId)
         lastOriginsByTab.remove(tabId)
 
@@ -504,6 +641,7 @@ class TabManager(
     }
 
     fun closeAllTabs(incognitoMode: Boolean) {
+        closeActivePopup()
         val toClose = _tabs.value.filter { it.isIncognito == incognitoMode }
         toClose.forEach { tab ->
             onTabClosedCallback(tab.id)
@@ -550,13 +688,17 @@ class TabManager(
 
     fun onPause() {
         webViews.values.forEach { it.onPause() }
+        _activePopupWindow.value?.webView?.onPause()
+        PrivacyManager.flushCookies()
     }
 
     fun onResume() {
         webViews.values.forEach { it.onResume() }
+        _activePopupWindow.value?.webView?.onResume()
     }
 
     fun destroyAll() {
+        closeActivePopup()
         val hasIncognito = _tabs.value.any { it.isIncognito }
         _tabs.value.forEach { onTabClosedCallback(it.id) }
         lastOriginsByTab.clear()
@@ -572,6 +714,8 @@ class TabManager(
         if (hasIncognito) {
             PrivacyManager.endIncognitoSession(context)
             onIncognitoSessionEnded()
+        } else {
+            PrivacyManager.flushCookies()
         }
     }
 
@@ -581,7 +725,7 @@ class TabManager(
                 PrivacyManager.clearIncognitoWebView(context, wv)
             }
             wv.stopLoading()
-            (wv.parent as? android.view.ViewGroup)?.removeView(wv)
+            (wv.parent as? ViewGroup)?.removeView(wv)
             wv.destroy()
         }
     }

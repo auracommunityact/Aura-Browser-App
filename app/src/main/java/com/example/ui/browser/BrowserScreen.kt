@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
@@ -119,7 +120,8 @@ fun BrowserScreen(
     onToggleFindInPage: (Boolean) -> Unit,
     onUpdateFindQuery: (String) -> Unit,
     onFindNext: (Boolean) -> Unit,
-    onResolveSslError: (Boolean) -> Unit
+    onResolveSslError: (Boolean) -> Unit,
+    onOpenInCustomTab: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -569,6 +571,20 @@ fun BrowserScreen(
                                 }
                             )
                             DropdownMenuItem(
+                                text = { Text(stringResource(R.string.open_in_custom_tab)) },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.OpenInNew,
+                                        contentDescription = null,
+                                        tint = AuraSecondaryBlue
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onOpenInCustomTab()
+                                }
+                            )
+                            DropdownMenuItem(
                                 text = { Text(stringResource(R.string.share_desc)) },
                                 leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
                                 onClick = {
@@ -626,36 +642,6 @@ fun BrowserScreen(
                                 onClick = {
                                     showOverflowMenu = false
                                     onOpenLibrary(LibrarySection.DOWNLOADS)
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Site Settings & Permissions") },
-                                leadingIcon = {
-                                    Icon(
-                                        Icons.Filled.Security,
-                                        contentDescription = null,
-                                        tint = AuraSecondaryBlue
-                                    )
-                                },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    onOpenSiteSettings()
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        if (unreadNotificationCount > 0) {
-                                            "Notifications ($unreadNotificationCount)"
-                                        } else {
-                                            stringResource(R.string.notification_center_title)
-                                        }
-                                    )
-                                },
-                                leadingIcon = { Icon(Icons.Filled.Notifications, contentDescription = null) },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    onOpenNotificationCenter()
                                 }
                             )
                             DropdownMenuItem(

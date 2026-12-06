@@ -62,7 +62,7 @@ data class CloudPreferences(
     val themeMode: String = "DARK",
     val homeBackground: String = "AURORA_MESH",
     val httpsOnly: Boolean = true,
-    val blockThirdPartyCookies: Boolean = true,
+    val blockThirdPartyCookies: Boolean = false,
     val desktopModeDefault: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
