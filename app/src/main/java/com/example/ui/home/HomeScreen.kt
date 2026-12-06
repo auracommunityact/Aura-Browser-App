@@ -5,18 +5,29 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -74,11 +85,14 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.database.BookmarkEntity
 import com.example.database.HistoryEntity
+import com.example.designsystem.VeyraFaviconIcon
 import com.example.designsystem.VeyraIconButton
 import com.example.designsystem.VeyraLogoMark
 import com.example.designsystem.VeyraPrimaryButton
 import com.example.designsystem.VeyraSearchBar
 import com.example.designsystem.VeyraTabCountButton
+import com.example.favicons.FaviconDomainKey
+import com.example.favicons.FaviconState
 import com.example.navigation.LibrarySection
 import com.example.search.SearchEngineType
 import com.example.search.SearchUrlResolver
@@ -95,6 +109,7 @@ fun HomeScreen(
     recentHistory: List<HistoryEntity>,
     bookmarks: List<BookmarkEntity>,
     unreadNotificationCount: Int,
+    faviconStates: Map<String, FaviconState> = emptyMap(),
     isSearchSubmitting: Boolean = false,
     searchError: String? = null,
     accountTitle: String? = null,
@@ -148,22 +163,47 @@ fun HomeScreen(
         )
     }
 
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background
-    ) { innerPadding ->
-        Box(
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0)
+    ) { _ ->
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .background(bgBrush)
-                .padding(innerPadding)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .imePadding()
         ) {
+            val isCompactWidth = maxWidth < 360.dp
+            val isWideScreen = maxWidth >= 720.dp
+            val horizontalPad = when {
+                isCompactWidth -> 14.dp
+                isWideScreen -> 28.dp
+                else -> 20.dp
+            }
+            val shortcutColumns = when {
+                maxWidth >= 720.dp -> 6
+                maxWidth >= 520.dp -> 4
+                else -> 3
+            }
+            val recentCardMinWidth = if (isCompactWidth) 176.dp else 196.dp
+            val recentCardMaxWidth = if (isWideScreen) 244.dp else 224.dp
+
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 680.dp)
+                    .widthIn(max = 840.dp)
                     .align(Alignment.TopCenter),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp)
+                contentPadding = PaddingValues(
+                    start = horizontalPad,
+                    end = horizontalPad,
+                    top = statusBarTop + 10.dp,
+                    bottom = navBarBottom + 24.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(if (isCompactWidth) 16.dp else 20.dp)
             ) {
                 // Top action strip
                 item {
@@ -176,10 +216,11 @@ fun HomeScreen(
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
                                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                                modifier = Modifier.weight(1f, fill = false)
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
@@ -190,9 +231,11 @@ fun HomeScreen(
                                         modifier = Modifier.size(15.dp)
                                     )
                                     Text(
-                                        text = "Private Browsing",
+                                        text = if (isCompactWidth) "Private" else "Private Browsing",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -200,7 +243,8 @@ fun HomeScreen(
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.weight(1f, fill = false)
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -215,16 +259,20 @@ fun HomeScreen(
                                     )
                                     Text(
                                         text = if (preferences.trackingProtectionEnabled) {
-                                            "Protection Active"
+                                            if (isCompactWidth) "Protected" else "Protection Active"
                                         } else {
-                                            "Standard Mode"
+                                            "Standard"
                                         },
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
                         }
+
+                        Spacer(Modifier.width(4.dp))
 
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             VeyraIconButton(
@@ -240,22 +288,26 @@ fun HomeScreen(
                                 testTag = "home_tabs_button"
                             )
                             if (!accountInitials.isNullOrBlank()) {
-                                Surface(
-                                    onClick = onOpenAccount,
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                                Box(
                                     modifier = Modifier
-                                        .padding(horizontal = 4.dp)
-                                        .size(36.dp)
-                                        .testTag("home_account_button")
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                        .clickable(onClick = onOpenAccount)
+                                        .testTag("home_account_button"),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Text(
-                                            text = accountInitials,
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = accountInitials,
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
                                     }
                                 }
                             } else {
@@ -281,11 +333,14 @@ fun HomeScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 6.dp),
+                            .padding(top = if (isCompactWidth) 2.dp else 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        VeyraLogoMark(size = 64.dp, cornerRadius = 18.dp)
-                        Spacer(Modifier.height(14.dp))
+                        VeyraLogoMark(
+                            size = if (isCompactWidth) 54.dp else 64.dp,
+                            cornerRadius = if (isCompactWidth) 15.dp else 18.dp
+                        )
+                        Spacer(Modifier.height(if (isCompactWidth) 10.dp else 14.dp))
                         Text(
                             text = if (isPrivate) "VEYRA Private" else stringResource(R.string.app_name),
                             style = MaterialTheme.typography.headlineMedium,
@@ -462,7 +517,7 @@ fun HomeScreen(
                                 }
                             }
 
-                            val rows = preferences.customShortcuts.chunked(3)
+                            val rows = preferences.customShortcuts.chunked(shortcutColumns)
                             if (rows.isEmpty()) {
                                 Surface(
                                     onClick = { isAddShortcutOpen = true },
@@ -487,15 +542,17 @@ fun HomeScreen(
                                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
                                             rowItems.forEach { shortcut ->
+                                                val shortcutDomain = FaviconDomainKey.normalize(shortcut.url)
                                                 ShortcutTile(
                                                     shortcut = shortcut,
+                                                    faviconState = shortcutDomain?.let { faviconStates[it] },
                                                     editMode = editShortcutsMode,
                                                     onClick = { onOpenUrl(shortcut.url) },
                                                     onRemove = { onRemoveCustomShortcut(shortcut) },
                                                     modifier = Modifier.weight(1f)
                                                 )
                                             }
-                                            repeat(3 - rowItems.size) {
+                                            repeat(shortcutColumns - rowItems.size) {
                                                 Spacer(Modifier.weight(1f))
                                             }
                                         }
@@ -526,37 +583,52 @@ fun HomeScreen(
                             }
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 items(recentHistory.take(8), key = { it.id }) { item ->
+                                    val domainKey = FaviconDomainKey.normalize(item.url)
+                                    val hostLabel = SearchUrlResolver.extractHost(item.url)
+                                    val displayTitle = item.title.ifBlank { hostLabel }
                                     Surface(
                                         onClick = { onOpenUrl(item.url) },
-                                        shape = RoundedCornerShape(14.dp),
+                                        shape = RoundedCornerShape(16.dp),
                                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                        modifier = Modifier.width(156.dp)
+                                        modifier = Modifier
+                                            .widthIn(min = recentCardMinWidth, max = recentCardMaxWidth)
+                                            .testTag("home_recent_${item.id}")
                                     ) {
-                                        Column(
-                                            modifier = Modifier.padding(12.dp),
-                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Language,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(16.dp)
+                                            VeyraFaviconIcon(
+                                                siteUrl = item.url,
+                                                siteTitle = displayTitle,
+                                                faviconState = domainKey?.let { faviconStates[it] },
+                                                fallbackIconUrl = item.faviconUrl,
+                                                size = 38.dp,
+                                                iconPadding = 6.dp,
+                                                cornerRadius = 11.dp,
+                                                modifier = Modifier.testTag("home_recent_favicon_${item.id}")
                                             )
-                                            Text(
-                                                text = item.title.ifBlank { SearchUrlResolver.extractHost(item.url) },
-                                                style = MaterialTheme.typography.titleSmall,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = SearchUrlResolver.extractHost(item.url),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Text(
+                                                    text = displayTitle,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = hostLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -585,6 +657,8 @@ fun HomeScreen(
                             }
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 items(bookmarks.take(8), key = { it.id }) { bookmark ->
+                                    val bmDomain = FaviconDomainKey.normalize(bookmark.url)
+                                    val bmTitle = bookmark.title.ifBlank { SearchUrlResolver.extractHost(bookmark.url) }
                                     Surface(
                                         onClick = { onOpenUrl(bookmark.url) },
                                         shape = RoundedCornerShape(14.dp),
@@ -592,23 +666,26 @@ fun HomeScreen(
                                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Bookmark,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(15.dp)
+                                            VeyraFaviconIcon(
+                                                siteUrl = bookmark.url,
+                                                siteTitle = bmTitle,
+                                                faviconState = bmDomain?.let { faviconStates[it] },
+                                                fallbackIconUrl = bookmark.faviconUrl,
+                                                size = 24.dp,
+                                                iconPadding = 4.dp,
+                                                cornerRadius = 7.dp
                                             )
                                             Text(
-                                                text = bookmark.title.ifBlank { SearchUrlResolver.extractHost(bookmark.url) },
+                                                text = bmTitle,
                                                 style = MaterialTheme.typography.labelLarge,
                                                 color = MaterialTheme.colorScheme.onSurface,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.widthIn(max = 140.dp)
+                                                modifier = Modifier.widthIn(max = 148.dp)
                                             )
                                         }
                                     }
@@ -713,6 +790,7 @@ fun HomeScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -829,14 +907,18 @@ fun HomeScreen(
 @Composable
 private fun ShortcutTile(
     shortcut: HomeShortcut,
+    faviconState: FaviconState?,
     editMode: Boolean,
     onClick: () -> Unit,
     onRemove: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val domainTag = FaviconDomainKey.normalize(shortcut.url) ?: shortcut.title.lowercase()
     Surface(
         onClick = { if (!editMode) onClick() },
-        modifier = modifier.height(92.dp),
+        modifier = modifier
+            .height(98.dp)
+            .testTag("home_shortcut_$domainTag"),
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
@@ -845,23 +927,20 @@ private fun ShortcutTile(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(10.dp),
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = shortcut.badge,
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
+                VeyraFaviconIcon(
+                    siteUrl = shortcut.url,
+                    siteTitle = shortcut.title,
+                    faviconState = faviconState,
+                    fallbackIconUrl = shortcut.faviconUrl,
+                    size = 42.dp,
+                    iconPadding = 7.dp,
+                    cornerRadius = 12.dp,
+                    modifier = Modifier.testTag("home_shortcut_favicon_$domainTag")
+                )
                 Spacer(Modifier.height(8.dp))
                 Text(
                     text = shortcut.title,

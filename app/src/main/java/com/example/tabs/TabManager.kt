@@ -66,7 +66,8 @@ class TabManager(
     private val onPromptRequested: (PendingGeckoPrompt) -> Unit = { prompt -> prompt.dismiss() },
     private val onTabSwitchedCallback: (previousTabId: String?) -> Unit = {},
     private val onTabClosedCallback: (tabId: String) -> Unit = {},
-    private val onIncognitoSessionEnded: () -> Unit = {}
+    private val onIncognitoSessionEnded: () -> Unit = {},
+    private val onFaviconDiscovered: (pageUrl: String, iconUrl: String) -> Unit = { _, _ -> }
 ) {
     private val sessions = LinkedHashMap<String, GeckoSession>()
     private val sessionViewOwners = HashMap<String, WeakReference<GeckoView>>()
@@ -162,6 +163,13 @@ class TabManager(
 
         override fun onTitleChanged(tabId: String, title: String) {
             updateTab(tabId) { tab -> tab.copy(title = title) }
+        }
+
+        override fun onFaviconDiscovered(tabId: String, pageUrl: String, iconUrl: String) {
+            val tab = _tabs.value.firstOrNull { it.id == tabId }
+            if (tab != null && !tab.isIncognito) {
+                onFaviconDiscovered(pageUrl, iconUrl)
+            }
         }
 
         override fun onNavigationStateChanged(

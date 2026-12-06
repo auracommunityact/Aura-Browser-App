@@ -68,6 +68,8 @@ import com.example.designsystem.VeyraPrimaryButton
 import com.example.designsystem.VeyraTabCountButton
 import com.example.designsystem.VeyraTopBar
 import com.example.downloads.DownloadLiveMetrics
+import com.example.favicons.FaviconDomainKey
+import com.example.favicons.FaviconState
 import com.example.navigation.LibrarySection
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -82,6 +84,7 @@ fun LibraryScreen(
     downloads: List<DownloadEntity>,
     downloadMetrics: Map<Long, DownloadLiveMetrics>,
     closedTabs: List<ClosedTabEntity>,
+    faviconStates: Map<String, FaviconState> = emptyMap(),
     onOpenUrl: (String) -> Unit,
     onDeleteHistory: (HistoryEntity) -> Unit,
     onClearHistory: () -> Unit,
@@ -302,13 +305,16 @@ fun LibraryScreen(
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 items(filtered, key = { it.id }) { bm ->
+                                    val domainKey = FaviconDomainKey.normalize(bm.url)
                                     VeyraBookmarkCard(
                                         title = bm.title,
                                         url = bm.url,
                                         folder = bm.folder.ifBlank { "General" },
                                         onOpen = { onOpenUrl(bm.url) },
                                         onEdit = { editingBookmark = bm },
-                                        onDelete = { onDeleteBookmark(bm) }
+                                        onDelete = { onDeleteBookmark(bm) },
+                                        faviconState = domainKey?.let { faviconStates[it] },
+                                        fallbackIconUrl = bm.faviconUrl
                                     )
                                 }
                             }
@@ -335,12 +341,15 @@ fun LibraryScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 items(filtered, key = { it.id }) { entry ->
+                                    val domainKey = FaviconDomainKey.normalize(entry.url)
                                     VeyraHistoryItem(
                                         title = entry.title,
                                         url = entry.url,
                                         formattedDate = dateFormatter.format(Date(entry.visitedAt)),
                                         onOpen = { onOpenUrl(entry.url) },
-                                        onDelete = { onDeleteHistory(entry) }
+                                        onDelete = { onDeleteHistory(entry) },
+                                        faviconState = domainKey?.let { faviconStates[it] },
+                                        fallbackIconUrl = entry.faviconUrl
                                     )
                                 }
                             }

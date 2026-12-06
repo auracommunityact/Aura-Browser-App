@@ -21,6 +21,9 @@ import com.example.database.WebsiteNotificationEntity
 import com.example.database.WebsitePermissionEntity
 import com.example.downloads.AuraDownloadManager
 import com.example.downloads.DownloadLiveMetrics
+import com.example.favicons.FaviconDomainKey
+import com.example.favicons.FaviconManager
+import com.example.favicons.FaviconState
 import com.example.history.HistoryRepository
 import com.example.navigation.AuraDestination
 import com.example.navigation.LibrarySection
@@ -79,6 +82,7 @@ class BrowserViewModel(
     private val bookmarkRepo = BookmarkRepository(database.bookmarkDao())
     private val downloadManager = AuraDownloadManager(appContext, database.downloadDao())
     private val settingsRepo = BrowserPreferencesRepository(appContext)
+    val faviconManager = FaviconManager(appContext, viewModelScope)
     val oauthPkceManager = OAuthPkceManager()
 
     private val androidPermissionChecker = AndroidPermissionChecker(appContext)
@@ -112,7 +116,22 @@ class BrowserViewModel(
         context = appContext,
         onVisitRecorded = { title, url ->
             viewModelScope.launch {
-                historyRepo.recordVisit(url = url, title = title, isIncognito = false)
+                val cachedIcon = faviconManager.getCachedSourceUrl(url)
+                historyRepo.recordVisit(
+                    url = url,
+                    title = title,
+                    isIncognito = false,
+                    faviconUrl = cachedIcon
+                )
+                faviconManager.requestFavicon(
+                    siteUrl = url,
+                    preferredIconUrl = cachedIcon,
+                    forceRefresh = false
+                ) { domainKey, resolvedUrl ->
+                    if (!resolvedUrl.isNullOrBlank()) {
+                        persistResolvedFavicon(domainKey, resolvedUrl)
+                    }
+                }
             }
         },
         onClosedTabSaved = { title, url ->
@@ -212,12 +231,18 @@ class BrowserViewModel(
         },
         onIncognitoSessionEnded = {
             permissionRepository.clearIncognitoPermissions()
+        },
+        onFaviconDiscovered = { pageUrl, iconUrl ->
+            faviconManager.registerGeckoViewIcon(pageUrl, iconUrl) { domainKey, resolvedUrl ->
+                persistResolvedFavicon(domainKey, resolvedUrl)
+            }
         }
     )
 
     val tabs: StateFlow<List<BrowserTab>> = tabManager.tabs
     val activeTabId: StateFlow<String?> = tabManager.activeTabId
     val activePopupWindow: StateFlow<ActivePopupWindow?> = tabManager.activePopupWindow
+    val faviconStates: StateFlow<Map<String, FaviconState>> = faviconManager.states
 
     private val _pendingGoogleOAuthPrompt = MutableStateFlow<PendingGoogleOAuthPrompt?>(null)
     val pendingGoogleOAuthPrompt: StateFlow<PendingGoogleOAuthPrompt?> = _pendingGoogleOAuthPrompt.asStateFlow()
@@ -298,6 +323,58 @@ class BrowserViewModel(
             permissionRepository.cleanupSessionAndExpiredOnStartup()
         }
         observePreferencesForEngine()
+        observeFaviconsForHomeData()
+    }
+
+    private fun observeFaviconsForHomeData() {
+        viewModelScope.launch {
+            combine(preferences, recentHistory, bookmarks) { prefs, recent, savedBookmarks ->
+                val urls = LinkedHashSet<String>()
+                val preferred = HashMap<String, String?>()
+                prefs.customShortcuts.forEach { shortcut ->
+                    urls.add(shortcut.url)
+                    if (!shortcut.faviconUrl.isNullOrBlank()) {
+                        preferred[shortcut.url] = shortcut.faviconUrl
+                    }
+                }
+                recent.forEach { entry ->
+                    urls.add(entry.url)
+                    if (!entry.faviconUrl.isNullOrBlank()) {
+                        preferred[entry.url] = entry.faviconUrl
+                    }
+                }
+                savedBookmarks.take(12).forEach { bm ->
+                    urls.add(bm.url)
+                    if (!bm.faviconUrl.isNullOrBlank()) {
+                        preferred[bm.url] = bm.faviconUrl
+                    }
+                }
+                urls to preferred
+            }.collect { (urls, preferred) ->
+                if (urls.isNotEmpty()) {
+                    faviconManager.prefetchForUrls(urls, preferred)
+                }
+            }
+        }
+    }
+
+    private fun persistResolvedFavicon(domainKey: String, resolvedIconUrl: String) {
+        viewModelScope.launch {
+            historyRepo.updateFaviconForDomain(domainKey, resolvedIconUrl)
+            val currentShortcuts = preferences.value.customShortcuts
+            var updatedAny = false
+            val nextShortcuts = currentShortcuts.map { shortcut ->
+                if (FaviconDomainKey.normalize(shortcut.url) == domainKey && shortcut.faviconUrl != resolvedIconUrl) {
+                    updatedAny = true
+                    shortcut.copy(faviconUrl = resolvedIconUrl)
+                } else {
+                    shortcut
+                }
+            }
+            if (updatedAny) {
+                settingsRepo.saveCustomShortcuts(nextShortcuts)
+            }
+        }
     }
 
     private fun observePreferencesForEngine() {
@@ -553,10 +630,22 @@ class BrowserViewModel(
         )
         val next = preferences.value.customShortcuts.toMutableList()
         if (next.none { it.url.equals(resolved, ignoreCase = true) }) {
-            next.add(HomeShortcut(title = title.trim().ifBlank { SearchUrlResolver.extractHost(resolved) }, url = resolved))
+            val cachedIcon = faviconManager.getCachedSourceUrl(resolved)
+            next.add(
+                HomeShortcut(
+                    title = title.trim().ifBlank { SearchUrlResolver.extractHost(resolved) },
+                    url = resolved,
+                    faviconUrl = cachedIcon
+                )
+            )
             viewModelScope.launch {
                 settingsRepo.saveCustomShortcuts(next)
                 showMessage("Shortcut added to Start Page")
+                faviconManager.requestFavicon(siteUrl = resolved, preferredIconUrl = cachedIcon) { domainKey, resolvedUrl ->
+                    if (!resolvedUrl.isNullOrBlank()) {
+                        persistResolvedFavicon(domainKey, resolvedUrl)
+                    }
+                }
             }
         }
     }
@@ -699,6 +788,9 @@ class BrowserViewModel(
         viewModelScope.launch {
             GeckoRuntimeProvider.clearBrowsingData(options)
             PrivacyManager.clearBrowsingData(appContext, emptyList(), options)
+            if (options.clearCache) {
+                faviconManager.clearCache()
+            }
             if (options.clearHistory) {
                 historyRepo.clearAll()
             }
@@ -711,6 +803,7 @@ class BrowserViewModel(
 
     fun clearCacheOnly() {
         GeckoRuntimeProvider.clearCacheOnly()
+        faviconManager.clearCache()
         showMessage("GeckoView cache cleared")
     }
 

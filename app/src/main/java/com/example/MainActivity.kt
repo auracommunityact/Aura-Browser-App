@@ -3,17 +3,22 @@ package com.example
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.speech.RecognizerIntent
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -76,7 +81,19 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         handleIncomingIntent(intent)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
 
         setContent {
             val notifUrl by pendingNotificationUrl.collectAsStateWithLifecycle()
@@ -192,6 +209,7 @@ private fun VeyraBrowserApp(
     val isFindVisible by viewModel.isFindInPageVisible.collectAsStateWithLifecycle()
     val isSearchSubmitting by viewModel.isSearchSubmitting.collectAsStateWithLifecycle()
     val searchError by viewModel.searchError.collectAsStateWithLifecycle()
+    val faviconStates by viewModel.faviconStates.collectAsStateWithLifecycle()
 
     val authSessionState by authViewModel.sessionState.collectAsStateWithLifecycle()
     val isAuthBusy by authViewModel.isBusy.collectAsStateWithLifecycle()
@@ -387,10 +405,13 @@ private fun VeyraBrowserApp(
 
             else -> {
                 Scaffold(
+                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
                     snackbarHost = {
                         SnackbarHost(
                             hostState = snackbarHostState,
-                            modifier = Modifier.navigationBarsPadding()
+                            modifier = Modifier
+                                .navigationBarsPadding()
+                                .imePadding()
                         )
                     }
                 ) { _ ->
@@ -412,6 +433,7 @@ private fun VeyraBrowserApp(
                                     recentHistory = recentHistory,
                                     bookmarks = bookmarks,
                                     unreadNotificationCount = unreadNotificationCount,
+                                    faviconStates = faviconStates,
                                     isSearchSubmitting = isSearchSubmitting,
                                     searchError = searchError,
                                     accountTitle = signedInUser?.displayName?.ifBlank { signedInUser.email },
@@ -500,6 +522,7 @@ private fun VeyraBrowserApp(
                                     downloads = downloads,
                                     downloadMetrics = downloadMetrics,
                                     closedTabs = closedTabs,
+                                    faviconStates = faviconStates,
                                     onOpenUrl = { viewModel.openUrl(it) },
                                     onDeleteHistory = { viewModel.deleteHistoryEntry(it) },
                                     onClearHistory = { viewModel.clearAllHistory() },

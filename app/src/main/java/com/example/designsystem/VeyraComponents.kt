@@ -19,15 +19,20 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -65,6 +70,9 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -82,6 +90,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -91,12 +100,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.R
+import com.example.favicons.FaviconDomainKey
+import com.example.favicons.FaviconState
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.VeyraErrorRed
+import com.example.ui.theme.VeyraIceWhite
 import com.example.ui.theme.VeyraMidnightNavy
 import com.example.ui.theme.VeyraSuccessGreen
 import com.example.ui.theme.VeyraWarningAmber
+import java.io.File
 
 /**
  * Official VEYRA Browser geometric emblem mark backed by the generated brand drawable.
@@ -146,6 +161,7 @@ fun VeyraTopBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     .padding(horizontal = 8.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -184,6 +200,121 @@ fun VeyraTopBar(
                 actions()
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        }
+    }
+}
+
+/**
+ * Displays a website's real cached favicon with strict per-domain isolation, smooth async loading,
+ * contrast-safe rounded framing across Dark/Light themes, and a clean default globe fallback.
+ */
+@Composable
+fun VeyraFaviconIcon(
+    siteUrl: String,
+    siteTitle: String,
+    faviconState: FaviconState? = null,
+    fallbackIconUrl: String? = null,
+    size: Dp = 40.dp,
+    iconPadding: Dp = 6.dp,
+    cornerRadius: Dp = 12.dp,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val domainKey = remember(siteUrl) { FaviconDomainKey.normalize(siteUrl) }
+    val matchedState = remember(domainKey, faviconState) {
+        when (faviconState) {
+            is FaviconState.Available -> if (domainKey != null && faviconState.domainKey == domainKey) faviconState else null
+            else -> faviconState
+        }
+    }
+
+    val localFile = remember(matchedState) {
+        val path = (matchedState as? FaviconState.Available)?.localFilePath
+        if (!path.isNullOrBlank()) File(path).takeIf { it.exists() && it.length() > 0L } else null
+    }
+    val remoteUrl = remember(matchedState, fallbackIconUrl, domainKey) {
+        if (domainKey == null) {
+            null
+        } else {
+            (matchedState as? FaviconState.Available)?.sourceUrl
+                ?: fallbackIconUrl?.takeIf { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
+        }
+    }
+
+    val modelData: Any? = localFile ?: remoteUrl
+    val updatedAt = (matchedState as? FaviconState.Available)?.updatedAt ?: 0L
+    var imageLoadFailed by remember(domainKey, modelData, updatedAt) { mutableStateOf(false) }
+    var imageLoadedSuccess by remember(domainKey, modelData, updatedAt) { mutableStateOf(false) }
+    val showRealImage = modelData != null && !imageLoadFailed
+    val isLoading = matchedState is FaviconState.Loading && !showRealImage
+
+    val shape = RoundedCornerShape(cornerRadius)
+    val containerColor = if (showRealImage && imageLoadedSuccess) {
+        // Subtle frosted light backing ensures dark/transparent brand marks (e.g., GitHub)
+        // remain vivid and crisp on Midnight Navy as well as Ice Light themes.
+        VeyraIceWhite.copy(alpha = 0.94f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(shape)
+            .background(containerColor)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape),
+        contentAlignment = Alignment.Center
+    ) {
+        if (showRealImage) {
+            val cacheKey = "veyra_favicon_${domainKey.orEmpty()}_${localFile?.name ?: remoteUrl.orEmpty()}_$updatedAt"
+            val request = remember(context, modelData, cacheKey) {
+                ImageRequest.Builder(context)
+                    .data(modelData)
+                    .memoryCacheKey(cacheKey)
+                    .diskCacheKey(cacheKey)
+                    .crossfade(true)
+                    .build()
+            }
+            AsyncImage(
+                model = request,
+                contentDescription = "${siteTitle.ifBlank { domainKey ?: "Website" }} icon",
+                contentScale = ContentScale.Fit,
+                onSuccess = {
+                    imageLoadedSuccess = true
+                    imageLoadFailed = false
+                },
+                onError = {
+                    imageLoadedSuccess = false
+                    imageLoadFailed = true
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(iconPadding)
+            )
+        }
+
+        if (!showRealImage || !imageLoadedSuccess) {
+            val pulseAlpha = if (isLoading) {
+                val infinite = rememberInfiniteTransition(label = "favicon_pulse")
+                val animated by infinite.animateFloat(
+                    initialValue = 0.35f,
+                    targetValue = 0.78f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(700, easing = LinearEasing),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "favicon_pulse_alpha"
+                )
+                animated
+            } else {
+                0.88f
+            }
+            Icon(
+                imageVector = Icons.Default.Language,
+                contentDescription = if (showRealImage) null else "${siteTitle.ifBlank { domainKey ?: "Website" }} default globe icon",
+                tint = MaterialTheme.colorScheme.primary.copy(alpha = pulseAlpha),
+                modifier = Modifier.size((size * 0.52f).coerceIn(14.dp, 24.dp))
+            )
         }
     }
 }
@@ -597,7 +728,9 @@ fun VeyraBookmarkCard(
     onOpen: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    faviconState: FaviconState? = null,
+    fallbackIconUrl: String? = null
 ) {
     Surface(
         onClick = onOpen,
@@ -613,20 +746,15 @@ fun VeyraBookmarkCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Bookmark,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
+            VeyraFaviconIcon(
+                siteUrl = url,
+                siteTitle = title,
+                faviconState = faviconState,
+                fallbackIconUrl = fallbackIconUrl,
+                size = 40.dp,
+                iconPadding = 6.dp,
+                cornerRadius = 12.dp
+            )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title.ifBlank { url },
@@ -686,7 +814,9 @@ fun VeyraHistoryItem(
     formattedDate: String,
     onOpen: () -> Unit,
     onDelete: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    faviconState: FaviconState? = null,
+    fallbackIconUrl: String? = null
 ) {
     Surface(
         onClick = onOpen,
@@ -702,20 +832,15 @@ fun VeyraHistoryItem(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Language,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
+            VeyraFaviconIcon(
+                siteUrl = url,
+                siteTitle = title,
+                faviconState = faviconState,
+                fallbackIconUrl = fallbackIconUrl,
+                size = 38.dp,
+                iconPadding = 6.dp,
+                cornerRadius = 11.dp
+            )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title.ifBlank { url },

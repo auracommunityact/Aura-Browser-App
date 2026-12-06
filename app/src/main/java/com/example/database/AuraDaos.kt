@@ -20,6 +20,12 @@ interface HistoryDao {
     @Query("SELECT * FROM history WHERE url = :url LIMIT 1")
     suspend fun getByUrl(url: String): HistoryEntity?
 
+    @Query("SELECT * FROM history ORDER BY visitedAt DESC")
+    suspend fun getAllSnapshot(): List<HistoryEntity>
+
+    @Query("UPDATE history SET faviconUrl = :faviconUrl WHERE id = :id")
+    suspend fun updateFaviconById(id: Long, faviconUrl: String)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entry: HistoryEntity): Long
 

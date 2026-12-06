@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.webkit.MimeTypeMap
+import com.example.favicons.FaviconDomainKey
 import com.example.permissions.OriginNormalizer
 import com.example.search.SearchUrlResolver
 import com.example.settings.BrowserPreferences
@@ -12,6 +13,7 @@ import com.example.tabs.GeckoChoiceOption
 import com.example.tabs.PendingFileUploadRequest
 import com.example.tabs.PendingGeckoPrompt
 import com.example.tabs.WebErrorState
+import org.json.JSONObject
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
@@ -29,6 +31,7 @@ interface GeckoSessionEventCallbacks {
     fun onPageStopped(tabId: String, success: Boolean)
     fun onSecurityChanged(tabId: String, isSecure: Boolean)
     fun onTitleChanged(tabId: String, title: String)
+    fun onFaviconDiscovered(tabId: String, pageUrl: String, iconUrl: String) {}
     fun onNavigationStateChanged(tabId: String, canGoBack: Boolean?, canGoForward: Boolean?)
     fun onLoadError(tabId: String, error: WebErrorState)
     fun onSessionCrashed(tabId: String)
@@ -452,6 +455,16 @@ object AuraGeckoSessionFactory {
                     callbacks.onPopupWindowUpdated(popupId = popupId!!, title = cleanTitle)
                 } else {
                     callbacks.onTitleChanged(tabId, cleanTitle)
+                }
+            }
+
+            override fun onWebAppManifest(session: GeckoSession, manifest: JSONObject) {
+                if (isPopup || isIncognito) return
+                val pageUrl = currentUrlProvider()
+                if (pageUrl.isBlank()) return
+                val bestIconUrl = FaviconDomainKey.extractBestIconFromWebAppManifest(manifest, pageUrl)
+                if (!bestIconUrl.isNullOrBlank()) {
+                    callbacks.onFaviconDiscovered(tabId, pageUrl, bestIconUrl)
                 }
             }
 

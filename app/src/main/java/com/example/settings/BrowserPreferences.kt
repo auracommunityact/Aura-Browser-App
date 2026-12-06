@@ -46,7 +46,8 @@ enum class NotificationLockScreenVisibility(val displayName: String) {
 
 data class HomeShortcut(
     val title: String,
-    val url: String
+    val url: String,
+    val faviconUrl: String? = null
 ) {
     val badge: String
         get() = title.trim().take(2).uppercase().ifBlank { "W" }
@@ -267,7 +268,8 @@ class BrowserPreferencesRepository(private val context: Context) {
         val serialized = shortcuts.joinToString("\n") { shortcut ->
             val safeTitle = shortcut.title.replace("|", " ").replace("\n", " ").trim()
             val safeUrl = shortcut.url.replace("|", "").replace("\n", "").trim()
-            "$safeTitle|$safeUrl"
+            val safeFavicon = shortcut.faviconUrl?.replace("|", "")?.replace("\n", "")?.trim().orEmpty()
+            if (safeFavicon.isNotBlank()) "$safeTitle|$safeUrl|$safeFavicon" else "$safeTitle|$safeUrl"
         }
         context.veyraPrefsDataStore.edit { it[Keys.CUSTOM_SHORTCUTS] = serialized }
     }
@@ -277,9 +279,14 @@ class BrowserPreferencesRepository(private val context: Context) {
             if (raw == null) return DefaultHomeShortcuts
             if (raw.isBlank()) return emptyList()
             return raw.lines().mapNotNull { line ->
-                val parts = line.split("|", limit = 2)
-                if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
-                    HomeShortcut(title = parts[0].trim(), url = parts[1].trim())
+                val parts = line.split("|", limit = 3)
+                if (parts.size >= 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
+                    val favicon = parts.getOrNull(2)?.trim()?.takeIf { it.isNotBlank() }
+                    HomeShortcut(
+                        title = parts[0].trim(),
+                        url = parts[1].trim(),
+                        faviconUrl = favicon
+                    )
                 } else {
                     null
                 }
