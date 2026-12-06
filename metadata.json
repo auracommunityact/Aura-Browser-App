@@ -1,5 +1,5 @@
 {
-  "name": "VEYRA Browser",
+  "name": "VEYRA",
   "description": "VEYRA Browser by Aura Community ACT — a modern, privacy-conscious Android web browser powered by Mozilla GeckoView. Explore Beyond Limits.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
