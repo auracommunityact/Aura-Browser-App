@@ -107,6 +107,9 @@ private enum class SettingsDialogType {
     ACCENT_COLOR,
     WALLPAPER,
     PAGE_ZOOM,
+    DOWNLOAD_LOCATION,
+    MAX_SIMULTANEOUS_DOWNLOADS,
+    LARGE_FILE_THRESHOLD,
     CLEAR_DATA,
     PASSKEYS_AND_AUTOFILL,
     ENGINE_INFO,
@@ -143,6 +146,19 @@ fun SettingsScreen(
     onPageZoomChanged: (Int) -> Unit,
     onAskBeforeDownloadChanged: (Boolean) -> Unit,
     onAutoplayAllowedChanged: (Boolean) -> Unit,
+    onDefaultDownloadLocationSelected: (String) -> Unit = {},
+    onPickCustomDownloadFolder: () -> Unit = {},
+    onAskWhereToSaveChanged: (Boolean) -> Unit = {},
+    onMaxSimultaneousDownloadsChanged: (Int) -> Unit = {},
+    onDownloadOverMobileDataChanged: (Boolean) -> Unit = {},
+    onWifiOnlyDownloadsChanged: (Boolean) -> Unit = {},
+    onAutoRetryDownloadsChanged: (Boolean) -> Unit = {},
+    onDownloadNotificationsChanged: (Boolean) -> Unit = {},
+    onDownloadCompletionNotificationsChanged: (Boolean) -> Unit = {},
+    onPauseDownloadsOnBatterySaverChanged: (Boolean) -> Unit = {},
+    onAskBeforeLargeDownloadChanged: (Boolean) -> Unit = {},
+    onLargeFileThresholdMbChanged: (Int) -> Unit = {},
+    onClearCompletedDownloads: () -> Unit = {},
     onClearBrowsingData: (ClearDataOptions) -> Unit,
     onClearCacheOnly: () -> Unit,
     onOpenNewPrivateTab: () -> Unit,
@@ -360,21 +376,6 @@ fun SettingsScreen(
                         )
                         SettingsDivider()
                         VeyraSettingsItem(
-                            icon = Icons.Default.Download,
-                            title = "Confirm Before Downloading",
-                            subtitle = "Prompt before websites initiate file downloads",
-                            checked = preferences.askBeforeDownload,
-                            onCheckedChange = onAskBeforeDownloadChanged
-                        )
-                        SettingsDivider()
-                        VeyraSettingsItem(
-                            icon = Icons.Default.Download,
-                            title = "Open Device Downloads Folder",
-                            subtitle = "View saved files in Android Downloads",
-                            onClick = onOpenSystemDownloads
-                        )
-                        SettingsDivider()
-                        VeyraSettingsItem(
                             icon = Icons.Default.PlayCircle,
                             title = "Allow Media Autoplay",
                             subtitle = "Permit websites to automatically play video and audio",
@@ -387,6 +388,127 @@ fun SettingsScreen(
                             title = "Website Notifications",
                             subtitle = if (unreadNotificationCount > 0) "$unreadNotificationCount unread alerts" else "Channel & per-site alerts",
                             onClick = onOpenNotificationSettings
+                        )
+                    }
+                }
+
+                // 4B. DOWNLOAD MANAGER SETTINGS
+                item {
+                    val locationLabel = when (preferences.defaultDownloadLocation) {
+                        "custom" -> if (preferences.customDownloadTreeUri.isNotBlank()) "Custom Folder (SAF)" else "Downloads / VEYRA"
+                        "app_private" -> "App-Scoped Downloads"
+                        else -> "Downloads / VEYRA"
+                    }
+                    SettingsSectionCard(title = stringResource(R.string.download_settings_section)) {
+                        VeyraSettingsItem(
+                            icon = Icons.Default.Download,
+                            title = "Default Download Location",
+                            subtitle = locationLabel,
+                            onClick = { activeDialog = SettingsDialogType.DOWNLOAD_LOCATION }
+                        )
+                        SettingsDivider()
+                        VeyraSettingsItem(
+                            icon = Icons.Default.Download,
+                            title = "Ask Where to Save Each File",
+                            subtitle = "Prompt to choose destination folder before downloading",
+                            checked = preferences.askWhereToSave,
+                            onCheckedChange = onAskWhereToSaveChanged
+                        )
+                        SettingsDivider()
+                        VeyraSettingsItem(
+                            icon = Icons.Default.Download,
+                            title = "Confirm Website Download Requests",
+                            subtitle = "Ask permission before websites initiate file downloads",
+                            checked = preferences.askBeforeDownload,
+                            onCheckedChange = onAskBeforeDownloadChanged
+                        )
+                        SettingsDivider()
+                        VeyraSettingsItem(
+                            icon = Icons.Default.ViewCompact,
+                            title = "Maximum Simultaneous Downloads",
+                            subtitle = "Concurrent active transfers (queued items start automatically)",
+                            trailingText = "${preferences.maxSimultaneousDownloads}",
+                            onClick = { activeDialog = SettingsDialogType.MAX_SIMULTANEOUS_DOWNLOADS }
+                        )
+                        SettingsDivider()
+                        VeyraSettingsItem(
+                            icon = Icons.Default.Download,
+                            title = "Wi-Fi Only Downloads",
+                            subtitle = "Pause downloads automatically when switched to cellular data",
+                            checked = preferences.wifiOnlyDownloads,
+                            onCheckedChange = onWifiOnlyDownloadsChanged
+                        )
+                        SettingsDivider()
+                        VeyraSettingsItem(
+                            icon = Icons.Default.Download,
+                            title = "Download Over Mobile Data",
+                            subtitle = "Allow active transfers over cellular networks when Wi-Fi Only is off",
+                            checked = preferences.downloadOverMobileData,
+                            onCheckedChange = onDownloadOverMobileDataChanged
+                        )
+                        SettingsDivider()
+                        VeyraSettingsItem(
+                            icon = Icons.Default.Download,
+                            title = "Automatic Retry on Network Drops",
+                            subtitle = "Retry transient connection errors with exponential backoff",
+                            checked = preferences.autoRetryDownloads,
+                            onCheckedChange = onAutoRetryDownloadsChanged
+                        )
+                        SettingsDivider()
+                        VeyraSettingsItem(
+                            icon = Icons.Default.Notifications,
+                            title = "Download Progress Notifications",
+                            subtitle = "Show real-time speed, ETA & pause/cancel controls in status bar",
+                            checked = preferences.downloadNotificationsEnabled,
+                            onCheckedChange = onDownloadNotificationsChanged
+                        )
+                        SettingsDivider()
+                        VeyraSettingsItem(
+                            icon = Icons.Default.Notifications,
+                            title = "Completion & Failure Alerts",
+                            subtitle = "Notify when downloads finish or need retry",
+                            checked = preferences.downloadCompletionNotificationsEnabled,
+                            onCheckedChange = onDownloadCompletionNotificationsChanged
+                        )
+                        SettingsDivider()
+                        VeyraSettingsItem(
+                            icon = Icons.Default.PowerSettingsNew,
+                            title = "Pause Downloads in Battery Saver",
+                            subtitle = "Hold background transfers while Android Battery Saver is active",
+                            checked = preferences.pauseDownloadsOnBatterySaver,
+                            onCheckedChange = onPauseDownloadsOnBatterySaverChanged
+                        )
+                        SettingsDivider()
+                        VeyraSettingsItem(
+                            icon = Icons.Default.Shield,
+                            title = "Warn Before Large Downloads",
+                            subtitle = "Ask confirmation for files larger than ${preferences.largeFileThresholdMb} MB",
+                            checked = preferences.askBeforeLargeDownload,
+                            onCheckedChange = onAskBeforeLargeDownloadChanged
+                        )
+                        if (preferences.askBeforeLargeDownload) {
+                            SettingsDivider()
+                            VeyraSettingsItem(
+                                icon = Icons.Default.Download,
+                                title = "Large File Warning Threshold",
+                                subtitle = "Prompt before starting files above this size",
+                                trailingText = "${preferences.largeFileThresholdMb} MB",
+                                onClick = { activeDialog = SettingsDialogType.LARGE_FILE_THRESHOLD }
+                            )
+                        }
+                        SettingsDivider()
+                        VeyraSettingsItem(
+                            icon = Icons.Default.DeleteSweep,
+                            title = "Clear Completed Downloads History",
+                            subtitle = "Remove completed entries from VEYRA Downloads list",
+                            onClick = onClearCompletedDownloads
+                        )
+                        SettingsDivider()
+                        VeyraSettingsItem(
+                            icon = Icons.Default.Download,
+                            title = "Open Device Downloads Folder",
+                            subtitle = "View saved files in Android Downloads",
+                            onClick = onOpenSystemDownloads
                         )
                     }
                 }
@@ -681,6 +803,85 @@ fun SettingsScreen(
                 dismissButton = {
                     TextButton(onClick = { activeDialog = SettingsDialogType.NONE }) { Text("Cancel") }
                 }
+            )
+        }
+
+        SettingsDialogType.DOWNLOAD_LOCATION -> {
+            AlertDialog(
+                onDismissRequest = { activeDialog = SettingsDialogType.NONE },
+                title = { Text("Default Download Location") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            "public_downloads" to "Downloads / VEYRA (Recommended)",
+                            "app_private" to "App-Scoped VEYRA Folder",
+                            "custom" to "Custom Folder (Android Picker)"
+                        ).forEach { (key, label) ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        if (key == "custom") {
+                                            activeDialog = SettingsDialogType.NONE
+                                            onPickCustomDownloadFolder()
+                                        } else {
+                                            onDefaultDownloadLocationSelected(key)
+                                            activeDialog = SettingsDialogType.NONE
+                                        }
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(
+                                    selected = preferences.defaultDownloadLocation == key,
+                                    onClick = {
+                                        if (key == "custom") {
+                                            activeDialog = SettingsDialogType.NONE
+                                            onPickCustomDownloadFolder()
+                                        } else {
+                                            onDefaultDownloadLocationSelected(key)
+                                            activeDialog = SettingsDialogType.NONE
+                                        }
+                                    }
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(text = label, style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { activeDialog = SettingsDialogType.NONE }) { Text("Close") }
+                }
+            )
+        }
+
+        SettingsDialogType.MAX_SIMULTANEOUS_DOWNLOADS -> {
+            SingleChoiceDialog(
+                title = "Maximum Simultaneous Downloads",
+                options = listOf(1, 2, 3, 4, 5),
+                selected = preferences.maxSimultaneousDownloads,
+                labelOf = { "$it simultaneous download${if (it == 1) "" else "s"}" },
+                onSelect = {
+                    onMaxSimultaneousDownloadsChanged(it)
+                    activeDialog = SettingsDialogType.NONE
+                },
+                onDismiss = { activeDialog = SettingsDialogType.NONE }
+            )
+        }
+
+        SettingsDialogType.LARGE_FILE_THRESHOLD -> {
+            SingleChoiceDialog(
+                title = "Large File Warning Threshold",
+                options = listOf(25, 50, 100, 250, 500),
+                selected = preferences.largeFileThresholdMb,
+                labelOf = { "$it MB" },
+                onSelect = {
+                    onLargeFileThresholdMbChanged(it)
+                    activeDialog = SettingsDialogType.NONE
+                },
+                onDismiss = { activeDialog = SettingsDialogType.NONE }
             )
         }
 

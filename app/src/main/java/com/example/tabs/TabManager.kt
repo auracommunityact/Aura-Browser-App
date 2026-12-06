@@ -10,6 +10,7 @@ import com.example.browser.AuraGeckoSessionFactory
 import com.example.browser.GeckoRuntimeProvider
 import com.example.browser.GeckoSessionEventCallbacks
 import com.example.browser.WebAuthDiagnostics
+import com.example.downloads.IncomingDownloadRequest
 import com.example.permissions.OriginNormalizer
 import com.example.permissions.PermissionState
 import com.example.permissions.WebsitePermissionType
@@ -35,11 +36,7 @@ class TabManager(
     private val onSessionChanged: (normalUrls: List<String>) -> Unit,
     private val onDownloadRequested: (
         tabId: String,
-        url: String,
-        userAgent: String,
-        contentDisposition: String,
-        mimeType: String,
-        isIncognito: Boolean
+        request: IncomingDownloadRequest
     ) -> Unit,
     private val onFileUploadRequested: (PendingFileUploadRequest) -> Boolean,
     private val onGeckoAndroidPermissionsRequest: (
@@ -265,20 +262,9 @@ class TabManager(
 
         override fun onDownloadRequested(
             tabId: String,
-            url: String,
-            userAgent: String,
-            contentDisposition: String,
-            mimeType: String,
-            isIncognito: Boolean
+            request: IncomingDownloadRequest
         ) {
-            this@TabManager.onDownloadRequested(
-                tabId,
-                url,
-                userAgent,
-                contentDisposition,
-                mimeType,
-                isIncognito
-            )
+            this@TabManager.onDownloadRequested(tabId, request)
         }
 
         override fun onAndroidPermissionsRequest(

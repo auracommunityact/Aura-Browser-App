@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.webkit.MimeTypeMap
+import com.example.downloads.IncomingDownloadRequest
 import com.example.favicons.FaviconDomainKey
 import com.example.permissions.OriginNormalizer
 import com.example.search.SearchUrlResolver
@@ -54,11 +55,7 @@ interface GeckoSessionEventCallbacks {
     fun onFileUploadRequested(request: PendingFileUploadRequest): Boolean
     fun onDownloadRequested(
         tabId: String,
-        url: String,
-        userAgent: String,
-        contentDisposition: String,
-        mimeType: String,
-        isIncognito: Boolean
+        request: IncomingDownloadRequest
     )
     fun onAndroidPermissionsRequest(
         permissions: Array<out String>,
@@ -483,18 +480,49 @@ object AuraGeckoSessionFactory {
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
                 val downloadUrl = response.uri
                 if (downloadUrl.isBlank()) return
-                val contentDisposition = response.headers["content-disposition"].orEmpty()
-                val mimeType = response.headers["content-type"]
-                    ?.substringBefore(';')
-                    ?.trim()
-                    .orEmpty()
+
+                fun headerIgnoreCase(name: String): String {
+                    return response.headers.entries
+                        .firstOrNull { it.key.equals(name, ignoreCase = true) }
+                        ?.value
+                        .orEmpty()
+                }
+
+                val contentDisposition = headerIgnoreCase("content-disposition")
+                val mimeType = headerIgnoreCase("content-type")
+                    .substringBefore(';')
+                    .trim()
+                val contentLength = headerIgnoreCase("content-length").trim().toLongOrNull() ?: -1L
+                val eTag = headerIgnoreCase("etag").trim()
+                val lastModified = headerIgnoreCase("last-modified").trim()
+                val acceptRanges = headerIgnoreCase("accept-ranges")
+                    .contains("bytes", ignoreCase = true)
+                val referer = currentUrlProvider().takeIf {
+                    it.startsWith("http://", ignoreCase = true) ||
+                        it.startsWith("https://", ignoreCase = true)
+                }.orEmpty()
+                val userAgent = if (isDesktopMode) {
+                    "Mozilla/5.0 (X11; Linux x86_64; rv:135.0) Gecko/20100101 Firefox/135.0"
+                } else {
+                    IncomingDownloadRequest.DEFAULT_USER_AGENT
+                }
+
                 callbacks.onDownloadRequested(
                     tabId = tabId,
-                    url = downloadUrl,
-                    userAgent = "Mozilla/5.0 (Android; Mobile; rv:135.0) Gecko/135.0 Firefox/135.0",
-                    contentDisposition = contentDisposition,
-                    mimeType = mimeType,
-                    isIncognito = isIncognito
+                    request = IncomingDownloadRequest(
+                        url = downloadUrl,
+                        contentDisposition = contentDisposition,
+                        mimeType = mimeType,
+                        contentLength = contentLength,
+                        eTag = eTag,
+                        lastModified = lastModified,
+                        acceptsRanges = acceptRanges,
+                        statusCode = response.statusCode,
+                        userAgent = userAgent,
+                        referer = referer,
+                        isIncognito = isIncognito,
+                        geckoBodyStream = response.body
+                    )
                 )
             }
 

@@ -2,10 +2,15 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Normal network & feedback permissions -->
+    <!-- Normal network, background download service & feedback permissions -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- User-initiated browser APK/APKS/XAPK installation via official Android PackageInstaller -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- Android 14+ Credential Manager browser origin binding for WebAuthn / Passkeys -->
     <uses-permission android:name="android.permission.CREDENTIAL_MANAGER_SET_ORIGIN" />
@@ -75,6 +80,37 @@
                 <data android:scheme="https" />
             </intent-filter>
         </activity>
+
+        <!-- Scoped-storage FileProvider for opening/sharing downloaded files safely -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
+        <!-- Background foreground service for active VEYRA downloads -->
+        <service
+            android:name=".downloads.VeyraDownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- Notification actions (Pause/Resume/Cancel/Retry) & interrupted download recovery -->
+        <receiver
+            android:name=".downloads.DownloadActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Official Android PackageInstaller commit status callback receiver -->
+        <receiver
+            android:name=".downloads.ApkInstallResultReceiver"
+            android:exported="false" />
     </application>
 
 </manifest>

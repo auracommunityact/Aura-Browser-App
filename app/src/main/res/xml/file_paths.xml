@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="veyra_internal_downloads" path="VEYRA/" />
+    <external-files-path name="veyra_external_downloads" path="Download/VEYRA/" />
+    <cache-path name="veyra_download_cache" path="veyra_downloads_tmp/" />
+</paths>

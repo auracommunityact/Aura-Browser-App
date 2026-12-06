@@ -21,8 +21,17 @@ import com.example.database.DownloadEntity
 import com.example.database.HistoryEntity
 import com.example.database.WebsiteNotificationEntity
 import com.example.database.WebsitePermissionEntity
+import com.example.downloads.AndroidNetworkPolicyChecker
+import com.example.downloads.ApkInspectionResult
+import com.example.downloads.ApkInstallEvent
+import com.example.downloads.ApkInstallResultReceiver
 import com.example.downloads.AuraDownloadManager
-import com.example.downloads.DownloadLiveMetrics
+import com.example.downloads.DownloadFormatter
+import com.example.downloads.DownloadManagerRepository
+import com.example.downloads.DownloadProgressSnapshot
+import com.example.downloads.IncomingDownloadRequest
+import com.example.downloads.PendingDownloadConfirmation
+import com.example.downloads.VeyraApkInstaller
 import com.example.favicons.FaviconDomainKey
 import com.example.favicons.FaviconManager
 import com.example.favicons.FaviconState
@@ -152,38 +161,29 @@ class BrowserViewModel(
                 settingsRepo.saveNormalSessionUrls(normalUrls)
             }
         },
-        onDownloadRequested = { tabId, url, userAgent, contentDisposition, mimeType, isIncognito ->
-            val pageOrigin = tabs.value.firstOrNull { it.id == tabId }?.url?.ifBlank { url } ?: url
-            val guessedFileName = android.webkit.URLUtil.guessFileName(url, contentDisposition, mimeType)
-            val startDownload: () -> Unit = {
-                viewModelScope.launch {
-                    val result = downloadManager.enqueueDownload(
-                        url = url,
-                        userAgent = userAgent,
-                        contentDisposition = contentDisposition,
-                        mimeType = mimeType,
-                        isIncognito = isIncognito
-                    )
-                    result.onSuccess { fileName ->
-                        showMessage("Downloading $fileName")
-                        refreshDownloads()
-                    }.onFailure { err ->
-                        showMessage(err.localizedMessage ?: "Download could not be started")
-                    }
-                }
-            }
-
+        onDownloadRequested = { tabId, request ->
+            val pageOrigin = tabs.value.firstOrNull { it.id == tabId }?.url?.ifBlank { request.url } ?: request.url
+            val guessedFileName = DownloadFormatter.resolveSafeFileName(
+                url = request.url,
+                contentDisposition = request.contentDisposition,
+                mimeType = request.mimeType,
+                suggestedFileName = request.suggestedFileName
+            )
             if (preferences.value.askBeforeDownload) {
                 permissionManager.handleAutoDownloadRequest(
                     tabId = tabId,
                     rawOrigin = pageOrigin,
                     fileName = guessedFileName,
-                    isIncognito = isIncognito
+                    isIncognito = request.isIncognito
                 ) { allowed ->
-                    if (allowed) startDownload()
+                    if (allowed) {
+                        initiateDownloadWithChecks(request)
+                    } else {
+                        runCatching { request.geckoBodyStream?.close() }
+                    }
                 }
             } else {
-                startDownload()
+                initiateDownloadWithChecks(request)
             }
         },
         onFileUploadRequested = { request ->
@@ -274,7 +274,23 @@ class BrowserViewModel(
     val downloads: StateFlow<List<DownloadEntity>> = downloadManager.observeDownloads()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    val downloadMetrics: StateFlow<Map<Long, DownloadLiveMetrics>> = downloadManager.liveMetrics
+    val downloadProgress: StateFlow<Map<Long, DownloadProgressSnapshot>> = downloadManager.liveProgress
+
+    private val _pendingDownloadConfirmation = MutableStateFlow<PendingDownloadConfirmation?>(null)
+    val pendingDownloadConfirmation: StateFlow<PendingDownloadConfirmation?> =
+        _pendingDownloadConfirmation.asStateFlow()
+
+    private val _pendingApkInspection = MutableStateFlow<ApkInspectionResult?>(null)
+    val pendingApkInspection: StateFlow<ApkInspectionResult?> = _pendingApkInspection.asStateFlow()
+
+    private val _isLaunchingApkInstaller = MutableStateFlow(false)
+    val isLaunchingApkInstaller: StateFlow<Boolean> = _isLaunchingApkInstaller.asStateFlow()
+
+    private val _highlightedDownloadId = MutableStateFlow<Long?>(null)
+    val highlightedDownloadId: StateFlow<Long?> = _highlightedDownloadId.asStateFlow()
+
+    private val _shouldPromptNotificationPermission = MutableStateFlow(false)
+    val shouldPromptNotificationPermission: StateFlow<Boolean> = _shouldPromptNotificationPermission.asStateFlow()
 
     val closedTabs: StateFlow<List<ClosedTabEntity>> = database.closedTabDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
@@ -323,6 +339,20 @@ class BrowserViewModel(
     init {
         viewModelScope.launch {
             permissionRepository.cleanupSessionAndExpiredOnStartup()
+            downloadManager.recoverInterruptedDownloads()
+        }
+        viewModelScope.launch {
+            ApkInstallResultReceiver.events.collect { event ->
+                _isLaunchingApkInstaller.value = false
+                when (event) {
+                    is ApkInstallEvent.Success ->
+                        showMessage("Installed ${event.fileName} successfully")
+                    is ApkInstallEvent.Cancelled ->
+                        showMessage("Installation of ${event.fileName} was cancelled")
+                    is ApkInstallEvent.Failed ->
+                        showMessage("Install failed: ${event.reason}")
+                }
+            }
         }
         observePreferencesForEngine()
         observeFaviconsForHomeData()
@@ -384,6 +414,7 @@ class BrowserViewModel(
             var startupApplied = false
             settingsRepo.preferencesFlow.collect { prefs ->
                 _preferencesLoaded.value = true
+                DownloadManagerRepository.updateCachedPreferences(prefs)
                 tabManager.updatePreferences(prefs)
                 if (!startupApplied) {
                     startupApplied = true
@@ -452,9 +483,6 @@ class BrowserViewModel(
     fun navigateTo(destination: AuraDestination) {
         _isFindInPageVisible.value = false
         _currentDestination.value = destination
-        if (destination is AuraDestination.Library && destination.initialSection == LibrarySection.DOWNLOADS) {
-            refreshDownloads()
-        }
     }
 
     fun returnToMainView() {
@@ -753,37 +781,220 @@ class BrowserViewModel(
         }
     }
 
-    // Downloads
-    fun refreshDownloads() {
+    // Advanced Download Manager
+    private fun initiateDownloadWithChecks(
+        request: IncomingDownloadRequest,
+        skipDuplicateCheck: Boolean = false,
+        skipLargeFileCheck: Boolean = false,
+        skipAskWhereToSave: Boolean = false
+    ) {
         viewModelScope.launch {
-            downloadManager.refreshStatuses(downloads.value)
+            val prefs = preferences.value
+            val resolvedName = DownloadFormatter.resolveSafeFileName(
+                url = request.url,
+                contentDisposition = request.contentDisposition,
+                mimeType = request.mimeType,
+                suggestedFileName = request.suggestedFileName
+            )
+            val resolvedMime = DownloadFormatter.resolveMimeType(resolvedName, request.mimeType)
+
+            if (!skipDuplicateCheck) {
+                val existing = downloadManager.findRecentDuplicate(request.url)
+                if (existing != null) {
+                    _pendingDownloadConfirmation.value = PendingDownloadConfirmation.DuplicateWarning(
+                        request = request,
+                        resolvedFileName = resolvedName,
+                        existingDownload = existing
+                    )
+                    return@launch
+                }
+            }
+
+            if (!skipLargeFileCheck && prefs.askBeforeLargeDownload && request.contentLength > 0L) {
+                val thresholdBytes = prefs.largeFileThresholdMb.toLong() * 1024L * 1024L
+                if (request.contentLength >= thresholdBytes) {
+                    val netChecker = AndroidNetworkPolicyChecker(appContext)
+                    _pendingDownloadConfirmation.value = PendingDownloadConfirmation.LargeFileWarning(
+                        request = request,
+                        resolvedFileName = resolvedName,
+                        sizeBytes = request.contentLength,
+                        thresholdMb = prefs.largeFileThresholdMb,
+                        onMobileData = !netChecker.isUnmeteredWifi()
+                    )
+                    return@launch
+                }
+            }
+
+            if (!skipAskWhereToSave && prefs.askWhereToSave && request.customDestinationUri.isNullOrBlank()) {
+                _pendingDownloadConfirmation.value = PendingDownloadConfirmation.AskWhereToSave(
+                    request = request,
+                    resolvedFileName = resolvedName,
+                    mimeType = resolvedMime
+                )
+                return@launch
+            }
+
+            enqueueConfirmedDownload(request)
+        }
+    }
+
+    fun confirmPendingDownload(customDestinationUri: String? = null) {
+        val pending = _pendingDownloadConfirmation.value ?: return
+        _pendingDownloadConfirmation.value = null
+        val updatedReq = if (!customDestinationUri.isNullOrBlank()) {
+            pending.request.copy(customDestinationUri = customDestinationUri)
+        } else {
+            pending.request
+        }
+        when (pending) {
+            is PendingDownloadConfirmation.DuplicateWarning ->
+                initiateDownloadWithChecks(updatedReq, skipDuplicateCheck = true)
+            is PendingDownloadConfirmation.LargeFileWarning ->
+                initiateDownloadWithChecks(updatedReq, skipDuplicateCheck = true, skipLargeFileCheck = true)
+            is PendingDownloadConfirmation.AskWhereToSave ->
+                viewModelScope.launch { enqueueConfirmedDownload(updatedReq) }
+        }
+    }
+
+    fun dismissPendingDownloadConfirmation() {
+        val pending = _pendingDownloadConfirmation.value
+        _pendingDownloadConfirmation.value = null
+        runCatching { pending?.request?.geckoBodyStream?.close() }
+    }
+
+    private suspend fun enqueueConfirmedDownload(request: IncomingDownloadRequest) {
+        if (preferences.value.downloadNotificationsEnabled &&
+            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+            !androidPermissionChecker.isGranted(android.Manifest.permission.POST_NOTIFICATIONS)
+        ) {
+            _shouldPromptNotificationPermission.value = true
+        }
+        val result = downloadManager.enqueueDownload(request)
+        result.onSuccess { entity ->
+            showMessage("Downloading ${entity.fileName}")
+        }.onFailure { err ->
+            showMessage(err.localizedMessage ?: "Download could not be started")
+        }
+    }
+
+    fun consumeNotificationPermissionPrompt() {
+        _shouldPromptNotificationPermission.value = false
+    }
+
+    fun openDownloadFromNotification(downloadId: Long, triggerApkReview: Boolean) {
+        _currentDestination.value = AuraDestination.Library(LibrarySection.DOWNLOADS)
+        if (downloadId > 0L) {
+            _highlightedDownloadId.value = downloadId
+            if (triggerApkReview) {
+                viewModelScope.launch {
+                    val entity = downloadManager.getDownloadById(downloadId)
+                    if (entity != null) {
+                        inspectApkForInstall(entity)
+                    }
+                }
+            }
+        }
+    }
+
+    fun consumeHighlightedDownload() {
+        _highlightedDownloadId.value = null
+    }
+
+    fun pauseDownload(downloadId: Long) {
+        viewModelScope.launch { downloadManager.pauseDownload(downloadId) }
+    }
+
+    fun resumeDownload(downloadId: Long) {
+        viewModelScope.launch { downloadManager.resumeDownload(downloadId) }
+    }
+
+    fun retryDownload(downloadId: Long) {
+        viewModelScope.launch { downloadManager.retryDownload(downloadId) }
+    }
+
+    fun cancelDownload(item: DownloadEntity) {
+        viewModelScope.launch {
+            downloadManager.cancelDownload(item)
+            showMessage("Download cancelled")
+        }
+    }
+
+    fun deleteDownload(item: DownloadEntity) {
+        viewModelScope.launch {
+            downloadManager.deleteDownload(item, deleteFileFromStorage = true)
+            showMessage("Download removed")
+        }
+    }
+
+    fun clearCompletedDownloads() {
+        viewModelScope.launch {
+            downloadManager.clearCompleted()
+            showMessage("Completed downloads cleared")
         }
     }
 
     fun openDownload(item: DownloadEntity) {
+        if (!downloadManager.verifyFileExists(item)) {
+            showMessage("File was moved or deleted from device storage")
+            return
+        }
         if (!downloadManager.openDownloadedFile(item)) {
-            showMessage("Unable to open \"${item.fileName}\"")
+            showMessage("No app found to open \"${item.fileName}\"")
         }
     }
 
     fun shareDownload(item: DownloadEntity) {
+        if (!downloadManager.verifyFileExists(item)) {
+            showMessage("File is no longer available to share")
+            return
+        }
         if (!downloadManager.shareDownloadedFile(item)) {
             showMessage("Unable to share \"${item.fileName}\"")
         }
     }
 
-    fun cancelOrDeleteDownload(item: DownloadEntity) {
+    fun inspectApkForInstall(item: DownloadEntity) {
         viewModelScope.launch {
-            val liveStatus = downloadMetrics.value[item.systemDownloadId]?.status ?: item.status
-            if (liveStatus.equals("Downloading", ignoreCase = true) || liveStatus.equals("Pending", ignoreCase = true)) {
-                downloadManager.cancelDownload(item)
-                showMessage("Download cancelled")
-            } else {
-                downloadManager.deleteDownload(item)
-                showMessage("Download removed")
+            val result = VeyraApkInstaller.inspectPackage(appContext, item)
+            result.onSuccess { inspection ->
+                _pendingApkInspection.value = inspection
+            }.onFailure { err ->
+                showMessage(err.localizedMessage ?: "Package file could not be verified")
             }
-            refreshDownloads()
         }
+    }
+
+    fun refreshApkInstallPermissionState() {
+        val current = _pendingApkInspection.value ?: return
+        _pendingApkInspection.value = current.copy(
+            canRequestPackageInstalls = VeyraApkInstaller.canRequestPackageInstalls(appContext)
+        )
+    }
+
+    fun openUnknownSourcesInstallSettings() {
+        val intent = VeyraApkInstaller.buildManageUnknownSourcesIntent(appContext)
+        runCatching { appContext.startActivity(intent) }.onFailure {
+            showMessage("Open Android Settings → Install unknown apps → VEYRA")
+        }
+    }
+
+    fun confirmAndLaunchApkInstaller() {
+        val inspection = _pendingApkInspection.value ?: return
+        viewModelScope.launch {
+            _isLaunchingApkInstaller.value = true
+            val result = VeyraApkInstaller.launchOfficialInstall(appContext, inspection)
+            result.onSuccess {
+                _pendingApkInspection.value = null
+            }.onFailure { err ->
+                _isLaunchingApkInstaller.value = false
+                showMessage(err.localizedMessage ?: "Could not start Android Package Installer")
+            }
+        }
+    }
+
+    fun dismissApkInstallDialog() {
+        _pendingApkInspection.value = null
+        _isLaunchingApkInstaller.value = false
     }
 
     fun openSystemDownloads() {
@@ -845,6 +1056,23 @@ class BrowserViewModel(
     fun updatePageZoomPercent(percent: Int) = viewModelScope.launch { settingsRepo.setPageZoomPercent(percent) }
     fun updateAskBeforeDownload(enabled: Boolean) = viewModelScope.launch { settingsRepo.setAskBeforeDownload(enabled) }
     fun updateAutoplayAllowed(allowed: Boolean) = viewModelScope.launch { settingsRepo.setAutoplayAllowed(allowed) }
+    fun updateDefaultDownloadLocation(locationKey: String, customTreeUri: String = "") = viewModelScope.launch {
+        settingsRepo.setDefaultDownloadLocation(locationKey, customTreeUri)
+        showMessage("Default download location updated")
+    }
+    fun updateAskWhereToSave(enabled: Boolean) = viewModelScope.launch { settingsRepo.setAskWhereToSave(enabled) }
+    fun updateMaxSimultaneousDownloads(count: Int) = viewModelScope.launch {
+        settingsRepo.setMaxSimultaneousDownloads(count)
+        DownloadManagerRepository.getInstance(appContext).scheduleNextDownloads()
+    }
+    fun updateDownloadOverMobileData(enabled: Boolean) = viewModelScope.launch { settingsRepo.setDownloadOverMobileData(enabled) }
+    fun updateWifiOnlyDownloads(enabled: Boolean) = viewModelScope.launch { settingsRepo.setWifiOnlyDownloads(enabled) }
+    fun updateAutoRetryDownloads(enabled: Boolean) = viewModelScope.launch { settingsRepo.setAutoRetryDownloads(enabled) }
+    fun updateDownloadNotificationsEnabled(enabled: Boolean) = viewModelScope.launch { settingsRepo.setDownloadNotificationsEnabled(enabled) }
+    fun updateDownloadCompletionNotificationsEnabled(enabled: Boolean) = viewModelScope.launch { settingsRepo.setDownloadCompletionNotificationsEnabled(enabled) }
+    fun updatePauseDownloadsOnBatterySaver(enabled: Boolean) = viewModelScope.launch { settingsRepo.setPauseDownloadsOnBatterySaver(enabled) }
+    fun updateAskBeforeLargeDownload(enabled: Boolean) = viewModelScope.launch { settingsRepo.setAskBeforeLargeDownload(enabled) }
+    fun updateLargeFileThresholdMb(thresholdMb: Int) = viewModelScope.launch { settingsRepo.setLargeFileThresholdMb(thresholdMb) }
 
     // Website Permissions & Android Runtime Permissions
     fun registerAndroidPermissionRequester(requester: ((List<String>, (Map<String, Boolean>) -> Unit) -> Unit)?) {

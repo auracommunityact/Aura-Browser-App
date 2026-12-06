@@ -87,7 +87,19 @@ data class BrowserPreferences(
     val notificationVibrationEnabled: Boolean = true,
     val notificationLockScreenVisibility: NotificationLockScreenVisibility = NotificationLockScreenVisibility.PRIVATE,
     val savedSessionUrls: List<String> = emptyList(),
-    val customShortcuts: List<HomeShortcut> = DefaultHomeShortcuts
+    val customShortcuts: List<HomeShortcut> = DefaultHomeShortcuts,
+    val defaultDownloadLocation: String = "Downloads/VEYRA",
+    val customDownloadTreeUri: String = "",
+    val askWhereToSave: Boolean = false,
+    val maxSimultaneousDownloads: Int = 3,
+    val downloadOverMobileData: Boolean = true,
+    val wifiOnlyDownloads: Boolean = false,
+    val autoRetryDownloads: Boolean = true,
+    val downloadNotificationsEnabled: Boolean = true,
+    val downloadCompletionNotificationsEnabled: Boolean = true,
+    val pauseDownloadsOnBatterySaver: Boolean = false,
+    val askBeforeLargeDownload: Boolean = false,
+    val largeFileThresholdMb: Int = 50
 ) {
     val restoreSessionOnStart: Boolean
         get() = startupBehavior == StartupBehavior.RESTORE_LAST_SESSION
@@ -121,6 +133,18 @@ class BrowserPreferencesRepository(private val context: Context) {
         val NOTIFICATION_LOCK_VISIBILITY = stringPreferencesKey("notification_lock_visibility")
         val SAVED_SESSION_URLS = stringPreferencesKey("saved_session_urls")
         val CUSTOM_SHORTCUTS = stringPreferencesKey("custom_shortcuts_v1")
+        val DEFAULT_DOWNLOAD_LOCATION = stringPreferencesKey("default_download_location")
+        val CUSTOM_DOWNLOAD_TREE_URI = stringPreferencesKey("custom_download_tree_uri")
+        val ASK_WHERE_TO_SAVE = booleanPreferencesKey("ask_where_to_save")
+        val MAX_SIMULTANEOUS_DOWNLOADS = intPreferencesKey("max_simultaneous_downloads")
+        val DOWNLOAD_OVER_MOBILE_DATA = booleanPreferencesKey("download_over_mobile_data")
+        val WIFI_ONLY_DOWNLOADS = booleanPreferencesKey("wifi_only_downloads")
+        val AUTO_RETRY_DOWNLOADS = booleanPreferencesKey("auto_retry_downloads")
+        val DOWNLOAD_NOTIFICATIONS_ENABLED = booleanPreferencesKey("download_notifications_enabled")
+        val DOWNLOAD_COMPLETION_NOTIFICATIONS_ENABLED = booleanPreferencesKey("download_completion_notifications_enabled")
+        val PAUSE_DOWNLOADS_ON_BATTERY_SAVER = booleanPreferencesKey("pause_downloads_on_battery_saver")
+        val ASK_BEFORE_LARGE_DOWNLOAD = booleanPreferencesKey("ask_before_large_download")
+        val LARGE_FILE_THRESHOLD_MB = intPreferencesKey("large_file_threshold_mb")
     }
 
     val preferencesFlow: Flow<BrowserPreferences> = context.veyraPrefsDataStore.data.map { prefs ->
@@ -163,7 +187,19 @@ class BrowserPreferencesRepository(private val context: Context) {
                 ?.map { it.trim() }
                 ?.filter { it.isNotBlank() }
                 ?: emptyList(),
-            customShortcuts = parseShortcuts(prefs[Keys.CUSTOM_SHORTCUTS])
+            customShortcuts = parseShortcuts(prefs[Keys.CUSTOM_SHORTCUTS]),
+            defaultDownloadLocation = prefs[Keys.DEFAULT_DOWNLOAD_LOCATION]?.ifBlank { "Downloads/VEYRA" } ?: "Downloads/VEYRA",
+            customDownloadTreeUri = prefs[Keys.CUSTOM_DOWNLOAD_TREE_URI] ?: "",
+            askWhereToSave = prefs[Keys.ASK_WHERE_TO_SAVE] ?: false,
+            maxSimultaneousDownloads = (prefs[Keys.MAX_SIMULTANEOUS_DOWNLOADS] ?: 3).coerceIn(1, 5),
+            downloadOverMobileData = prefs[Keys.DOWNLOAD_OVER_MOBILE_DATA] ?: true,
+            wifiOnlyDownloads = prefs[Keys.WIFI_ONLY_DOWNLOADS] ?: false,
+            autoRetryDownloads = prefs[Keys.AUTO_RETRY_DOWNLOADS] ?: true,
+            downloadNotificationsEnabled = prefs[Keys.DOWNLOAD_NOTIFICATIONS_ENABLED] ?: true,
+            downloadCompletionNotificationsEnabled = prefs[Keys.DOWNLOAD_COMPLETION_NOTIFICATIONS_ENABLED] ?: true,
+            pauseDownloadsOnBatterySaver = prefs[Keys.PAUSE_DOWNLOADS_ON_BATTERY_SAVER] ?: false,
+            askBeforeLargeDownload = prefs[Keys.ASK_BEFORE_LARGE_DOWNLOAD] ?: false,
+            largeFileThresholdMb = (prefs[Keys.LARGE_FILE_THRESHOLD_MB] ?: 50).coerceIn(10, 1024)
         )
     }
 
@@ -272,6 +308,63 @@ class BrowserPreferencesRepository(private val context: Context) {
             if (safeFavicon.isNotBlank()) "$safeTitle|$safeUrl|$safeFavicon" else "$safeTitle|$safeUrl"
         }
         context.veyraPrefsDataStore.edit { it[Keys.CUSTOM_SHORTCUTS] = serialized }
+    }
+
+    suspend fun setDefaultDownloadLocation(label: String, treeUri: String = "") {
+        context.veyraPrefsDataStore.edit {
+            it[Keys.DEFAULT_DOWNLOAD_LOCATION] = label.trim().ifBlank { "Downloads/VEYRA" }
+            it[Keys.CUSTOM_DOWNLOAD_TREE_URI] = treeUri.trim()
+        }
+    }
+
+    suspend fun setAskWhereToSave(enabled: Boolean) {
+        context.veyraPrefsDataStore.edit { it[Keys.ASK_WHERE_TO_SAVE] = enabled }
+    }
+
+    suspend fun setMaxSimultaneousDownloads(count: Int) {
+        context.veyraPrefsDataStore.edit { it[Keys.MAX_SIMULTANEOUS_DOWNLOADS] = count.coerceIn(1, 5) }
+    }
+
+    suspend fun setDownloadOverMobileData(enabled: Boolean) {
+        context.veyraPrefsDataStore.edit {
+            it[Keys.DOWNLOAD_OVER_MOBILE_DATA] = enabled
+            if (!enabled) {
+                it[Keys.WIFI_ONLY_DOWNLOADS] = true
+            }
+        }
+    }
+
+    suspend fun setWifiOnlyDownloads(enabled: Boolean) {
+        context.veyraPrefsDataStore.edit {
+            it[Keys.WIFI_ONLY_DOWNLOADS] = enabled
+            if (enabled) {
+                it[Keys.DOWNLOAD_OVER_MOBILE_DATA] = false
+            }
+        }
+    }
+
+    suspend fun setAutoRetryDownloads(enabled: Boolean) {
+        context.veyraPrefsDataStore.edit { it[Keys.AUTO_RETRY_DOWNLOADS] = enabled }
+    }
+
+    suspend fun setDownloadNotificationsEnabled(enabled: Boolean) {
+        context.veyraPrefsDataStore.edit { it[Keys.DOWNLOAD_NOTIFICATIONS_ENABLED] = enabled }
+    }
+
+    suspend fun setDownloadCompletionNotificationsEnabled(enabled: Boolean) {
+        context.veyraPrefsDataStore.edit { it[Keys.DOWNLOAD_COMPLETION_NOTIFICATIONS_ENABLED] = enabled }
+    }
+
+    suspend fun setPauseDownloadsOnBatterySaver(enabled: Boolean) {
+        context.veyraPrefsDataStore.edit { it[Keys.PAUSE_DOWNLOADS_ON_BATTERY_SAVER] = enabled }
+    }
+
+    suspend fun setAskBeforeLargeDownload(enabled: Boolean) {
+        context.veyraPrefsDataStore.edit { it[Keys.ASK_BEFORE_LARGE_DOWNLOAD] = enabled }
+    }
+
+    suspend fun setLargeFileThresholdMb(thresholdMb: Int) {
+        context.veyraPrefsDataStore.edit { it[Keys.LARGE_FILE_THRESHOLD_MB] = thresholdMb.coerceIn(10, 1024) }
     }
 
     companion object {

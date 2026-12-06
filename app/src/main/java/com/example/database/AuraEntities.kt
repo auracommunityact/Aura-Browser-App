@@ -39,9 +39,26 @@ data class DownloadEntity(
     val fileName: String,
     val url: String,
     val mimeType: String = "application/octet-stream",
-    val status: String = "DOWNLOADING",
+    val status: String = "QUEUED",
     val localPath: String = "",
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val totalBytes: Long = -1L,
+    val downloadedBytes: Long = 0L,
+    val progressPercent: Int = 0,
+    val speedBytesPerSec: Long = 0L,
+    val etaSeconds: Long = -1L,
+    val destinationUri: String = "",
+    val tempFilePath: String = "",
+    val eTag: String = "",
+    val lastModified: String = "",
+    val acceptsRanges: Boolean = false,
+    val segmentsCount: Int = 1,
+    val completedAt: Long? = null,
+    val errorMessage: String? = null,
+    val sourceHost: String = "",
+    val isIncognito: Boolean = false,
+    val queueOrder: Int = 0,
+    val retryCount: Int = 0
 )
 
 @Entity(tableName = "closed_tabs")

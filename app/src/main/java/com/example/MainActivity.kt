@@ -44,6 +44,8 @@ import com.example.auth.FirebaseAuthRepository
 import com.example.browser.GeckoRuntimeProvider
 import com.example.browser.GeckoWebAuthnActivityDelegate
 import com.example.browser.WebAuthDetector
+import com.example.downloads.DownloadNotificationManager
+import com.example.downloads.PendingDownloadConfirmation
 import com.example.navigation.AuraDestination
 import com.example.notifications.WebsiteNotificationManager
 import com.example.permissions.OriginNormalizer
@@ -59,6 +61,8 @@ import com.example.ui.browser.BrowserScreen
 import com.example.ui.browser.GeckoPromptDialog
 import com.example.ui.browser.GoogleOAuthPromptDialog
 import com.example.ui.browser.PopupGeckoOverlay
+import com.example.ui.downloads.ApkSecurityInstallDialog
+import com.example.ui.downloads.PendingDownloadConfirmationDialog
 import com.example.ui.home.HomeScreen
 import com.example.ui.library.LibraryScreen
 import com.example.ui.notifications.NotificationCenterScreen
@@ -80,6 +84,7 @@ class MainActivity : ComponentActivity() {
     private val pendingNotificationUrl = MutableStateFlow<String?>(null)
     private val pendingOAuthCallbackUri = MutableStateFlow<Uri?>(null)
     private val pendingExternalWebUrl = MutableStateFlow<String?>(null)
+    private val pendingDownloadDeepLink = MutableStateFlow<Pair<Long, Boolean>?>(null)
 
     private lateinit var webAuthnIntentSenderLauncher: ActivityResultLauncher<IntentSenderRequest>
     private var webAuthnBridgeLauncher: GeckoWebAuthnActivityDelegate.IntentSenderLauncher? = null
@@ -119,6 +124,7 @@ class MainActivity : ComponentActivity() {
             val notifUrl by pendingNotificationUrl.collectAsStateWithLifecycle()
             val oauthCallback by pendingOAuthCallbackUri.collectAsStateWithLifecycle()
             val externalUrl by pendingExternalWebUrl.collectAsStateWithLifecycle()
+            val downloadDeepLink by pendingDownloadDeepLink.collectAsStateWithLifecycle()
 
             VeyraBrowserApp(
                 pendingNotificationUrl = notifUrl,
@@ -127,6 +133,8 @@ class MainActivity : ComponentActivity() {
                 onConsumeOAuthCallbackUri = { pendingOAuthCallbackUri.value = null },
                 pendingExternalWebUrl = externalUrl,
                 onConsumeExternalWebUrl = { pendingExternalWebUrl.value = null },
+                pendingDownloadDeepLink = downloadDeepLink,
+                onConsumeDownloadDeepLink = { pendingDownloadDeepLink.value = null },
                 onBindViewModel = { vm -> activeViewModel = vm }
             )
         }
@@ -142,6 +150,11 @@ class MainActivity : ComponentActivity() {
         extractSafeNotificationUrl(intent)?.let { pendingNotificationUrl.value = it }
         extractOAuthCallbackUri(intent)?.let { pendingOAuthCallbackUri.value = it }
         extractExternalHttpUrl(intent)?.let { pendingExternalWebUrl.value = it }
+        if (intent?.action == DownloadNotificationManager.ACTION_OPEN_DOWNLOAD_DETAILS) {
+            val downloadId = intent.getLongExtra(DownloadNotificationManager.EXTRA_DOWNLOAD_ID, -1L)
+            val triggerApk = intent.getBooleanExtra(DownloadNotificationManager.EXTRA_TRIGGER_APK_REVIEW, false)
+            pendingDownloadDeepLink.value = downloadId to triggerApk
+        }
     }
 
     override fun onPause() {
@@ -162,6 +175,7 @@ class MainActivity : ComponentActivity() {
         GeckoRuntimeProvider.ensureActivityDelegateAttached()
         activeViewModel?.tabManager?.onResume()
         activeViewModel?.refreshAndroidPermissionStatus()
+        activeViewModel?.refreshApkInstallPermissionState()
     }
 
     override fun onDestroy() {
@@ -201,6 +215,8 @@ private fun VeyraBrowserApp(
     onConsumeOAuthCallbackUri: () -> Unit,
     pendingExternalWebUrl: String?,
     onConsumeExternalWebUrl: () -> Unit,
+    pendingDownloadDeepLink: Pair<Long, Boolean>?,
+    onConsumeDownloadDeepLink: () -> Unit,
     onBindViewModel: (BrowserViewModel?) -> Unit
 ) {
     val context = LocalContext.current
@@ -235,7 +251,12 @@ private fun VeyraBrowserApp(
     val recentHistory by viewModel.recentHistory.collectAsStateWithLifecycle()
     val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
     val downloads by viewModel.downloads.collectAsStateWithLifecycle()
-    val downloadMetrics by viewModel.downloadMetrics.collectAsStateWithLifecycle()
+    val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
+    val pendingDownloadConfirmation by viewModel.pendingDownloadConfirmation.collectAsStateWithLifecycle()
+    val pendingApkInspection by viewModel.pendingApkInspection.collectAsStateWithLifecycle()
+    val isLaunchingApkInstaller by viewModel.isLaunchingApkInstaller.collectAsStateWithLifecycle()
+    val highlightedDownloadId by viewModel.highlightedDownloadId.collectAsStateWithLifecycle()
+    val shouldPromptNotificationPermission by viewModel.shouldPromptNotificationPermission.collectAsStateWithLifecycle()
     val closedTabs by viewModel.closedTabs.collectAsStateWithLifecycle()
     val isBookmarked by viewModel.isCurrentUrlBookmarked.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
@@ -290,6 +311,56 @@ private fun VeyraBrowserApp(
         if (splashDone && !pendingExternalWebUrl.isNullOrBlank()) {
             viewModel.openExternalLink(pendingExternalWebUrl)
             onConsumeExternalWebUrl()
+        }
+    }
+
+    LaunchedEffect(pendingDownloadDeepLink, splashDone) {
+        val deepLink = pendingDownloadDeepLink
+        if (splashDone && deepLink != null) {
+            viewModel.openDownloadFromNotification(deepLink.first, deepLink.second)
+            onConsumeDownloadDeepLink()
+        }
+    }
+
+    val downloadNotificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        viewModel.refreshAndroidPermissionStatus()
+    }
+
+    LaunchedEffect(shouldPromptNotificationPermission) {
+        if (shouldPromptNotificationPermission) {
+            viewModel.consumeNotificationPermissionPrompt()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                runCatching {
+                    downloadNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+        }
+    }
+
+    // SAF custom download destination launchers (zero broad storage permissions)
+    val saveAsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("*/*")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.confirmPendingDownload(customDestinationUri = uri.toString())
+        } else {
+            viewModel.dismissPendingDownloadConfirmation()
+        }
+    }
+
+    val customFolderPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            viewModel.updateDefaultDownloadLocation("custom", treeUri.toString())
         }
     }
 
@@ -553,7 +624,9 @@ private fun VeyraBrowserApp(
                                     history = history,
                                     bookmarks = bookmarks,
                                     downloads = downloads,
-                                    downloadMetrics = downloadMetrics,
+                                    downloadProgress = downloadProgress,
+                                    highlightedDownloadId = highlightedDownloadId,
+                                    onConsumeHighlightedDownload = { viewModel.consumeHighlightedDownload() },
                                     closedTabs = closedTabs,
                                     faviconStates = faviconStates,
                                     onOpenUrl = { viewModel.openUrl(it) },
@@ -562,10 +635,15 @@ private fun VeyraBrowserApp(
                                     onAddBookmark = { t, u, f -> viewModel.saveCustomBookmark(t, u, f) },
                                     onUpdateBookmark = { id, t, u, f -> viewModel.updateBookmark(id, t, u, f) },
                                     onDeleteBookmark = { viewModel.deleteBookmark(it) },
-                                    onRefreshDownloads = { viewModel.refreshDownloads() },
+                                    onPauseDownload = { viewModel.pauseDownload(it) },
+                                    onResumeDownload = { viewModel.resumeDownload(it) },
+                                    onRetryDownload = { viewModel.retryDownload(it) },
+                                    onCancelDownload = { viewModel.cancelDownload(it) },
+                                    onDeleteDownload = { viewModel.deleteDownload(it) },
+                                    onClearCompletedDownloads = { viewModel.clearCompletedDownloads() },
                                     onOpenDownload = { viewModel.openDownload(it) },
                                     onShareDownload = { viewModel.shareDownload(it) },
-                                    onCancelOrDeleteDownload = { viewModel.cancelOrDeleteDownload(it) },
+                                    onInstallApkDownload = { viewModel.inspectApkForInstall(it) },
                                     onOpenSystemDownloads = { viewModel.openSystemDownloads() },
                                     onRestoreClosedTab = { viewModel.restoreClosedTab(it) },
                                     onClearClosedTabs = { viewModel.clearClosedTabs() },
@@ -609,6 +687,21 @@ private fun VeyraBrowserApp(
                                     onPageZoomChanged = { viewModel.updatePageZoomPercent(it) },
                                     onAskBeforeDownloadChanged = { viewModel.updateAskBeforeDownload(it) },
                                     onAutoplayAllowedChanged = { viewModel.updateAutoplayAllowed(it) },
+                                    onDefaultDownloadLocationSelected = { viewModel.updateDefaultDownloadLocation(it) },
+                                    onPickCustomDownloadFolder = {
+                                        runCatching { customFolderPickerLauncher.launch(null) }
+                                    },
+                                    onAskWhereToSaveChanged = { viewModel.updateAskWhereToSave(it) },
+                                    onMaxSimultaneousDownloadsChanged = { viewModel.updateMaxSimultaneousDownloads(it) },
+                                    onDownloadOverMobileDataChanged = { viewModel.updateDownloadOverMobileData(it) },
+                                    onWifiOnlyDownloadsChanged = { viewModel.updateWifiOnlyDownloads(it) },
+                                    onAutoRetryDownloadsChanged = { viewModel.updateAutoRetryDownloads(it) },
+                                    onDownloadNotificationsChanged = { viewModel.updateDownloadNotificationsEnabled(it) },
+                                    onDownloadCompletionNotificationsChanged = { viewModel.updateDownloadCompletionNotificationsEnabled(it) },
+                                    onPauseDownloadsOnBatterySaverChanged = { viewModel.updatePauseDownloadsOnBatterySaver(it) },
+                                    onAskBeforeLargeDownloadChanged = { viewModel.updateAskBeforeLargeDownload(it) },
+                                    onLargeFileThresholdMbChanged = { viewModel.updateLargeFileThresholdMb(it) },
+                                    onClearCompletedDownloads = { viewModel.clearCompletedDownloads() },
                                     onClearBrowsingData = { viewModel.clearBrowsingData(it) },
                                     onClearCacheOnly = { viewModel.clearCacheOnly() },
                                     onOpenNewPrivateTab = { viewModel.openNewTab(isIncognito = true) },
@@ -856,6 +949,38 @@ private fun VeyraBrowserApp(
                         onPromptResolved = { resolvedId ->
                             viewModel.clearPendingGeckoPromptAfterResolve(resolvedId)
                         }
+                    )
+                }
+
+                // Duplicate / Large File / Ask-Where-To-Save Download Confirmation Dialog
+                pendingDownloadConfirmation?.let { confirmation ->
+                    PendingDownloadConfirmationDialog(
+                        confirmation = confirmation,
+                        onConfirmProceed = { viewModel.confirmPendingDownload() },
+                        onChooseCustomLocation = {
+                            if (confirmation is PendingDownloadConfirmation.AskWhereToSave) {
+                                runCatching { saveAsLauncher.launch(confirmation.resolvedFileName) }
+                                    .onFailure { viewModel.confirmPendingDownload() }
+                            } else {
+                                viewModel.confirmPendingDownload()
+                            }
+                        },
+                        onOpenExisting = { existing ->
+                            viewModel.dismissPendingDownloadConfirmation()
+                            viewModel.openDownload(existing)
+                        },
+                        onDismiss = { viewModel.dismissPendingDownloadConfirmation() }
+                    )
+                }
+
+                // Official Android APK / APKS / XAPK Security Warning & Installer Dialog
+                pendingApkInspection?.let { inspection ->
+                    ApkSecurityInstallDialog(
+                        inspection = inspection,
+                        isLaunchingInstaller = isLaunchingApkInstaller,
+                        onOpenUnknownSourcesSettings = { viewModel.openUnknownSourcesInstallSettings() },
+                        onConfirmInstall = { viewModel.confirmAndLaunchApkInstaller() },
+                        onDismiss = { viewModel.dismissApkInstallDialog() }
                     )
                 }
             }

@@ -68,11 +68,120 @@ interface DownloadDao {
     @Query("SELECT * FROM downloads ORDER BY createdAt DESC")
     fun observeAll(): Flow<List<DownloadEntity>>
 
+    @Query("SELECT * FROM downloads WHERE id = :id LIMIT 1")
+    fun observeById(id: Long): Flow<DownloadEntity?>
+
+    @Query("SELECT * FROM downloads WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): DownloadEntity?
+
+    @Query("SELECT * FROM downloads ORDER BY createdAt DESC")
+    suspend fun getAllSnapshot(): List<DownloadEntity>
+
+    @Query("SELECT * FROM downloads WHERE status IN ('QUEUED', 'CONNECTING', 'DOWNLOADING') ORDER BY queueOrder ASC, createdAt ASC")
+    suspend fun getInFlightDownloads(): List<DownloadEntity>
+
+    @Query("SELECT * FROM downloads WHERE url = :url AND status IN ('QUEUED', 'CONNECTING', 'DOWNLOADING', 'PAUSED', 'COMPLETED') ORDER BY createdAt DESC LIMIT 1")
+    suspend fun findRecentDuplicateByUrl(url: String): DownloadEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(item: DownloadEntity): Long
 
     @Query("UPDATE downloads SET status = :status, localPath = :localPath WHERE systemDownloadId = :systemDownloadId")
     suspend fun updateStatus(systemDownloadId: Long, status: String, localPath: String)
+
+    @Query(
+        """
+        UPDATE downloads
+        SET status = :status,
+            downloadedBytes = :downloadedBytes,
+            totalBytes = :totalBytes,
+            progressPercent = :progressPercent,
+            speedBytesPerSec = :speedBytesPerSec,
+            etaSeconds = :etaSeconds,
+            acceptsRanges = :acceptsRanges,
+            segmentsCount = :segmentsCount,
+            eTag = :eTag,
+            lastModified = :lastModified,
+            tempFilePath = :tempFilePath,
+            errorMessage = :errorMessage
+        WHERE id = :id
+        """
+    )
+    suspend fun updateProgress(
+        id: Long,
+        status: String,
+        downloadedBytes: Long,
+        totalBytes: Long,
+        progressPercent: Int,
+        speedBytesPerSec: Long,
+        etaSeconds: Long,
+        acceptsRanges: Boolean,
+        segmentsCount: Int,
+        eTag: String,
+        lastModified: String,
+        tempFilePath: String,
+        errorMessage: String?
+    )
+
+    @Query(
+        """
+        UPDATE downloads
+        SET status = :status,
+            speedBytesPerSec = 0,
+            etaSeconds = -1,
+            errorMessage = :errorMessage,
+            retryCount = :retryCount
+        WHERE id = :id
+        """
+    )
+    suspend fun updateState(
+        id: Long,
+        status: String,
+        errorMessage: String? = null,
+        retryCount: Int = 0
+    )
+
+    @Query(
+        """
+        UPDATE downloads
+        SET status = 'COMPLETED',
+            fileName = :fileName,
+            mimeType = :mimeType,
+            downloadedBytes = :finalBytes,
+            totalBytes = :finalBytes,
+            progressPercent = 100,
+            speedBytesPerSec = 0,
+            etaSeconds = 0,
+            destinationUri = :destinationUri,
+            localPath = :localPath,
+            tempFilePath = '',
+            completedAt = :completedAt,
+            errorMessage = NULL
+        WHERE id = :id
+        """
+    )
+    suspend fun markCompleted(
+        id: Long,
+        fileName: String,
+        mimeType: String,
+        finalBytes: Long,
+        destinationUri: String,
+        localPath: String,
+        completedAt: Long
+    )
+
+    @Query("UPDATE downloads SET fileName = :fileName, mimeType = :mimeType, totalBytes = :totalBytes, destinationUri = :destinationUri, tempFilePath = :tempFilePath WHERE id = :id")
+    suspend fun updateMetadata(
+        id: Long,
+        fileName: String,
+        mimeType: String,
+        totalBytes: Long,
+        destinationUri: String,
+        tempFilePath: String
+    )
+
+    @Query("DELETE FROM downloads WHERE status = 'COMPLETED'")
+    suspend fun clearCompleted()
 
     @Query("DELETE FROM downloads WHERE id = :id")
     suspend fun deleteById(id: Long)

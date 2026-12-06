@@ -60,17 +60,17 @@ import com.example.database.ClosedTabEntity
 import com.example.database.DownloadEntity
 import com.example.database.HistoryEntity
 import com.example.designsystem.VeyraBookmarkCard
-import com.example.designsystem.VeyraDownloadCard
 import com.example.designsystem.VeyraEmptyState
 import com.example.designsystem.VeyraHistoryItem
 import com.example.designsystem.VeyraIconButton
 import com.example.designsystem.VeyraPrimaryButton
 import com.example.designsystem.VeyraTabCountButton
 import com.example.designsystem.VeyraTopBar
-import com.example.downloads.DownloadLiveMetrics
+import com.example.downloads.DownloadProgressSnapshot
 import com.example.favicons.FaviconDomainKey
 import com.example.favicons.FaviconState
 import com.example.navigation.LibrarySection
+import com.example.ui.downloads.VeyraDownloadsContent
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -82,7 +82,9 @@ fun LibraryScreen(
     history: List<HistoryEntity>,
     bookmarks: List<BookmarkEntity>,
     downloads: List<DownloadEntity>,
-    downloadMetrics: Map<Long, DownloadLiveMetrics>,
+    downloadProgress: Map<Long, DownloadProgressSnapshot>,
+    highlightedDownloadId: Long? = null,
+    onConsumeHighlightedDownload: () -> Unit = {},
     closedTabs: List<ClosedTabEntity>,
     faviconStates: Map<String, FaviconState> = emptyMap(),
     onOpenUrl: (String) -> Unit,
@@ -91,10 +93,15 @@ fun LibraryScreen(
     onAddBookmark: (String, String, String) -> Unit,
     onUpdateBookmark: (Long, String, String, String) -> Unit,
     onDeleteBookmark: (BookmarkEntity) -> Unit,
-    onRefreshDownloads: () -> Unit,
+    onPauseDownload: (Long) -> Unit,
+    onResumeDownload: (Long) -> Unit,
+    onRetryDownload: (Long) -> Unit,
+    onCancelDownload: (DownloadEntity) -> Unit,
+    onDeleteDownload: (DownloadEntity) -> Unit,
+    onClearCompletedDownloads: () -> Unit,
     onOpenDownload: (DownloadEntity) -> Unit,
     onShareDownload: (DownloadEntity) -> Unit,
-    onCancelOrDeleteDownload: (DownloadEntity) -> Unit,
+    onInstallApkDownload: (DownloadEntity) -> Unit,
     onOpenSystemDownloads: () -> Unit,
     onRestoreClosedTab: (ClosedTabEntity) -> Unit,
     onClearClosedTabs: () -> Unit,
@@ -112,12 +119,6 @@ fun LibraryScreen(
     var showAddBookmarkDialog by remember { mutableStateOf(false) }
 
     val dateFormatter = remember { SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()) }
-
-    LaunchedEffect(selectedSection) {
-        if (selectedSection == LibrarySection.DOWNLOADS) {
-            onRefreshDownloads()
-        }
-    }
 
     val sections = LibrarySection.entries
 
@@ -143,11 +144,6 @@ fun LibraryScreen(
                             )
                         }
                         LibrarySection.DOWNLOADS -> {
-                            VeyraIconButton(
-                                icon = Icons.Default.Refresh,
-                                contentDescription = "Refresh download statuses",
-                                onClick = onRefreshDownloads
-                            )
                             VeyraIconButton(
                                 icon = Icons.Default.FolderOpen,
                                 contentDescription = "Open device downloads",
@@ -357,35 +353,22 @@ fun LibraryScreen(
                     }
 
                     LibrarySection.DOWNLOADS -> {
-                        if (downloads.isEmpty()) {
-                            VeyraEmptyState(
-                                icon = Icons.Default.Download,
-                                title = "No Downloads Yet",
-                                message = "Files you download in VEYRA Browser will track real progress and appear here.",
-                                actionLabel = "Open Device Downloads",
-                                onAction = onOpenSystemDownloads
-                            )
-                        } else {
-                            LazyColumn(
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                items(downloads, key = { it.id }) { item ->
-                                    val live = downloadMetrics[item.systemDownloadId]
-                                    val status = live?.status ?: item.status
-                                    val sizeLabel = live?.formattedSize() ?: dateFormatter.format(Date(item.createdAt))
-                                    VeyraDownloadCard(
-                                        fileName = item.fileName,
-                                        sizeLabel = sizeLabel,
-                                        status = status,
-                                        progressFraction = live?.progressFraction,
-                                        onOpen = { onOpenDownload(item) },
-                                        onShare = { onShareDownload(item) },
-                                        onCancelOrDelete = { onCancelOrDeleteDownload(item) }
-                                    )
-                                }
-                            }
-                        }
+                        VeyraDownloadsContent(
+                            downloads = downloads,
+                            liveProgress = downloadProgress,
+                            highlightedDownloadId = highlightedDownloadId,
+                            onConsumeHighlightedDownload = onConsumeHighlightedDownload,
+                            onPause = onPauseDownload,
+                            onResume = onResumeDownload,
+                            onRetry = onRetryDownload,
+                            onCancel = onCancelDownload,
+                            onDelete = onDeleteDownload,
+                            onClearCompleted = onClearCompletedDownloads,
+                            onOpen = onOpenDownload,
+                            onShare = onShareDownload,
+                            onInstallApk = onInstallApkDownload,
+                            onOpenSystemDownloads = onOpenSystemDownloads
+                        )
                     }
 
                     LibrarySection.CLOSED_TABS -> {

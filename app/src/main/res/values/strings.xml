@@ -85,4 +85,16 @@
     <string name="fedcm_provider_title">Choose Sign-In Provider</string>
     <string name="fedcm_account_title">Choose an Account</string>
     <string name="fedcm_privacy_title">Continue Sign-In</string>
+    <string name="downloads_search_hint">Search downloads by filename or website…</string>
+    <string name="downloads_empty_title">No Downloads Yet</string>
+    <string name="downloads_empty_message">Files you download in VEYRA Browser stream in real time with pause, resume, background continuation, and APK verification.</string>
+    <string name="downloads_clear_completed">Clear Completed</string>
+    <string name="downloads_clear_all">Clear All Downloads</string>
+    <string name="downloads_details_title">Download Details</string>
+    <string name="apk_security_warning_title">Verify &amp; Install App Package</string>
+    <string name="apk_security_warning_body">Installing apps downloaded from the web can expose your device to security risks. Only install packages from websites and publishers you trust. Android will ask for your final confirmation before installing.</string>
+    <string name="apk_unknown_sources_needed">Android requires permission for VEYRA Browser to install apps from downloaded packages. Enable "Allow from this source" in Android Settings, then tap Install again.</string>
+    <string name="apk_open_unknown_sources_settings">Open Install Permission Settings</string>
+    <string name="apk_install_now">Continue to Android Installer</string>
+    <string name="download_settings_section">DOWNLOADS</string>
 </resources>
