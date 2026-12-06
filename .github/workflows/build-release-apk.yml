@@ -177,6 +177,7 @@ jobs:
           fi
 
           cp "$APK_PATH" "VeyraBrowser-release.apk"
+          cp "$APK_PATH" "Veyra.apk"
           echo "### VEYRA Browser Signed Release APK" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "**Certificate Fingerprints:**" >> "$GITHUB_STEP_SUMMARY"
