@@ -12,7 +12,7 @@ android {
 
   defaultConfig {
     applicationId = "com.veyra.aurastudio"
-    minSdk = 24
+    minSdk = 26
     targetSdk = 36
     versionCode = 1
     versionName = "1.0.0"
@@ -113,6 +113,7 @@ dependencies {
   implementation(libs.googleid)
   implementation(libs.androidx.browser)
   implementation(libs.mozilla.geckoview)
+  implementation(libs.play.services.fido)
   // implementation(libs.firebase.appcheck.recaptcha)
   // implementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)

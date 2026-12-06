@@ -809,6 +809,9 @@ class TabManager(
     }
 
     fun onPause() {
+        if (GeckoRuntimeProvider.webAuthnActivityDelegate.hasPendingRequest()) {
+            return
+        }
         sessions.values.forEach { runCatching { it.setActive(false) } }
         _activePopupWindow.value?.session?.let { runCatching { it.setActive(false) } }
     }

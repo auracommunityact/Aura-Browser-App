@@ -354,6 +354,13 @@ class BrowserViewModel(
                 }
             }
         }
+        viewModelScope.launch {
+            GeckoRuntimeProvider.webAuthnActivityDelegate.userFeedbackEvents.collect { feedback ->
+                if (feedback.message.isNotBlank()) {
+                    showMessage(feedback.message)
+                }
+            }
+        }
         observePreferencesForEngine()
         observeFaviconsForHomeData()
     }

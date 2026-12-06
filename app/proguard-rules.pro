@@ -19,3 +19,22 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Preserve Google Play Services FIDO2 / WebAuthn Parcelable & API classes (prevents BadParcelableException)
+-keep class com.google.android.gms.fido.** { *; }
+-keepnames class com.google.android.gms.fido.**
+-keepclassmembers class * implements android.os.Parcelable {
+    public static final android.os.Parcelable$Creator *;
+}
+
+# Preserve Android Credential Manager & Play Services Auth credential classes
+-keep class androidx.credentials.** { *; }
+-keep class com.google.android.libraries.identity.googleid.** { *; }
+
+# Preserve Mozilla GeckoView WebAuthn & JNI bridge classes
+-keep class org.mozilla.gecko.WebAuthnCredentialManager { *; }
+-keep class org.mozilla.gecko.WebAuthnCredentialManager$* { *; }
+-keep class org.mozilla.geckoview.WebAuthnTokenManager { *; }
+-keep class org.mozilla.gecko.util.WebAuthnUtils { *; }
+-keep class org.mozilla.gecko.util.WebAuthnUtils$* { *; }
+

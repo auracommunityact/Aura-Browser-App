@@ -102,7 +102,7 @@ class MainActivity : ComponentActivity() {
             webAuthnIntentSenderLauncher.launch(request)
         }
         webAuthnBridgeLauncher = bridgeLauncher
-        GeckoRuntimeProvider.webAuthnActivityDelegate.bindLauncher(bridgeLauncher)
+        GeckoRuntimeProvider.webAuthnActivityDelegate.bindActivity(this, bridgeLauncher)
         GeckoRuntimeProvider.ensureActivityDelegateAttached()
 
         handleIncomingIntent(intent)
@@ -157,20 +157,30 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        activeViewModel?.tabManager?.onResume()
+    }
+
     override fun onPause() {
         super.onPause()
-        activeViewModel?.tabManager?.onPause()
+        // Do NOT call GeckoSession.setActive(false) in onPause(): Android's translucent
+        // Credential Manager / FIDO2 passkey bottom sheet triggers onPause() on MainActivity
+        // while the WebAuthn JavaScript transaction is still active in GeckoView.
     }
 
     override fun onStop() {
         super.onStop()
+        if (!GeckoRuntimeProvider.webAuthnActivityDelegate.hasPendingRequest()) {
+            activeViewModel?.tabManager?.onPause()
+        }
         PrivacyManager.flushCookies()
     }
 
     override fun onResume() {
         super.onResume()
         webAuthnBridgeLauncher?.let {
-            GeckoRuntimeProvider.webAuthnActivityDelegate.bindLauncher(it)
+            GeckoRuntimeProvider.webAuthnActivityDelegate.bindActivity(this, it)
         }
         GeckoRuntimeProvider.ensureActivityDelegateAttached()
         activeViewModel?.tabManager?.onResume()

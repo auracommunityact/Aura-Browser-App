@@ -14,7 +14,7 @@ import org.mozilla.geckoview.StorageController
 
 data class GeckoEngineInfo(
     val engineName: String = "Mozilla GeckoView",
-    val version: String = "135.0.20250216192613",
+    val version: String = "161.0.20261130185826",
     val runtimeInitialized: Boolean = false,
     val trackingProtectionActive: Boolean = true,
     val httpsOnlyActive: Boolean = true,
@@ -37,7 +37,7 @@ data class GeckoEngineInfo(
 object GeckoRuntimeProvider {
 
     private const val TAG = "GeckoRuntimeProvider"
-    const val GECKOVIEW_VERSION = "135.0.20250216192613"
+    const val GECKOVIEW_VERSION = "161.0.20261130185826"
 
     @Volatile
     private var runtime: GeckoRuntime? = null
@@ -88,11 +88,27 @@ object GeckoRuntimeProvider {
 
     /**
      * Ensures [webAuthnActivityDelegate] is attached whenever [GeckoRuntime] is already active.
+     * Safe to invoke from any thread; dispatches attachment onto the Android main thread if needed.
      */
     fun ensureActivityDelegateAttached() {
         val rt = runtime ?: return
-        if (rt.activityDelegate !== webAuthnActivityDelegate) {
-            rt.activityDelegate = webAuthnActivityDelegate
+        val attach = {
+            runCatching {
+                if (rt.activityDelegate !== webAuthnActivityDelegate) {
+                    rt.activityDelegate = webAuthnActivityDelegate
+                }
+            }.onFailure { err ->
+                WebAuthDiagnostics.logAuthError(
+                    category = "GeckoRuntime",
+                    message = "Failed attaching ActivityDelegate: ${err.javaClass.simpleName}"
+                )
+            }
+        }
+        val mainLooper = Looper.getMainLooper()
+        if (mainLooper == null || Looper.myLooper() == mainLooper) {
+            attach()
+        } else {
+            android.os.Handler(mainLooper).post { attach() }
         }
     }
 

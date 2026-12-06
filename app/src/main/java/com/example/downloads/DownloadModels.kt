@@ -140,7 +140,7 @@ data class IncomingDownloadRequest(
 ) {
     companion object {
         const val DEFAULT_USER_AGENT =
-            "Mozilla/5.0 (Android; Mobile; rv:135.0) Gecko/135.0 Firefox/135.0"
+            "Mozilla/5.0 (Android; Mobile; rv:161.0) Gecko/161.0 Firefox/161.0"
     }
 }
 

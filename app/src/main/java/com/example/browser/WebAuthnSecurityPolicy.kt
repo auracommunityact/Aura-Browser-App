@@ -24,12 +24,13 @@ data class PasskeyCapabilityReport(
     val autofillSupported: Boolean,
     val autofillEnabled: Boolean,
     val httpsOnlyEnabled: Boolean,
-    val packageName: String
+    val packageName: String,
+    val credentialManagerFeatureSupported: Boolean = credentialManagerApiAvailable
 ) {
     val summaryLabel: String
         get() = when {
             !deviceScreenLockConfigured -> "Screen lock required for device passkeys"
-            geckoActivityDelegateBound && credentialManagerApiAvailable && setOriginPermissionDeclared ->
+            geckoActivityDelegateBound && credentialManagerApiAvailable && credentialManagerFeatureSupported && setOriginPermissionDeclared ->
                 "WebAuthn + Android Credential Manager active"
             geckoActivityDelegateBound && fido2LibraryAvailable ->
                 "WebAuthn + FIDO2 bridge active"
@@ -48,7 +49,9 @@ enum class WebAuthnErrorKind {
     PRIVILEGED_ALLOWLIST_OR_ORIGIN_DENIED,
     INSECURE_CONTEXT,
     UNSUPPORTED_AUTHENTICATOR,
+    NO_CREDENTIALS_FOUND,
     INVALID_STATE_OR_CREDENTIAL,
+    ACTIVITY_UNAVAILABLE,
     NETWORK_OR_TIMEOUT,
     UNKNOWN
 }
@@ -68,6 +71,8 @@ object WebAuthnSecurityPolicy {
     const val PERMISSION_CREDENTIAL_MANAGER_SET_ORIGIN =
         "android.permission.CREDENTIAL_MANAGER_SET_ORIGIN"
 
+    const val FEATURE_CREDENTIALS = "android.software.credentials"
+
     private val ipv4Regex = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
     private val publicSuffixBlockedSingleLabels = setOf(
         "com", "org", "net", "edu", "gov", "io", "co", "app", "dev", "ai", "in", "uk", "de", "jp", "fr"
@@ -82,6 +87,8 @@ object WebAuthnSecurityPolicy {
         activityDelegateBound: Boolean
     ): PasskeyCapabilityReport {
         val apiLevel = Build.VERSION.SDK_INT
+        val credManFeature = apiLevel >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            runCatching { context.packageManager.hasSystemFeature(FEATURE_CREDENTIALS) }.getOrDefault(false)
         val credManAvailable = apiLevel >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
             runCatching { context.getSystemService("credential") != null }.getOrDefault(false)
 
@@ -112,7 +119,8 @@ object WebAuthnSecurityPolicy {
             autofillSupported = autofillSupported,
             autofillEnabled = autofillEnabled,
             httpsOnlyEnabled = httpsOnlyEnabled,
-            packageName = context.packageName.ifBlank { BuildConfig.APPLICATION_ID }
+            packageName = context.packageName.ifBlank { BuildConfig.APPLICATION_ID },
+            credentialManagerFeatureSupported = credManFeature
         )
     }
 
@@ -187,7 +195,9 @@ object WebAuthnSecurityPolicy {
                 combined.contains("not_allowed_err") ||
                 combined.contains("privileged") ||
                 combined.contains("calling package") ||
-                combined.contains("not allowlisted") -> WebAuthnClassifiedError(
+                combined.contains("not allowlisted") ||
+                combined.contains("relying party") ||
+                combined.contains("invalid rpid") -> WebAuthnClassifiedError(
                 kind = WebAuthnErrorKind.PRIVILEGED_ALLOWLIST_OR_ORIGIN_DENIED,
                 userMessage = "Your password manager did not trust this browser package for passkey origin verification. You can switch passkey provider in Android Settings or continue in a Chrome Custom Tab.",
                 suggestCustomTabFallback = true
@@ -199,12 +209,35 @@ object WebAuthnSecurityPolicy {
                 suggestCustomTabFallback = false
             )
 
-            combined.contains("not_supported_err") ||
+            combined.contains("nocredential") ||
+                combined.contains("no_credential") ||
                 combined.contains("no credential") ||
+                combined.contains("no_create_options") ||
+                combined.contains("no passkey") -> WebAuthnClassifiedError(
+                kind = WebAuthnErrorKind.NO_CREDENTIALS_FOUND,
+                userMessage = "No saved passkey was found for this website. You can register a passkey or sign in another way.",
+                suggestCustomTabFallback = false
+            )
+
+            error is android.content.ActivityNotFoundException ||
+                combined.contains("not_supported_err") ||
+                combined.contains("play services") ||
+                (combined.contains("fido") && combined.contains("unavailable")) ||
                 combined.contains("unsupported") -> WebAuthnClassifiedError(
                 kind = WebAuthnErrorKind.UNSUPPORTED_AUTHENTICATOR,
-                userMessage = "No compatible passkey or security key provider was available for this site.",
+                userMessage = "No compatible passkey or security key provider was available on this device.",
                 suggestCustomTabFallback = true
+            )
+
+            error is IllegalStateException && (
+                combined.contains("activity") ||
+                    combined.contains("launcher") ||
+                    combined.contains("destroyed") ||
+                    combined.contains("background")
+                ) -> WebAuthnClassifiedError(
+                kind = WebAuthnErrorKind.ACTIVITY_UNAVAILABLE,
+                userMessage = "Passkey prompt could not open right now. Return to the browser tab and try again.",
+                suggestCustomTabFallback = false
             )
 
             combined.contains("invalid_state") || combined.contains("constraint") -> WebAuthnClassifiedError(
@@ -213,9 +246,12 @@ object WebAuthnSecurityPolicy {
                 suggestCustomTabFallback = false
             )
 
-            combined.contains("timeout") || combined.contains("network") -> WebAuthnClassifiedError(
+            error is android.content.IntentSender.SendIntentException ||
+                combined.contains("timeout") ||
+                combined.contains("timed out") ||
+                combined.contains("network") -> WebAuthnClassifiedError(
                 kind = WebAuthnErrorKind.NETWORK_OR_TIMEOUT,
-                userMessage = "Passkey verification timed out. Please try again.",
+                userMessage = "Passkey verification timed out or could not open. Please try again.",
                 suggestCustomTabFallback = false
             )
 
