@@ -129,7 +129,6 @@ fun SettingsScreen(
     onThemeModeSelected: (ThemeMode) -> Unit,
     onAccentPresetSelected: (AccentPreset) -> Unit,
     onHomeWallpaperSelected: (HomeWallpaper) -> Unit,
-    onToolbarAtBottomChanged: (Boolean) -> Unit,
     onShowShortcutsChanged: (Boolean) -> Unit,
     onShowBookmarksOnHomeChanged: (Boolean) -> Unit,
     onTrackingProtectionChanged: (Boolean) -> Unit,
@@ -251,14 +250,6 @@ fun SettingsScreen(
                             subtitle = "Start Page visual backdrop style",
                             trailingText = preferences.homeWallpaper.label,
                             onClick = { activeDialog = SettingsDialogType.WALLPAPER }
-                        )
-                        SettingsDivider()
-                        VeyraSettingsItem(
-                            icon = Icons.Default.ViewCompact,
-                            title = "Bottom Address Bar Layout",
-                            subtitle = "Move the browser address bar to the bottom for one-handed use",
-                            checked = preferences.toolbarAtBottom,
-                            onCheckedChange = onToolbarAtBottomChanged
                         )
                         SettingsDivider()
                         VeyraSettingsItem(

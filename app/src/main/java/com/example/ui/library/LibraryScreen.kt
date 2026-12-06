@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
@@ -59,13 +60,12 @@ import com.example.database.ClosedTabEntity
 import com.example.database.DownloadEntity
 import com.example.database.HistoryEntity
 import com.example.designsystem.VeyraBookmarkCard
-import com.example.designsystem.VeyraBottomNavItem
-import com.example.designsystem.VeyraBottomNavigation
 import com.example.designsystem.VeyraDownloadCard
 import com.example.designsystem.VeyraEmptyState
 import com.example.designsystem.VeyraHistoryItem
 import com.example.designsystem.VeyraIconButton
 import com.example.designsystem.VeyraPrimaryButton
+import com.example.designsystem.VeyraTabCountButton
 import com.example.designsystem.VeyraTopBar
 import com.example.downloads.DownloadLiveMetrics
 import com.example.navigation.LibrarySection
@@ -117,11 +117,6 @@ fun LibraryScreen(
     }
 
     val sections = LibrarySection.entries
-    val selectedBottomNav = when (selectedSection) {
-        LibrarySection.BOOKMARKS -> VeyraBottomNavItem.BOOKMARKS
-        LibrarySection.DOWNLOADS -> VeyraBottomNavItem.DOWNLOADS
-        else -> VeyraBottomNavItem.HOME
-    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -165,6 +160,18 @@ fun LibraryScreen(
                         }
                         else -> Unit
                     }
+                    VeyraTabCountButton(
+                        tabCount = tabCount,
+                        onClick = onOpenTabs,
+                        contentDescription = "Open tabs",
+                        testTag = "library_tabs_button"
+                    )
+                    VeyraIconButton(
+                        icon = Icons.Default.Home,
+                        contentDescription = "Home screen",
+                        onClick = onOpenHome,
+                        testTag = "library_home_button"
+                    )
                 }
             )
         },
@@ -180,21 +187,6 @@ fun LibraryScreen(
                     Icon(Icons.Default.Add, contentDescription = "Add bookmark")
                 }
             }
-        },
-        bottomBar = {
-            VeyraBottomNavigation(
-                selected = selectedBottomNav,
-                tabCount = tabCount,
-                onSelect = { item ->
-                    when (item) {
-                        VeyraBottomNavItem.HOME -> onOpenHome()
-                        VeyraBottomNavItem.BOOKMARKS -> selectedSection = LibrarySection.BOOKMARKS
-                        VeyraBottomNavItem.TABS -> onOpenTabs()
-                        VeyraBottomNavItem.DOWNLOADS -> selectedSection = LibrarySection.DOWNLOADS
-                        VeyraBottomNavItem.MENU -> onOpenSettings()
-                    }
-                }
-            )
         }
     ) { innerPadding ->
         Box(

@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material3.AlertDialog
@@ -46,8 +47,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.designsystem.VeyraBottomNavItem
-import com.example.designsystem.VeyraBottomNavigation
 import com.example.designsystem.VeyraEmptyState
 import com.example.designsystem.VeyraIconButton
 import com.example.designsystem.VeyraTabCard
@@ -88,6 +87,12 @@ fun TabManagerScreen(
                 subtitle = "${displayedTabs.size} open",
                 onBack = onBack,
                 actions = {
+                    VeyraIconButton(
+                        icon = Icons.Default.Home,
+                        contentDescription = stringResource(R.string.home_desc),
+                        onClick = onOpenHome,
+                        testTag = "tabs_home_button"
+                    )
                     if (hasClosedTabs && !viewingPrivate) {
                         VeyraIconButton(
                             icon = Icons.Default.History,
@@ -122,21 +127,6 @@ fun TabManagerScreen(
                     style = MaterialTheme.typography.labelLarge
                 )
             }
-        },
-        bottomBar = {
-            VeyraBottomNavigation(
-                selected = VeyraBottomNavItem.TABS,
-                tabCount = tabs.size,
-                onSelect = { item ->
-                    when (item) {
-                        VeyraBottomNavItem.HOME -> onOpenHome()
-                        VeyraBottomNavItem.BOOKMARKS -> onOpenLibrary(LibrarySection.BOOKMARKS)
-                        VeyraBottomNavItem.TABS -> Unit
-                        VeyraBottomNavItem.DOWNLOADS -> onOpenLibrary(LibrarySection.DOWNLOADS)
-                        VeyraBottomNavItem.MENU -> onOpenSettings()
-                    }
-                }
-            )
         }
     ) { innerPadding ->
         Box(

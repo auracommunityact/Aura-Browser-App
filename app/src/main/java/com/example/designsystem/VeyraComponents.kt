@@ -46,18 +46,12 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Tab
-import androidx.compose.material.icons.outlined.BookmarkBorder
-import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.Tab
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -451,104 +445,42 @@ fun VeyraAddressBar(
     }
 }
 
-enum class VeyraBottomNavItem(val label: String) {
-    HOME("Home"),
-    BOOKMARKS("Bookmarks"),
-    TABS("Tabs"),
-    DOWNLOADS("Downloads"),
-    MENU("Menu")
-}
-
 /**
- * Clean minimal 5-slot VEYRA bottom navigation:
- * Home | Bookmarks | Tabs (with live badge) | Downloads | Menu.
+ * Compact 48dp top-toolbar tab switcher button with crisp live tab count badge.
  */
 @Composable
-fun VeyraBottomNavigation(
-    selected: VeyraBottomNavItem,
+fun VeyraTabCountButton(
     tabCount: Int,
-    onSelect: (VeyraBottomNavItem) -> Unit,
-    modifier: Modifier = Modifier
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    contentDescription: String = "Open tabs",
+    testTag: String = "browser_tabs_button"
 ) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 0.dp
+    IconButton(
+        onClick = onClick,
+        modifier = modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .testTag(testTag)
     ) {
-        Column {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                VeyraBottomNavItem.entries.forEach { item ->
-                    val isSelected = item == selected
-                    val tint = if (isSelected) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    }
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = 48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onSelect(item) }
-                            .padding(vertical = 4.dp)
-                            .testTag("bottom_nav_${item.name.lowercase()}")
-                    ) {
-                        if (item == VeyraBottomNavItem.TABS) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .border(
-                                        width = 1.6.dp,
-                                        color = tint,
-                                        shape = RoundedCornerShape(6.dp)
-                                    )
-                            ) {
-                                Text(
-                                    text = if (tabCount > 99) "99" else tabCount.coerceAtLeast(1).toString(),
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 10.sp
-                                    ),
-                                    color = tint
-                                )
-                            }
-                        } else {
-                            val icon = when (item) {
-                                VeyraBottomNavItem.HOME -> if (isSelected) Icons.Filled.Home else Icons.Outlined.Home
-                                VeyraBottomNavItem.BOOKMARKS -> if (isSelected) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder
-                                VeyraBottomNavItem.DOWNLOADS -> if (isSelected) Icons.Filled.Download else Icons.Outlined.Download
-                                VeyraBottomNavItem.MENU -> Icons.Filled.Menu
-                                VeyraBottomNavItem.TABS -> if (isSelected) Icons.Filled.Tab else Icons.Outlined.Tab
-                            }
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = item.label,
-                                tint = tint,
-                                modifier = Modifier.size(21.dp)
-                            )
-                        }
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = item.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = tint,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(23.dp)
+                .border(
+                    width = 1.6.dp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    shape = RoundedCornerShape(6.5.dp)
+                )
+        ) {
+            Text(
+                text = if (tabCount > 99) "99" else tabCount.coerceAtLeast(1).toString(),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 10.5.sp
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
+            )
         }
     }
 }

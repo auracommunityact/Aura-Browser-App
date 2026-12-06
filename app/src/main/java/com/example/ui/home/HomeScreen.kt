@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -73,12 +74,11 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.database.BookmarkEntity
 import com.example.database.HistoryEntity
-import com.example.designsystem.VeyraBottomNavItem
-import com.example.designsystem.VeyraBottomNavigation
 import com.example.designsystem.VeyraIconButton
 import com.example.designsystem.VeyraLogoMark
 import com.example.designsystem.VeyraPrimaryButton
 import com.example.designsystem.VeyraSearchBar
+import com.example.designsystem.VeyraTabCountButton
 import com.example.navigation.LibrarySection
 import com.example.search.SearchEngineType
 import com.example.search.SearchUrlResolver
@@ -149,29 +149,13 @@ fun HomeScreen(
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        bottomBar = {
-            VeyraBottomNavigation(
-                selected = VeyraBottomNavItem.HOME,
-                tabCount = tabCount,
-                onSelect = { item ->
-                    when (item) {
-                        VeyraBottomNavItem.HOME -> Unit
-                        VeyraBottomNavItem.BOOKMARKS -> onOpenLibrary(LibrarySection.BOOKMARKS)
-                        VeyraBottomNavItem.TABS -> onOpenTabs()
-                        VeyraBottomNavItem.DOWNLOADS -> onOpenLibrary(LibrarySection.DOWNLOADS)
-                        VeyraBottomNavItem.MENU -> isMenuOpen = true
-                    }
-                }
-            )
-        }
+        containerColor = MaterialTheme.colorScheme.background
     ) { innerPadding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(bgBrush)
                 .padding(innerPadding)
-                .statusBarsPadding()
         ) {
             LazyColumn(
                 modifier = Modifier
@@ -249,12 +233,11 @@ fun HomeScreen(
                                 onClick = { onNewTab(isPrivate) },
                                 testTag = "home_new_tab_button"
                             )
-                            VeyraIconButton(
-                                icon = Icons.Default.Shield,
-                                contentDescription = "Open Private tab",
-                                tint = MaterialTheme.colorScheme.primary,
-                                onClick = { onNewTab(true) },
-                                testTag = "home_private_tab_button"
+                            VeyraTabCountButton(
+                                tabCount = tabCount,
+                                onClick = onOpenTabs,
+                                contentDescription = stringResource(R.string.tabs_desc),
+                                testTag = "home_tabs_button"
                             )
                             if (!accountInitials.isNullOrBlank()) {
                                 Surface(
@@ -284,10 +267,10 @@ fun HomeScreen(
                                 )
                             }
                             VeyraIconButton(
-                                icon = Icons.Default.Settings,
-                                contentDescription = stringResource(R.string.settings_desc),
-                                onClick = onOpenSettings,
-                                testTag = "home_settings_button"
+                                icon = Icons.Default.MoreVert,
+                                contentDescription = stringResource(R.string.more_options_desc),
+                                onClick = { isMenuOpen = true },
+                                testTag = "home_menu_button"
                             )
                         }
                     }

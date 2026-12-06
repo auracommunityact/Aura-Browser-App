@@ -5,7 +5,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,12 +18,10 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
@@ -56,7 +53,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,21 +66,30 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
 import com.example.designsystem.VeyraAddressBar
 import com.example.designsystem.VeyraErrorState
 import com.example.designsystem.VeyraIconButton
 import com.example.designsystem.VeyraLoadingIndicator
+import com.example.designsystem.VeyraTabCountButton
 import com.example.navigation.LibrarySection
 import com.example.tabs.BrowserTab
-import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 
+/**
+ * Minimal top-toolbar browser interface powered by Mozilla GeckoView.
+ *
+ * Design contract:
+ * - All browser controls (Home, Address/Search bar, Tabs switcher, 3-dot Overflow menu)
+ *   live cleanly in the single top toolbar.
+ * - No bottom browser navigation toolbar and no Back/Forward arrow buttons.
+ * - Android system Back navigation remains fully supported via [BackHandler].
+ * - Full remaining viewport is dedicated to the GeckoView web content surface while
+ *   preserving Android system navigation bar functionality via [navigationBarsPadding].
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BrowserScreen(
@@ -92,7 +97,6 @@ fun BrowserScreen(
     tabCount: Int,
     isBookmarked: Boolean,
     isFindInPageVisible: Boolean,
-    toolbarAtBottom: Boolean,
     unreadNotificationCount: Int,
     accountTitle: String? = null,
     onOpenAccount: () -> Unit = {},
@@ -100,7 +104,6 @@ fun BrowserScreen(
     onDetachGeckoView: (GeckoView) -> Unit,
     onSubmitUrl: (String) -> Unit,
     onGoBack: () -> Boolean,
-    onGoForward: () -> Unit,
     onGoHome: () -> Unit,
     onReloadOrStop: () -> Unit,
     onToggleBookmark: () -> Unit,
@@ -136,23 +139,37 @@ fun BrowserScreen(
         }
     }
 
-    val addressBarContent: @Composable () -> Unit = {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        // Unified Minimal Top Browser Toolbar: Home | Address/Search Bar | Tabs | Overflow Menu
         Surface(
             color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 0.dp
+            tonalElevation = 0.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("browser_top_toolbar")
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .let { if (!toolbarAtBottom) it.statusBarsPadding() else it }
+                    .statusBarsPadding()
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
+                    VeyraIconButton(
+                        icon = Icons.Default.Home,
+                        contentDescription = stringResource(R.string.home_desc),
+                        onClick = onGoHome,
+                        testTag = "browser_home_button"
+                    )
                     VeyraAddressBar(
                         value = if (isEditingUrl) urlInput else tab.url.ifBlank { tab.title },
                         onValueChange = { urlInput = it },
@@ -175,74 +192,12 @@ fun BrowserScreen(
                         onReloadOrStop = onReloadOrStop,
                         modifier = Modifier.weight(1f)
                     )
-                }
-                VeyraLoadingIndicator(progress = tab.progress, visible = tab.isLoading)
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            }
-        }
-    }
-
-    val navControlsContent: @Composable () -> Unit = {
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 0.dp
-        ) {
-            Column {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    VeyraIconButton(
-                        icon = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = stringResource(R.string.back_desc),
-                        enabled = tab.canGoBack || !tab.isHomePage,
-                        onClick = { onGoBack() },
-                        testTag = "browser_back_button"
-                    )
-                    VeyraIconButton(
-                        icon = Icons.AutoMirrored.Filled.ArrowForward,
-                        contentDescription = stringResource(R.string.forward_desc),
-                        enabled = tab.canGoForward,
-                        onClick = onGoForward,
-                        testTag = "browser_forward_button"
-                    )
-                    VeyraIconButton(
-                        icon = Icons.Default.Home,
-                        contentDescription = stringResource(R.string.home_desc),
-                        onClick = onGoHome,
-                        testTag = "browser_home_button"
-                    )
-                    IconButton(
+                    VeyraTabCountButton(
+                        tabCount = tabCount,
                         onClick = onOpenTabs,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("browser_tabs_button")
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(24.dp)
-                                .border(
-                                    width = 1.6.dp,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    shape = RoundedCornerShape(7.dp)
-                                )
-                        ) {
-                            Text(
-                                text = if (tabCount > 99) "99" else tabCount.coerceAtLeast(1).toString(),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 11.sp
-                                ),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
+                        contentDescription = stringResource(R.string.tabs_desc),
+                        testTag = "browser_tabs_button"
+                    )
                     VeyraIconButton(
                         icon = Icons.Default.MoreVert,
                         contentDescription = stringResource(R.string.more_options_desc),
@@ -250,24 +205,9 @@ fun BrowserScreen(
                         testTag = "browser_menu_button"
                     )
                 }
+                VeyraLoadingIndicator(progress = tab.progress, visible = tab.isLoading)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-    ) {
-        if (!toolbarAtBottom) {
-            addressBarContent()
-        } else {
-            Spacer(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .statusBarsPadding()
-            )
         }
 
         // Find in page bar
@@ -326,11 +266,12 @@ fun BrowserScreen(
             }
         }
 
-        // Real Mozilla GeckoView Web Rendering Surface
+        // Full-Height Mozilla GeckoView Web Rendering Surface (no bottom browser toolbar)
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .navigationBarsPadding()
         ) {
             AndroidView(
                 modifier = Modifier
@@ -366,11 +307,6 @@ fun BrowserScreen(
                 }
             }
         }
-
-        if (toolbarAtBottom) {
-            addressBarContent()
-        }
-        navControlsContent()
     }
 
     // SSL Warning Dialog
@@ -395,7 +331,7 @@ fun BrowserScreen(
         )
     }
 
-    // Browser Actions Menu Sheet
+    // Browser Overflow Actions Menu Sheet
     if (isMenuOpen) {
         ModalBottomSheet(
             onDismissRequest = { isMenuOpen = false },
@@ -449,7 +385,7 @@ fun BrowserScreen(
                                     putExtra(Intent.EXTRA_SUBJECT, tab.title)
                                     putExtra(Intent.EXTRA_TEXT, tab.url)
                                 }
-                                context.startActivity(Intent.createChooser(shareIntent, "Share via VEYRA Browser"))
+                                context.startActivity(Intent.createChooser(shareIntent, "Share via VEYRA"))
                             }
                         },
                         modifier = Modifier.weight(1f)
@@ -510,6 +446,10 @@ fun BrowserScreen(
                     )
                 }
 
+                BrowserMenuRow(Icons.Default.Home, "Home") {
+                    isMenuOpen = false
+                    onGoHome()
+                }
                 BrowserMenuRow(Icons.Default.Add, "New Tab") {
                     isMenuOpen = false
                     onNewTab(false)
@@ -541,7 +481,7 @@ fun BrowserScreen(
                     isMenuOpen = false
                     onOpenNotificationCenter()
                 }
-                BrowserMenuRow(Icons.Default.Security, accountTitle ?: "Sign in to VEYRA Account") {
+                BrowserMenuRow(Icons.Default.AccountCircle, accountTitle ?: "Sign in to VEYRA Account") {
                     isMenuOpen = false
                     onOpenAccount()
                 }

@@ -441,7 +441,6 @@ private fun VeyraBrowserApp(
                                         tabCount = tabs.size,
                                         isBookmarked = isBookmarked,
                                         isFindInPageVisible = isFindVisible,
-                                        toolbarAtBottom = preferences.toolbarAtBottom,
                                         unreadNotificationCount = unreadNotificationCount,
                                         accountTitle = signedInUser?.displayName?.ifBlank { signedInUser.email },
                                         onOpenAccount = {
@@ -456,7 +455,6 @@ private fun VeyraBrowserApp(
                                         onDetachGeckoView = viewModel::detachGeckoView,
                                         onSubmitUrl = { viewModel.submitQueryOrUrl(it) },
                                         onGoBack = { viewModel.goBack() },
-                                        onGoForward = { viewModel.goForward() },
                                         onGoHome = { viewModel.goHomeInActiveTab() },
                                         onReloadOrStop = { viewModel.reloadOrStop() },
                                         onToggleBookmark = { viewModel.toggleCurrentPageBookmark() },
@@ -544,7 +542,6 @@ private fun VeyraBrowserApp(
                                     onThemeModeSelected = { viewModel.updateThemeMode(it) },
                                     onAccentPresetSelected = { viewModel.updateAccentPreset(it) },
                                     onHomeWallpaperSelected = { viewModel.updateHomeWallpaper(it) },
-                                    onToolbarAtBottomChanged = { viewModel.updateToolbarAtBottom(it) },
                                     onShowShortcutsChanged = { viewModel.updateShowShortcuts(it) },
                                     onShowBookmarksOnHomeChanged = { viewModel.updateShowBookmarksOnHome(it) },
                                     onTrackingProtectionChanged = { viewModel.updateTrackingProtection(it) },

@@ -16,6 +16,8 @@ import com.example.search.SearchManager
 import com.example.search.SearchResolutionResult
 import com.example.search.SearchSubmissionGuard
 import com.example.settings.BrowserPreferences
+import com.example.tabs.BrowserTab
+import com.example.ui.browser.BrowserScreen
 import com.example.ui.home.HomeScreen
 import com.example.ui.theme.VeyraBrowserTheme
 import org.junit.Assert.assertEquals
@@ -206,5 +208,74 @@ class VeyraSearchCrashAndManagerTest {
         composeRule.onNodeWithTag("home_search_engine_chip").performClick()
         composeRule.onNodeWithTag("search_engine_option_brave").performClick()
         assertEquals(SearchEngineType.BRAVE, selectedEngine)
+
+        // Confirm top-only controls exist and bottom navigation bar is completely removed
+        composeRule.onNodeWithTag("home_tabs_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_menu_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("bottom_nav_home").assertDoesNotExist()
+        composeRule.onNodeWithTag("bottom_nav_tabs").assertDoesNotExist()
+    }
+
+    @Test
+    fun `BrowserScreen renders top-only toolbar without bottom bar or back forward buttons`() {
+        var homeClicked = false
+        var tabsClicked = false
+        val sampleTab = BrowserTab(
+            id = "tab-1",
+            title = "Mozilla",
+            url = "https://www.mozilla.org",
+            isHomePage = false,
+            isSecure = true,
+            canGoBack = true,
+            canGoForward = true
+        )
+
+        composeRule.setContent {
+            VeyraBrowserTheme {
+                BrowserScreen(
+                    tab = sampleTab,
+                    tabCount = 3,
+                    isBookmarked = false,
+                    isFindInPageVisible = false,
+                    unreadNotificationCount = 0,
+                    onAttachGeckoView = { _, _ -> },
+                    onDetachGeckoView = {},
+                    onSubmitUrl = {},
+                    onGoBack = { false },
+                    onGoHome = { homeClicked = true },
+                    onReloadOrStop = {},
+                    onToggleBookmark = {},
+                    onToggleDesktopMode = {},
+                    onOpenTabs = { tabsClicked = true },
+                    onNewTab = {},
+                    onOpenLibrary = {},
+                    onOpenSettings = {},
+                    onOpenSiteSettings = {},
+                    onOpenNotificationCenter = {},
+                    onToggleFindInPage = {},
+                    onUpdateFindQuery = {},
+                    onFindNext = {},
+                    onResolveSslError = {},
+                    onOpenInCustomTab = {}
+                )
+            }
+        }
+
+        // Top toolbar controls are present
+        composeRule.onNodeWithTag("browser_top_toolbar").assertIsDisplayed()
+        composeRule.onNodeWithTag("browser_home_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("browser_url_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("browser_tabs_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("browser_menu_button").assertIsDisplayed()
+
+        // Permanently removed Back/Forward buttons and bottom toolbar do not exist
+        composeRule.onNodeWithTag("browser_back_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("browser_forward_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("bottom_nav_home").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("browser_home_button").performClick()
+        composeRule.onNodeWithTag("browser_tabs_button").performClick()
+        assertTrue(homeClicked)
+        assertTrue(tabsClicked)
     }
 }
