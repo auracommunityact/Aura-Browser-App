@@ -457,7 +457,8 @@ class WebViewPermissionManager(
         tabId: String,
         perm: GeckoSession.PermissionDelegate.ContentPermission,
         isIncognito: Boolean,
-        globalNotificationsEnabled: Boolean
+        globalNotificationsEnabled: Boolean,
+        autoplayAllowed: Boolean = true
     ): GeckoResult<Int> {
         val result = GeckoResult<Int>()
         val allowVal = GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
@@ -466,10 +467,13 @@ class WebViewPermissionManager(
         // Non-sensitive browser capabilities needed for smooth web login & media playback
         when (perm.permission) {
             GeckoSession.PermissionDelegate.PERMISSION_STORAGE_ACCESS,
-            GeckoSession.PermissionDelegate.PERMISSION_PERSISTENT_STORAGE,
+            GeckoSession.PermissionDelegate.PERMISSION_PERSISTENT_STORAGE -> {
+                result.complete(allowVal)
+                return result
+            }
             GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE,
             GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE -> {
-                result.complete(allowVal)
+                result.complete(if (autoplayAllowed) allowVal else denyVal)
                 return result
             }
         }

@@ -65,8 +65,8 @@ class AuraWebAuthCompatibilityTest {
         val webView = WebView(context)
         val defaultPrefs = BrowserPreferences()
 
-        // Third-party cookies allowed by default for SSO, CAPTCHA, and cross-subdomain login flows
-        assertFalse(defaultPrefs.blockThirdPartyCookies)
+        // VEYRA defaults to blocking cross-site trackers (GeckoView ACCEPT_NON_TRACKERS) while accepting standard cookies for logins
+        assertTrue(defaultPrefs.blockThirdPartyCookies)
         assertTrue(defaultPrefs.acceptCookies)
 
         PrivacyManager.applySecureWebViewSettings(

@@ -11,17 +11,28 @@ import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.StorageController
 
+data class GeckoEngineInfo(
+    val engineName: String = "Mozilla GeckoView",
+    val version: String = "135.0.20250216192613",
+    val runtimeInitialized: Boolean = false,
+    val trackingProtectionActive: Boolean = true,
+    val httpsOnlyActive: Boolean = true,
+    val cookiePolicyLabel: String = "Block Cross-Site Trackers",
+    val pageZoomPercent: Int = 100
+)
+
 /**
  * Process-wide singleton provider for Mozilla [GeckoRuntime].
  *
  * GeckoView strictly permits only one [GeckoRuntime] instance per Android process.
- * This provider initializes it lazily on first use with Aura Browser's security,
- * privacy, cookie, and theme defaults, and keeps runtime settings in sync with
- * [BrowserPreferences].
+ * This provider initializes it lazily on first use with VEYRA Browser's security,
+ * privacy, tracking protection, zoom, cookie, and theme defaults, and keeps runtime
+ * settings in sync with [BrowserPreferences].
  */
 object GeckoRuntimeProvider {
 
     private const val TAG = "GeckoRuntimeProvider"
+    const val GECKOVIEW_VERSION = "135.0.20250216192613"
 
     @Volatile
     private var runtime: GeckoRuntime? = null
@@ -40,21 +51,42 @@ object GeckoRuntimeProvider {
 
     fun getRuntimeOrNull(): GeckoRuntime? = runtime
 
+    fun getEngineInfo(preferences: BrowserPreferences): GeckoEngineInfo {
+        val cookieLabel = when {
+            !preferences.acceptCookies -> "All Cookies Blocked"
+            preferences.blockThirdPartyCookies -> "Block Third-Party Trackers"
+            else -> "Accept Standard Cookies"
+        }
+        return GeckoEngineInfo(
+            engineName = "Mozilla GeckoView",
+            version = GECKOVIEW_VERSION,
+            runtimeInitialized = runtime != null,
+            trackingProtectionActive = preferences.trackingProtectionEnabled,
+            httpsOnlyActive = preferences.httpsOnly,
+            cookiePolicyLabel = cookieLabel,
+            pageZoomPercent = preferences.pageZoomPercent
+        )
+    }
+
     private fun createRuntime(
         appContext: Context,
         preferences: BrowserPreferences
     ): GeckoRuntime {
         val contentBlockingSettings = ContentBlocking.Settings.Builder()
-            .antiTracking(ContentBlocking.AntiTracking.DEFAULT)
+            .antiTracking(resolveAntiTracking(preferences))
             .safeBrowsing(ContentBlocking.SafeBrowsing.DEFAULT)
             .cookieBehavior(resolveCookieBehavior(preferences))
             .build()
+
+        val useAutoFont = preferences.pageZoomPercent == 100
+        val fontFactor = (preferences.pageZoomPercent / 100f).coerceIn(0.75f, 1.5f)
 
         val settings = GeckoRuntimeSettings.Builder()
             .javaScriptEnabled(true)
             .consoleOutput(false) // Prevent site JS logs from leaking sensitive tokens/passwords to logcat
             .doubleTapZoomingEnabled(true)
-            .automaticFontSizeAdjustment(true)
+            .automaticFontSizeAdjustment(useAutoFont)
+            .fontSizeFactor(fontFactor)
             .preferredColorScheme(resolveColorScheme(preferences.themeMode))
             .allowInsecureConnections(
                 if (preferences.httpsOnly) {
@@ -79,6 +111,9 @@ object GeckoRuntimeProvider {
             } else {
                 GeckoRuntimeSettings.ALLOW_ALL
             }
+            rt.settings.automaticFontSizeAdjustment = preferences.pageZoomPercent == 100
+            rt.settings.fontSizeFactor = (preferences.pageZoomPercent / 100f).coerceIn(0.75f, 1.5f)
+            rt.settings.contentBlocking.setAntiTracking(resolveAntiTracking(preferences))
             rt.settings.contentBlocking.setCookieBehavior(resolveCookieBehavior(preferences))
         } catch (e: Exception) {
             Log.w(TAG, "Unable to apply GeckoRuntime preferences: ${e.message}")
@@ -127,6 +162,26 @@ object GeckoRuntimeProvider {
             } catch (e: Exception) {
                 Log.w(TAG, "Failed clearing Gecko browsing data: ${e.message}")
             }
+        }
+    }
+
+    fun clearCacheOnly() {
+        clearBrowsingData(
+            ClearDataOptions(
+                clearHistory = false,
+                clearCookies = false,
+                clearCache = true,
+                clearSiteStorage = false,
+                clearClosedTabs = false
+            )
+        )
+    }
+
+    internal fun resolveAntiTracking(preferences: BrowserPreferences): Int {
+        return if (preferences.trackingProtectionEnabled) {
+            ContentBlocking.AntiTracking.DEFAULT
+        } else {
+            ContentBlocking.AntiTracking.NONE
         }
     }
 

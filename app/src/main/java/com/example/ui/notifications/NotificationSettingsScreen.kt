@@ -162,7 +162,7 @@ fun NotificationSettingsScreen(
 
                             NotifSwitchRow(
                                 title = "Enable Website Notifications",
-                                subtitle = "Allow approved HTTPS websites to post alerts to Aura Notification Center",
+                                subtitle = "Allow approved HTTPS websites to post alerts to VEYRA Notification Center",
                                 checked = preferences.websiteNotificationsEnabled,
                                 onCheckedChange = onToggleWebsiteNotifications
                             )

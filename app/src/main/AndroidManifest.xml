@@ -59,9 +59,17 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
-                    android:scheme="aurabrowser"
+                    android:scheme="veyrabrowser"
                     android:host="oauth"
                     android:pathPrefix="/callback" />
+            </intent-filter>
+            <!-- Standard Android Browser Intent Filter -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
             </intent-filter>
         </activity>
     </application>

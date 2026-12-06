@@ -4,137 +4,216 @@ import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.os.Environment
 import android.webkit.CookieManager
 import android.webkit.URLUtil
 import com.example.database.DownloadDao
 import com.example.database.DownloadEntity
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.Locale
+
+data class DownloadLiveMetrics(
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = -1L,
+    val status: String = "Downloading"
+) {
+    val progressFraction: Float?
+        get() = if (totalBytes > 0L) (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else null
+
+    fun formattedSize(): String {
+        return when {
+            totalBytes > 0L && status.equals("Completed", ignoreCase = true) -> formatBytes(totalBytes)
+            totalBytes > 0L -> "${formatBytes(downloadedBytes)} / ${formatBytes(totalBytes)}"
+            downloadedBytes > 0L -> formatBytes(downloadedBytes)
+            else -> "Size unavailable"
+        }
+    }
+
+    companion object {
+        fun formatBytes(bytes: Long): String {
+            if (bytes < 1024L) return "$bytes B"
+            val kb = bytes / 1024.0
+            if (kb < 1024.0) return String.format(Locale.US, "%.1f KB", kb)
+            val mb = kb / 1024.0
+            if (mb < 1024.0) return String.format(Locale.US, "%.1f MB", mb)
+            val gb = mb / 1024.0
+            return String.format(Locale.US, "%.2f GB", gb)
+        }
+    }
+}
 
 class AuraDownloadManager(
     private val context: Context,
     private val downloadDao: DownloadDao
 ) {
-    private val systemDownloadManager: DownloadManager =
-        context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+    private val _liveMetrics = MutableStateFlow<Map<Long, DownloadLiveMetrics>>(emptyMap())
+    val liveMetrics: StateFlow<Map<Long, DownloadLiveMetrics>> = _liveMetrics.asStateFlow()
 
-    val allDownloads: Flow<List<DownloadEntity>> = downloadDao.observeAll()
+    fun observeDownloads(): Flow<List<DownloadEntity>> = downloadDao.observeAll()
 
     suspend fun enqueueDownload(
         url: String,
-        userAgent: String?,
+        userAgent: String,
         contentDisposition: String?,
         mimeType: String?,
-        isIncognito: Boolean = false
-    ): Result<DownloadEntity> = withContext(Dispatchers.IO) {
-        try {
-            val uri = Uri.parse(url)
-            val scheme = uri.scheme?.lowercase()
-            if (scheme != "http" && scheme != "https") {
-                return@withContext Result.failure(IllegalArgumentException("Unsupported download URL scheme."))
-            }
-
-            val guessedFileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
-                .ifBlank { "aura_download_${System.currentTimeMillis()}" }
-
-            val request = DownloadManager.Request(uri).apply {
-                setTitle(guessedFileName)
-                setDescription("Downloading via Aura Browser")
+        isIncognito: Boolean
+    ): Result<String> {
+        return runCatching {
+            val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+                .ifBlank { "veyra_download_${System.currentTimeMillis()}" }
+            val request = DownloadManager.Request(Uri.parse(url)).apply {
+                setTitle(fileName)
+                setDescription("Downloading with VEYRA Browser")
                 if (!mimeType.isNullOrBlank()) {
                     setMimeType(mimeType)
                 }
+                if (userAgent.isNotBlank()) {
+                    addRequestHeader("User-Agent", userAgent)
+                }
                 if (!isIncognito) {
-                    val cookies = CookieManager.getInstance().getCookie(url)
+                    val cookies = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
                     if (!cookies.isNullOrBlank()) {
                         addRequestHeader("Cookie", cookies)
                     }
                 }
-                if (!userAgent.isNullOrBlank()) {
-                    addRequestHeader("User-Agent", userAgent)
-                }
                 setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, guessedFileName)
-                } else {
-                    setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, guessedFileName)
-                }
+                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
             }
 
-            val downloadId = systemDownloadManager.enqueue(request)
-            val entity = DownloadEntity(
-                systemDownloadId = downloadId,
-                fileName = guessedFileName,
-                url = url,
-                mimeType = mimeType ?: "application/octet-stream",
-                status = "DOWNLOADING",
-                localPath = "${Environment.DIRECTORY_DOWNLOADS}/$guessedFileName"
-            )
-            downloadDao.insert(entity)
-            Result.success(entity)
-        } catch (e: Exception) {
-            Result.failure(e)
+            val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            val downloadId = manager.enqueue(request)
+
+            if (!isIncognito) {
+                downloadDao.insert(
+                    DownloadEntity(
+                        systemDownloadId = downloadId,
+                        fileName = fileName,
+                        url = url,
+                        mimeType = mimeType ?: "application/octet-stream",
+                        status = "Downloading",
+                        localPath = "",
+                        createdAt = System.currentTimeMillis()
+                    )
+                )
+            }
+            fileName
         }
     }
 
-    suspend fun refreshDownloadStatuses(downloads: List<DownloadEntity>) = withContext(Dispatchers.IO) {
-        downloads.forEach { item ->
-            if (item.systemDownloadId > 0L) {
-                try {
-                    val query = DownloadManager.Query().setFilterById(item.systemDownloadId)
-                    systemDownloadManager.query(query)?.use { cursor ->
-                        if (cursor.moveToFirst()) {
-                            val statusCol = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
-                            val uriCol = cursor.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
-                            val status = when (if (statusCol >= 0) cursor.getInt(statusCol) else -1) {
-                                DownloadManager.STATUS_SUCCESSFUL -> "COMPLETED"
-                                DownloadManager.STATUS_FAILED -> "FAILED"
-                                DownloadManager.STATUS_PAUSED -> "PAUSED"
-                                DownloadManager.STATUS_PENDING, DownloadManager.STATUS_RUNNING -> "DOWNLOADING"
-                                else -> item.status
-                            }
-                            val localUri = if (uriCol >= 0) cursor.getString(uriCol).orEmpty() else item.localPath
-                            if (status != item.status || (localUri.isNotBlank() && localUri != item.localPath)) {
-                                downloadDao.updateStatus(
-                                    item.systemDownloadId,
-                                    status,
-                                    localUri.ifBlank { item.localPath }
-                                )
-                            }
+    suspend fun refreshStatuses(items: List<DownloadEntity>) {
+        val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val updatedMetrics = mutableMapOf<Long, DownloadLiveMetrics>()
+
+        items.forEach { item ->
+            if (item.systemDownloadId <= 0L) return@forEach
+            val query = DownloadManager.Query().setFilterById(item.systemDownloadId)
+            runCatching {
+                manager.query(query)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val statusIdx = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
+                        val uriIdx = cursor.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
+                        val totalIdx = cursor.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+                        val soFarIdx = cursor.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+
+                        val statusCode = if (statusIdx >= 0) cursor.getInt(statusIdx) else -1
+                        val localUri = if (uriIdx >= 0) cursor.getString(uriIdx).orEmpty() else ""
+                        val totalBytes = if (totalIdx >= 0) cursor.getLong(totalIdx) else -1L
+                        val downloadedBytes = if (soFarIdx >= 0) cursor.getLong(soFarIdx) else 0L
+
+                        val statusLabel = when (statusCode) {
+                            DownloadManager.STATUS_SUCCESSFUL -> "Completed"
+                            DownloadManager.STATUS_FAILED -> "Failed"
+                            DownloadManager.STATUS_PAUSED -> "Paused"
+                            DownloadManager.STATUS_PENDING -> "Pending"
+                            else -> "Downloading"
+                        }
+                        updatedMetrics[item.systemDownloadId] = DownloadLiveMetrics(
+                            downloadedBytes = downloadedBytes,
+                            totalBytes = totalBytes,
+                            status = statusLabel
+                        )
+                        if (statusLabel != item.status || (localUri.isNotBlank() && localUri != item.localPath)) {
+                            downloadDao.updateStatus(item.systemDownloadId, statusLabel, localUri)
                         }
                     }
-                } catch (_: Exception) {
-                    // Ignore transient query errors
                 }
             }
         }
+        _liveMetrics.value = updatedMetrics
     }
 
-    fun openSystemDownloads(): Boolean {
-        return try {
-            val intent = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-            true
-        } catch (_: Exception) {
-            false
+    suspend fun cancelDownload(item: DownloadEntity) {
+        val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        if (item.systemDownloadId > 0L) {
+            runCatching { manager.remove(item.systemDownloadId) }
+            downloadDao.updateStatus(item.systemDownloadId, "Cancelled", "")
+        } else {
+            downloadDao.deleteById(item.id)
         }
     }
 
-    suspend fun deleteRecord(item: DownloadEntity) {
-        if (item.systemDownloadId > 0L) {
-            try {
-                systemDownloadManager.remove(item.systemDownloadId)
-            } catch (_: Exception) {
+    fun openDownloadedFile(item: DownloadEntity): Boolean {
+        val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val uri = runCatching {
+            if (item.systemDownloadId > 0L) {
+                manager.getUriForDownloadedFile(item.systemDownloadId)
+            } else {
+                null
             }
+        }.getOrNull() ?: return false
+
+        val resolvedMime = runCatching {
+            manager.getMimeTypeForDownloadedFile(item.systemDownloadId)
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: item.mimeType.ifBlank { "*/*" }
+
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, resolvedMime)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            context.startActivity(Intent.createChooser(intent, "Open ${item.fileName}").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        }.getOrDefault(false)
+    }
+
+    fun shareDownloadedFile(item: DownloadEntity): Boolean {
+        val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val uri = runCatching {
+            if (item.systemDownloadId > 0L) {
+                manager.getUriForDownloadedFile(item.systemDownloadId)
+            } else {
+                null
+            }
+        }.getOrNull() ?: return false
+
+        val resolvedMime = runCatching {
+            manager.getMimeTypeForDownloadedFile(item.systemDownloadId)
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: item.mimeType.ifBlank { "*/*" }
+
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = resolvedMime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, item.fileName)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return runCatching {
+            context.startActivity(Intent.createChooser(intent, "Share ${item.fileName}").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        }.getOrDefault(false)
+    }
+
+    suspend fun deleteDownload(item: DownloadEntity) {
+        if (item.systemDownloadId > 0L && (item.status == "Downloading" || item.status == "Pending")) {
+            val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            runCatching { manager.remove(item.systemDownloadId) }
         }
         downloadDao.deleteById(item.id)
     }
 
-    suspend fun clearAllRecords() {
+    suspend fun clearAll() {
         downloadDao.clearAll()
     }
 }

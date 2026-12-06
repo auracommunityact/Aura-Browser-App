@@ -1,22 +1,17 @@
 package com.example.ui
 
 import android.content.Context
-import android.graphics.Bitmap
+import android.content.Intent
 import android.net.Uri
-import android.util.Log
+import android.provider.Settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.bookmarks.BookmarkRepository
 import com.example.browser.CustomTabAuthLauncher
+import com.example.browser.GeckoEngineInfo
 import com.example.browser.GeckoRuntimeProvider
 import com.example.browser.OAuthCallbackResult
 import com.example.browser.OAuthPkceManager
-import com.example.browser.WebAuthDetector
-import com.example.cloud.AuraAiMode
-import com.example.cloud.AuraAiService
-import com.example.cloud.AuraAiUiState
-import com.example.cloud.CloudSyncRepository
-import com.example.cloud.CloudSyncRepository.Companion.toResolvedEnums
 import com.example.database.AuraDatabase
 import com.example.database.BookmarkEntity
 import com.example.database.ClosedTabEntity
@@ -25,6 +20,7 @@ import com.example.database.HistoryEntity
 import com.example.database.WebsiteNotificationEntity
 import com.example.database.WebsitePermissionEntity
 import com.example.downloads.AuraDownloadManager
+import com.example.downloads.DownloadLiveMetrics
 import com.example.history.HistoryRepository
 import com.example.navigation.AuraDestination
 import com.example.navigation.LibrarySection
@@ -43,10 +39,13 @@ import com.example.privacy.ClearDataOptions
 import com.example.privacy.PrivacyManager
 import com.example.search.SearchEngineType
 import com.example.search.SearchUrlResolver
+import com.example.settings.AccentPreset
 import com.example.settings.BrowserPreferences
-import com.example.settings.HomeBackground
+import com.example.settings.BrowserPreferencesRepository
+import com.example.settings.HomeShortcut
+import com.example.settings.HomeWallpaper
 import com.example.settings.NotificationLockScreenVisibility
-import com.example.settings.SettingsRepository
+import com.example.settings.StartupBehavior
 import com.example.settings.ThemeMode
 import com.example.tabs.ActivePopupWindow
 import com.example.tabs.BrowserTab
@@ -54,57 +53,27 @@ import com.example.tabs.PendingFileUploadRequest
 import com.example.tabs.PendingGeckoPrompt
 import com.example.tabs.PendingGoogleOAuthPrompt
 import com.example.tabs.TabManager
-import com.google.firebase.firestore.FirebaseFirestoreException
-import org.mozilla.geckoview.GeckoSession
-import org.mozilla.geckoview.GeckoView
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-data class QuickShortcut(
-    val title: String,
-    val url: String,
-    val badgeText: String,
-    val accentHex: Long
-)
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoView
 
 class BrowserViewModel(
-    private val appContext: Context,
-    val currentUserId: String
+    private val appContext: Context
 ) : ViewModel() {
 
-    companion object {
-        private const val TAG = "BrowserViewModel"
-
-        val defaultShortcuts = listOf(
-            QuickShortcut("Google", "https://www.google.com", "G", 0xFF2585ED),
-            QuickShortcut("YouTube", "https://m.youtube.com", "YT", 0xFFEF4444),
-            QuickShortcut("Wikipedia", "https://en.m.wikipedia.org", "W", 0xFF64748B),
-            QuickShortcut("GitHub", "https://github.com", "GH", 0xFF334155),
-            QuickShortcut("News", "https://news.google.com", "N", 0xFF10B981),
-            QuickShortcut("Maps", "https://maps.google.com", "M", 0xFFF59E0B),
-            QuickShortcut("Android", "https://developer.android.com", "A", 0xFF0866D9),
-            QuickShortcut("Translate", "https://translate.google.com", "T", 0xFF6366F1)
-        )
-    }
-
     private val database = AuraDatabase.getInstance(appContext)
-    private val cloudSync = CloudSyncRepository(appContext)
-    private val historyRepo = HistoryRepository(database.historyDao(), cloudSync)
-    private val bookmarkRepo = BookmarkRepository(database.bookmarkDao(), cloudSync)
+    private val historyRepo = HistoryRepository(database.historyDao())
+    private val bookmarkRepo = BookmarkRepository(database.bookmarkDao())
     private val downloadManager = AuraDownloadManager(appContext, database.downloadDao())
-    private val settingsRepo = SettingsRepository(appContext)
-    private val aiService = AuraAiService()
+    private val settingsRepo = BrowserPreferencesRepository(appContext)
     val oauthPkceManager = OAuthPkceManager()
 
     private val androidPermissionChecker = AndroidPermissionChecker(appContext)
@@ -134,11 +103,11 @@ class BrowserViewModel(
         onStatusFeedback = { msg -> showMessage(msg) }
     )
 
-    val tabManager = TabManager(
+    val tabManager: TabManager = TabManager(
         context = appContext,
         onVisitRecorded = { title, url ->
             viewModelScope.launch {
-                historyRepo.recordVisit(title, url)
+                historyRepo.recordVisit(url = url, title = title, isIncognito = false)
             }
         },
         onClosedTabSaved = { title, url ->
@@ -160,28 +129,35 @@ class BrowserViewModel(
         onDownloadRequested = { tabId, url, userAgent, contentDisposition, mimeType, isIncognito ->
             val pageOrigin = tabs.value.firstOrNull { it.id == tabId }?.url?.ifBlank { url } ?: url
             val guessedFileName = android.webkit.URLUtil.guessFileName(url, contentDisposition, mimeType)
-            permissionManager.handleAutoDownloadRequest(
-                tabId = tabId,
-                rawOrigin = pageOrigin,
-                fileName = guessedFileName,
-                isIncognito = isIncognito
-            ) { allowed ->
-                if (allowed) {
-                    viewModelScope.launch {
-                        val result = downloadManager.enqueueDownload(
-                            url = url,
-                            userAgent = userAgent,
-                            contentDisposition = contentDisposition,
-                            mimeType = mimeType,
-                            isIncognito = isIncognito
-                        )
-                        result.onSuccess {
-                            showMessage("Downloading ${it.fileName}")
-                        }.onFailure { err ->
-                            showMessage(err.localizedMessage ?: "Download could not be started")
-                        }
+            val startDownload: () -> Unit = {
+                viewModelScope.launch {
+                    val result = downloadManager.enqueueDownload(
+                        url = url,
+                        userAgent = userAgent,
+                        contentDisposition = contentDisposition,
+                        mimeType = mimeType,
+                        isIncognito = isIncognito
+                    )
+                    result.onSuccess { fileName ->
+                        showMessage("Downloading $fileName")
+                        refreshDownloads()
+                    }.onFailure { err ->
+                        showMessage(err.localizedMessage ?: "Download could not be started")
                     }
                 }
+            }
+
+            if (preferences.value.askBeforeDownload) {
+                permissionManager.handleAutoDownloadRequest(
+                    tabId = tabId,
+                    rawOrigin = pageOrigin,
+                    fileName = guessedFileName,
+                    isIncognito = isIncognito
+                ) { allowed ->
+                    if (allowed) startDownload()
+                }
+            } else {
+                startDownload()
             }
         },
         onFileUploadRequested = { request ->
@@ -194,11 +170,13 @@ class BrowserViewModel(
             permissionManager.handleGeckoAndroidPermissionsRequest(permissions, callback)
         },
         onGeckoContentPermissionRequest = { tabId, perm, isIncognito ->
+            val prefs = preferences.value
             permissionManager.handleGeckoContentPermissionRequest(
                 tabId = tabId,
                 perm = perm,
                 isIncognito = isIncognito,
-                globalNotificationsEnabled = preferences.value.websiteNotificationsEnabled
+                globalNotificationsEnabled = prefs.websiteNotificationsEnabled,
+                autoplayAllowed = prefs.autoplayAllowed
             )
         },
         onGeckoMediaPermissionRequest = { tabId, uri, video, audio, callback, isIncognito ->
@@ -246,20 +224,25 @@ class BrowserViewModel(
         list.firstOrNull { it.id == id } ?: list.firstOrNull()
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
 
+    private val _preferencesLoaded = MutableStateFlow(false)
+    val preferencesLoaded: StateFlow<Boolean> = _preferencesLoaded.asStateFlow()
+
     val preferences: StateFlow<BrowserPreferences> = settingsRepo.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), BrowserPreferences())
 
-    val historyList: StateFlow<List<HistoryEntity>> = historyRepo.allHistory
+    val historyList: StateFlow<List<HistoryEntity>> = historyRepo.observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    val recentHistory: StateFlow<List<HistoryEntity>> = historyRepo.recentHistory
+    val recentHistory: StateFlow<List<HistoryEntity>> = historyRepo.observeRecent(10)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    val bookmarks: StateFlow<List<BookmarkEntity>> = bookmarkRepo.allBookmarks
+    val bookmarks: StateFlow<List<BookmarkEntity>> = bookmarkRepo.observeBookmarks()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    val downloads: StateFlow<List<DownloadEntity>> = downloadManager.allDownloads
+    val downloads: StateFlow<List<DownloadEntity>> = downloadManager.observeDownloads()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val downloadMetrics: StateFlow<Map<Long, DownloadLiveMetrics>> = downloadManager.liveMetrics
 
     val closedTabs: StateFlow<List<ClosedTabEntity>> = database.closedTabDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
@@ -269,14 +252,11 @@ class BrowserViewModel(
         url.isNotBlank() && list.any { it.url == url }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), false)
 
-    // Website Permissions & Notification Center StateFlows
     val activePermissionPrompt: StateFlow<PendingPermissionPrompt?> = permissionManager.activePrompt
     val androidPermissionStatus: StateFlow<AndroidPermissionStatus> = permissionManager.androidStatus
 
     val allWebsitePermissions: StateFlow<List<WebsitePermissionEntity>> = permissionRepository.allPersistentPermissions
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
-
-    val incognitoWebsitePermissions: StateFlow<List<WebsitePermissionEntity>> = permissionRepository.incognitoPermissions
 
     val websiteNotifications: StateFlow<List<WebsiteNotificationEntity>> = notificationManager.allNotifications
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
@@ -298,112 +278,51 @@ class BrowserViewModel(
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
-    private val _cloudSyncError = MutableStateFlow<String?>(null)
-    val cloudSyncError: StateFlow<String?> = _cloudSyncError.asStateFlow()
-
     private val _isFindInPageVisible = MutableStateFlow(false)
     val isFindInPageVisible: StateFlow<Boolean> = _isFindInPageVisible.asStateFlow()
-
-    // Aura AI Assistant State (Search Grounding, Maps Grounding, Image Analyzer, Deep Think)
-    private val _isAiSheetOpen = MutableStateFlow(false)
-    val isAiSheetOpen: StateFlow<Boolean> = _isAiSheetOpen.asStateFlow()
-
-    private val _selectedAiMode = MutableStateFlow(AuraAiMode.WEB_SEARCH)
-    val selectedAiMode: StateFlow<AuraAiMode> = _selectedAiMode.asStateFlow()
-
-    private val _aiUiState = MutableStateFlow<AuraAiUiState>(AuraAiUiState.Idle)
-    val aiUiState: StateFlow<AuraAiUiState> = _aiUiState.asStateFlow()
-
-    private val _selectedAiImage = MutableStateFlow<Bitmap?>(null)
-    val selectedAiImage: StateFlow<Bitmap?> = _selectedAiImage.asStateFlow()
 
     init {
         viewModelScope.launch {
             permissionRepository.cleanupSessionAndExpiredOnStartup()
         }
-        observePreferencesForWebViews()
-        startCloudSyncListeners()
+        observePreferencesForEngine()
     }
 
-    private fun observePreferencesForWebViews() {
+    private fun observePreferencesForEngine() {
         viewModelScope.launch {
-            var sessionRestored = false
+            var startupApplied = false
             settingsRepo.preferencesFlow.collect { prefs ->
+                _preferencesLoaded.value = true
                 tabManager.updatePreferences(prefs)
-                if (!sessionRestored) {
-                    sessionRestored = true
-                    if (prefs.restoreSessionOnStart && prefs.savedSessionUrls.isNotEmpty()) {
-                        tabManager.restoreNormalSession(prefs.savedSessionUrls)
+                if (!startupApplied) {
+                    startupApplied = true
+                    when (prefs.startupBehavior) {
+                        StartupBehavior.RESTORE_LAST_SESSION -> {
+                            if (prefs.savedSessionUrls.isNotEmpty()) {
+                                tabManager.restoreNormalSession(prefs.savedSessionUrls)
+                            }
+                        }
+                        StartupBehavior.OPEN_HOMEPAGE -> {
+                            if (prefs.defaultHomepageUrl.isNotBlank()) {
+                                openUrl(prefs.defaultHomepageUrl, inNewTab = false)
+                            }
+                        }
+                        StartupBehavior.OPEN_HOME -> Unit
                     }
                 }
             }
         }
     }
 
-    private fun startCloudSyncListeners() {
-        if (currentUserId.isBlank()) return
+    fun getEngineInfo(): GeckoEngineInfo = GeckoRuntimeProvider.getEngineInfo(preferences.value)
 
+    fun completeOnboarding() {
         viewModelScope.launch {
-            cloudSync.observeBookmarks()
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val root = firestoreError ?: error
-                    _cloudSyncError.value = root.message ?: "Bookmark sync unavailable"
-                }
-                .collect { items ->
-                    _cloudSyncError.value = null
-                    bookmarkRepo.mergeFromCloud(items)
-                }
-        }
-
-        viewModelScope.launch {
-            cloudSync.observeHistory()
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val root = firestoreError ?: error
-                    _cloudSyncError.value = root.message ?: "History sync unavailable"
-                }
-                .collect { items ->
-                    _cloudSyncError.value = null
-                    historyRepo.mergeFromCloud(items)
-                }
-        }
-
-        viewModelScope.launch {
-            cloudSync.observePreferences()
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val root = firestoreError ?: error
-                    _cloudSyncError.value = root.message ?: "Settings sync unavailable"
-                }
-                .collect { cloudPrefs ->
-                    if (cloudPrefs != null) {
-                        val (engine, theme, bg) = cloudPrefs.toResolvedEnums()
-                        settingsRepo.applyCloudPreferences(
-                            searchEngine = engine,
-                            themeMode = theme,
-                            homeBackground = bg,
-                            httpsOnly = cloudPrefs.httpsOnly,
-                            blockThirdPartyCookies = cloudPrefs.blockThirdPartyCookies,
-                            desktopModeDefault = cloudPrefs.desktopModeDefault
-                        )
-                    }
-                }
+            settingsRepo.setOnboardingCompleted(true)
         }
     }
 
-    fun registerFileUploadHandler(
-        handler: ((PendingFileUploadRequest) -> Boolean)?
-    ) {
+    fun registerFileUploadHandler(handler: ((PendingFileUploadRequest) -> Boolean)?) {
         fileUploadLauncher = handler
     }
 
@@ -440,8 +359,8 @@ class BrowserViewModel(
             preferHttps = prefs.httpsOnly
         )
         if (openInNewTab) {
-            val isIncog = tabManager.getActiveTab()?.isIncognito == true
-            tabManager.createTab(initialUrl = resolvedUrl, isIncognito = isIncog, switchToNewTab = true)
+            val isPrivate = tabManager.getActiveTab()?.isIncognito == true
+            tabManager.createTab(initialUrl = resolvedUrl, isIncognito = isPrivate, switchToNewTab = true)
         } else {
             val active = tabManager.getActiveTab() ?: tabManager.createTab()
             tabManager.loadUrlInTab(active.id, resolvedUrl)
@@ -456,13 +375,17 @@ class BrowserViewModel(
             preferHttps = preferences.value.httpsOnly
         )
         if (inNewTab) {
-            val isIncog = tabManager.getActiveTab()?.isIncognito == true
-            tabManager.createTab(initialUrl = resolved, isIncognito = isIncog, switchToNewTab = true)
+            val isPrivate = tabManager.getActiveTab()?.isIncognito == true
+            tabManager.createTab(initialUrl = resolved, isIncognito = isPrivate, switchToNewTab = true)
         } else {
             val active = tabManager.getActiveTab() ?: tabManager.createTab()
             tabManager.loadUrlInTab(active.id, resolved)
         }
         _currentDestination.value = AuraDestination.Browser
+    }
+
+    fun openExternalLink(url: String) {
+        openUrl(url, inNewTab = preferences.value.openLinksInNewTab)
     }
 
     fun openNewTab(isIncognito: Boolean = false) {
@@ -486,13 +409,18 @@ class BrowserViewModel(
 
     fun closeAllTabs(incognitoMode: Boolean) {
         tabManager.closeAllTabs(incognitoMode)
-        showMessage(if (incognitoMode) "All Incognito tabs closed and session cleared" else "All normal tabs closed")
+        showMessage(if (incognitoMode) "All Private tabs closed and session cleared" else "All standard tabs closed")
     }
 
     fun goHomeInActiveTab() {
         val active = tabManager.getActiveTab() ?: return
-        tabManager.setTabHomePage(active.id)
-        _currentDestination.value = AuraDestination.Home
+        val homepage = preferences.value.defaultHomepageUrl.trim()
+        if (homepage.isNotBlank()) {
+            openUrl(homepage, inNewTab = false)
+        } else {
+            tabManager.setTabHomePage(active.id)
+            _currentDestination.value = AuraDestination.Home
+        }
     }
 
     fun goBack(): Boolean {
@@ -509,17 +437,12 @@ class BrowserViewModel(
     }
 
     fun goForward() {
-        val active = tabManager.getActiveTab() ?: return
-        tabManager.goForward(active.id)
+        tabManager.getActiveTab()?.let { tabManager.goForward(it.id) }
     }
 
     fun reloadOrStop() {
         val active = tabManager.getActiveTab() ?: return
-        if (active.isLoading) {
-            tabManager.stopLoading(active.id)
-        } else {
-            tabManager.reload(active.id)
-        }
+        if (active.isLoading) tabManager.stopLoading(active.id) else tabManager.reload(active.id)
     }
 
     fun toggleDesktopMode() {
@@ -545,16 +468,44 @@ class BrowserViewModel(
     }
 
     fun resolveSslError(proceed: Boolean) {
-        val active = tabManager.getActiveTab() ?: return
-        tabManager.resolveSslError(active.id, proceed)
+        tabManager.getActiveTab()?.let { tabManager.resolveSslError(it.id, proceed) }
+    }
+
+    // Customizable Home Shortcuts
+    fun addCustomShortcut(title: String, rawUrl: String) {
+        val resolved = SearchUrlResolver.resolveInput(
+            rawInput = rawUrl,
+            engine = preferences.value.searchEngine,
+            preferHttps = preferences.value.httpsOnly
+        )
+        val next = preferences.value.customShortcuts.toMutableList()
+        if (next.none { it.url.equals(resolved, ignoreCase = true) }) {
+            next.add(HomeShortcut(title = title.trim().ifBlank { SearchUrlResolver.extractHost(resolved) }, url = resolved))
+            viewModelScope.launch {
+                settingsRepo.saveCustomShortcuts(next)
+                showMessage("Shortcut added to Start Page")
+            }
+        }
+    }
+
+    fun removeCustomShortcut(shortcut: HomeShortcut) {
+        val next = preferences.value.customShortcuts.filterNot { it.url == shortcut.url && it.title == shortcut.title }
+        viewModelScope.launch {
+            settingsRepo.saveCustomShortcuts(next)
+            showMessage("Removed shortcut \"${shortcut.title}\"")
+        }
     }
 
     // Bookmarks
     fun toggleCurrentPageBookmark() {
         val active = tabManager.getActiveTab() ?: return
         if (active.isHomePage || active.url.isBlank()) return
+        if (active.isIncognito) {
+            showMessage("Bookmarks are not saved during Private browsing")
+            return
+        }
         viewModelScope.launch {
-            val added = bookmarkRepo.toggleBookmark(active.title, active.url)
+            val added = bookmarkRepo.toggleBookmark(url = active.url, title = active.title)
             showMessage(if (added) "Bookmarked \"${active.title.take(28)}\"" else "Removed from bookmarks")
         }
     }
@@ -562,8 +513,16 @@ class BrowserViewModel(
     fun saveCustomBookmark(title: String, url: String, folder: String) {
         viewModelScope.launch {
             val resolvedUrl = SearchUrlResolver.resolveInput(url, preferences.value.searchEngine, preferences.value.httpsOnly)
-            bookmarkRepo.addOrUpdateBookmark(title, resolvedUrl, folder)
+            bookmarkRepo.addBookmark(url = resolvedUrl, title = title, folder = folder)
             showMessage("Bookmark saved")
+        }
+    }
+
+    fun updateBookmark(id: Long, title: String, url: String, folder: String) {
+        viewModelScope.launch {
+            val resolvedUrl = SearchUrlResolver.resolveInput(url, preferences.value.searchEngine, preferences.value.httpsOnly)
+            bookmarkRepo.updateBookmark(id = id, title = title, url = resolvedUrl, folder = folder)
+            showMessage("Bookmark updated")
         }
     }
 
@@ -577,7 +536,7 @@ class BrowserViewModel(
     // History
     fun deleteHistoryEntry(entry: HistoryEntity) {
         viewModelScope.launch {
-            historyRepo.deleteEntry(entry)
+            historyRepo.deleteEntry(entry.id)
         }
     }
 
@@ -619,20 +578,46 @@ class BrowserViewModel(
     // Downloads
     fun refreshDownloads() {
         viewModelScope.launch {
-            downloadManager.refreshDownloadStatuses(downloads.value)
+            downloadManager.refreshStatuses(downloads.value)
+        }
+    }
+
+    fun openDownload(item: DownloadEntity) {
+        if (!downloadManager.openDownloadedFile(item)) {
+            showMessage("Unable to open \"${item.fileName}\"")
+        }
+    }
+
+    fun shareDownload(item: DownloadEntity) {
+        if (!downloadManager.shareDownloadedFile(item)) {
+            showMessage("Unable to share \"${item.fileName}\"")
+        }
+    }
+
+    fun cancelOrDeleteDownload(item: DownloadEntity) {
+        viewModelScope.launch {
+            val liveStatus = downloadMetrics.value[item.systemDownloadId]?.status ?: item.status
+            if (liveStatus.equals("Downloading", ignoreCase = true) || liveStatus.equals("Pending", ignoreCase = true)) {
+                downloadManager.cancelDownload(item)
+                showMessage("Download cancelled")
+            } else {
+                downloadManager.deleteDownload(item)
+                showMessage("Download removed")
+            }
+            refreshDownloads()
         }
     }
 
     fun openSystemDownloads() {
-        if (!downloadManager.openSystemDownloads()) {
-            showMessage("Unable to open system Downloads folder")
+        val intent = Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-    }
-
-    fun deleteDownload(item: DownloadEntity) {
-        viewModelScope.launch {
-            downloadManager.deleteRecord(item)
-            showMessage("Download removed")
+        val opened = runCatching {
+            appContext.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (!opened) {
+            showMessage("Unable to open device Downloads folder")
         }
     }
 
@@ -651,193 +636,36 @@ class BrowserViewModel(
         }
     }
 
-    fun updateSearchEngine(engine: SearchEngineType) {
-        viewModelScope.launch {
-            settingsRepo.setSearchEngine(engine)
-            syncPrefsToCloud()
-        }
+    fun clearCacheOnly() {
+        GeckoRuntimeProvider.clearCacheOnly()
+        showMessage("GeckoView cache cleared")
     }
 
-    fun updateThemeMode(mode: ThemeMode) {
-        viewModelScope.launch {
-            settingsRepo.setThemeMode(mode)
-            syncPrefsToCloud()
-        }
+    fun updateSearchEngine(engine: SearchEngineType) = viewModelScope.launch { settingsRepo.setSearchEngine(engine) }
+    fun updateStartupBehavior(behavior: StartupBehavior) = viewModelScope.launch { settingsRepo.setStartupBehavior(behavior) }
+    fun updateDefaultHomepage(url: String) = viewModelScope.launch {
+        val clean = if (url.isBlank()) "" else SearchUrlResolver.resolveInput(url, preferences.value.searchEngine, preferences.value.httpsOnly)
+        settingsRepo.setDefaultHomepageUrl(clean)
+        showMessage(if (clean.isBlank()) "Homepage reset to VEYRA Start Page" else "Homepage updated")
     }
+    fun updateOpenLinksInNewTab(enabled: Boolean) = viewModelScope.launch { settingsRepo.setOpenLinksInNewTab(enabled) }
+    fun updateThemeMode(mode: ThemeMode) = viewModelScope.launch { settingsRepo.setThemeMode(mode) }
+    fun updateAccentPreset(preset: AccentPreset) = viewModelScope.launch { settingsRepo.setAccentPreset(preset) }
+    fun updateHomeWallpaper(wallpaper: HomeWallpaper) = viewModelScope.launch { settingsRepo.setHomeWallpaper(wallpaper) }
+    fun updateToolbarAtBottom(atBottom: Boolean) = viewModelScope.launch { settingsRepo.setToolbarAtBottom(atBottom) }
+    fun updateShowShortcuts(enabled: Boolean) = viewModelScope.launch { settingsRepo.setShowShortcutsOnHome(enabled) }
+    fun updateShowBookmarksOnHome(enabled: Boolean) = viewModelScope.launch { settingsRepo.setShowBookmarksOnHome(enabled) }
+    fun updateTrackingProtection(enabled: Boolean) = viewModelScope.launch { settingsRepo.setTrackingProtectionEnabled(enabled) }
+    fun updateHttpsOnly(enabled: Boolean) = viewModelScope.launch { settingsRepo.setHttpsOnly(enabled) }
+    fun updateAcceptCookies(enabled: Boolean) = viewModelScope.launch { settingsRepo.setAcceptCookies(enabled) }
+    fun updateBlockThirdPartyCookies(enabled: Boolean) = viewModelScope.launch { settingsRepo.setBlockThirdPartyCookies(enabled) }
+    fun updateDesktopModeDefault(enabled: Boolean) = viewModelScope.launch { settingsRepo.setDesktopModeDefault(enabled) }
+    fun updatePageZoomPercent(percent: Int) = viewModelScope.launch { settingsRepo.setPageZoomPercent(percent) }
+    fun updateAskBeforeDownload(enabled: Boolean) = viewModelScope.launch { settingsRepo.setAskBeforeDownload(enabled) }
+    fun updateAutoplayAllowed(allowed: Boolean) = viewModelScope.launch { settingsRepo.setAutoplayAllowed(allowed) }
 
-    fun updateHomeBackground(bg: HomeBackground) {
-        viewModelScope.launch {
-            settingsRepo.setHomeBackground(bg)
-            syncPrefsToCloud()
-        }
-    }
-
-    fun updateHttpsOnly(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsRepo.setHttpsOnly(enabled)
-            syncPrefsToCloud()
-        }
-    }
-
-    fun updateBlockThirdPartyCookies(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsRepo.setBlockThirdPartyCookies(enabled)
-            syncPrefsToCloud()
-        }
-    }
-
-    fun updateAcceptCookies(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsRepo.setAcceptCookies(enabled)
-        }
-    }
-
-    fun updateDesktopModeDefault(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsRepo.setDesktopModeDefault(enabled)
-            syncPrefsToCloud()
-        }
-    }
-
-    fun updateRestoreSession(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsRepo.setRestoreSessionOnStart(enabled)
-        }
-    }
-
-    fun updateShowShortcuts(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsRepo.setShowShortcutsOnHome(enabled)
-        }
-    }
-
-    fun updateShowBookmarksOnHome(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsRepo.setShowBookmarksOnHome(enabled)
-        }
-    }
-
-    fun updateDownloadSubfolder(subfolder: String) {
-        viewModelScope.launch {
-            settingsRepo.setDownloadSubfolder(subfolder.trim().ifBlank { "Downloads/AuraBrowser" })
-        }
-    }
-
-    private suspend fun syncPrefsToCloud() {
-        val latest = settingsRepo.preferencesFlow.first()
-        cloudSync.savePreferences(latest)
-    }
-
-    // Aura AI Assistant Controls
-    fun openAiSheet(mode: AuraAiMode = AuraAiMode.WEB_SEARCH) {
-        _selectedAiMode.value = mode
-        _isAiSheetOpen.value = true
-    }
-
-    fun closeAiSheet() {
-        _isAiSheetOpen.value = false
-    }
-
-    fun selectAiMode(mode: AuraAiMode) {
-        _selectedAiMode.value = mode
-        _aiUiState.value = AuraAiUiState.Idle
-    }
-
-    fun setAiImage(bitmap: Bitmap?) {
-        _selectedAiImage.value = bitmap
-    }
-
-    fun captureActivePageForVisualLens() {
-        tabManager.captureCurrentTabScreenshot { shot ->
-            if (shot != null) {
-                _selectedAiImage.value = shot
-                _selectedAiMode.value = AuraAiMode.VISUAL_LENS
-                _isAiSheetOpen.value = true
-            } else {
-                showMessage("Open a webpage first to capture it for Visual Lens")
-            }
-        }
-    }
-
-    fun runAiQuery(prompt: String) {
-        val trimmed = prompt.trim()
-        val mode = _selectedAiMode.value
-        if (mode != AuraAiMode.VISUAL_LENS && trimmed.isEmpty()) return
-
-        viewModelScope.launch {
-            _aiUiState.value = AuraAiUiState.Loading
-            try {
-                when (mode) {
-                    AuraAiMode.WEB_SEARCH -> {
-                        val (text, sources) = aiService.runSearchGroundedQuery(trimmed) { partial, partialSources ->
-                            _aiUiState.value = AuraAiUiState.Streaming(partial, partialSources)
-                        }
-                        if (text.isNotBlank()) {
-                            _aiUiState.value = AuraAiUiState.Success(text, sources)
-                        } else {
-                            _aiUiState.value = AuraAiUiState.Error("No search answer returned. Please try again.")
-                        }
-                    }
-
-                    AuraAiMode.MAPS_PLACES -> {
-                        val (text, sources) = aiService.runMapsGroundedQuery(trimmed) { partial, partialSources ->
-                            _aiUiState.value = AuraAiUiState.Streaming(partial, partialSources)
-                        }
-                        if (text.isNotBlank()) {
-                            _aiUiState.value = AuraAiUiState.Success(text, sources)
-                        } else {
-                            _aiUiState.value = AuraAiUiState.Error("No Maps results returned. Try adding a city or area name.")
-                        }
-                    }
-
-                    AuraAiMode.VISUAL_LENS -> {
-                        val bitmap = _selectedAiImage.value
-                        if (bitmap == null) {
-                            _aiUiState.value = AuraAiUiState.Error("Select a photo or capture the current webpage first.")
-                            return@launch
-                        }
-                        val text = aiService.analyzeImage(bitmap, trimmed) { partial ->
-                            _aiUiState.value = AuraAiUiState.Streaming(partial)
-                        }
-                        if (text.isNotBlank()) {
-                            _aiUiState.value = AuraAiUiState.Success(text)
-                        } else {
-                            _aiUiState.value = AuraAiUiState.Error("Could not analyze this image. Please try another photo.")
-                        }
-                    }
-
-                    AuraAiMode.DEEP_THINK -> {
-                        val pageCtx = activeTab.value?.takeIf { !it.isHomePage && it.url.isNotBlank() }
-                            ?.let { "${it.title} (${it.url})" }
-                        val text = aiService.runDeepThinkingQuery(trimmed, pageCtx) { partial ->
-                            _aiUiState.value = AuraAiUiState.Streaming(partial)
-                        }
-                        if (text.isNotBlank()) {
-                            _aiUiState.value = AuraAiUiState.Success(text)
-                        } else {
-                            _aiUiState.value = AuraAiUiState.Error("Deep Think returned an empty response.")
-                        }
-                    }
-                }
-            } catch (e: TimeoutCancellationException) {
-                Log.e(TAG, "AI query timed out", e)
-                _aiUiState.value = AuraAiUiState.Error("Request timed out. Please try again.")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "AI query failed", e)
-                _aiUiState.value = AuraAiUiState.Error(e.localizedMessage ?: "AI request failed.")
-            }
-        }
-    }
-
-    // =========================================================================
-    // Website Permissions & Android Runtime Permissions Management
-    // =========================================================================
-
-    fun registerAndroidPermissionRequester(
-        requester: ((List<String>, (Map<String, Boolean>) -> Unit) -> Unit)?
-    ) {
+    // Website Permissions & Android Runtime Permissions
+    fun registerAndroidPermissionRequester(requester: ((List<String>, (Map<String, Boolean>) -> Unit) -> Unit)?) {
         androidPermissionRequester = requester
     }
 
@@ -864,7 +692,11 @@ class BrowserViewModel(
 
     fun openAndroidAppSettings() {
         if (!androidPermissionChecker.openAppSettings()) {
-            showMessage("Unable to open Android app permission settings")
+            val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", appContext.packageName, null)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { appContext.startActivity(fallback) }
         }
     }
 
@@ -923,17 +755,7 @@ class BrowserViewModel(
             }
             val requiresReload = type == WebsitePermissionType.JAVASCRIPT || type == WebsitePermissionType.IMAGES
             withContext(Dispatchers.Main) {
-                tabManager.applySitePermissionsForOrigin(
-                    origin = origin,
-                    permissions = updated,
-                    reloadMatchingTabs = requiresReload
-                )
-            }
-            if (state == PermissionState.ALLOW) {
-                val missingOs = androidPermissionChecker.missingPermissionsFor(listOf(type))
-                if (missingOs.isNotEmpty()) {
-                    showMessage("Also grant Android ${type.displayName} permission in System Settings or when prompted")
-                }
+                tabManager.applySitePermissionsForOrigin(origin, updated, reloadMatchingTabs = requiresReload)
             }
         }
     }
@@ -997,15 +819,10 @@ class BrowserViewModel(
         }
     }
 
-    // =========================================================================
-    // Website Notification Center & Notification Settings
-    // =========================================================================
-
+    // Notifications
     fun openNotificationTargetUrl(url: String?, notificationId: Long? = null) {
         if (notificationId != null) {
-            viewModelScope.launch {
-                notificationManager.markAsRead(notificationId)
-            }
+            viewModelScope.launch { notificationManager.markAsRead(notificationId) }
         }
         if (url.isNullOrBlank() || !OriginNormalizer.isSafeNavigationUrl(url)) {
             showMessage("Blocked unsafe notification link")
@@ -1014,60 +831,37 @@ class BrowserViewModel(
         openUrl(url, inNewTab = false)
     }
 
-    fun markNotificationRead(id: Long) {
-        viewModelScope.launch {
-            notificationManager.markAsRead(id)
-        }
+    fun markNotificationRead(id: Long) = viewModelScope.launch { notificationManager.markAsRead(id) }
+    fun markAllNotificationsRead() = viewModelScope.launch {
+        notificationManager.markAllAsRead()
+        showMessage("All notifications marked as read")
+    }
+    fun deleteNotification(id: Long) = viewModelScope.launch { notificationManager.deleteNotification(id) }
+    fun clearAllNotifications() = viewModelScope.launch {
+        notificationManager.clearAllNotifications()
+        showMessage("Notification history cleared")
     }
 
-    fun markAllNotificationsRead() {
-        viewModelScope.launch {
-            notificationManager.markAllAsRead()
-            showMessage("All notifications marked as read")
-        }
+    fun updateWebsiteNotificationsEnabled(enabled: Boolean) = viewModelScope.launch {
+        settingsRepo.setWebsiteNotificationsEnabled(enabled)
+        notificationManager.ensureNotificationChannel(preferences.value.copy(websiteNotificationsEnabled = enabled))
     }
 
-    fun deleteNotification(id: Long) {
-        viewModelScope.launch {
-            notificationManager.deleteNotification(id)
-        }
+    fun updateNotificationSoundEnabled(enabled: Boolean) = viewModelScope.launch {
+        settingsRepo.setNotificationSoundEnabled(enabled)
+        notificationManager.ensureNotificationChannel(preferences.value.copy(notificationSoundEnabled = enabled))
     }
 
-    fun clearAllNotifications() {
-        viewModelScope.launch {
-            notificationManager.clearAllNotifications()
-            showMessage("Notification history cleared")
-        }
+    fun updateNotificationVibrationEnabled(enabled: Boolean) = viewModelScope.launch {
+        settingsRepo.setNotificationVibrationEnabled(enabled)
+        notificationManager.ensureNotificationChannel(preferences.value.copy(notificationVibrationEnabled = enabled))
     }
 
-    fun updateWebsiteNotificationsEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsRepo.setWebsiteNotificationsEnabled(enabled)
-            notificationManager.ensureNotificationChannel(preferences.value.copy(websiteNotificationsEnabled = enabled))
-        }
-    }
-
-    fun updateNotificationSoundEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsRepo.setNotificationSoundEnabled(enabled)
-            notificationManager.ensureNotificationChannel(preferences.value.copy(notificationSoundEnabled = enabled))
-        }
-    }
-
-    fun updateNotificationVibrationEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsRepo.setNotificationVibrationEnabled(enabled)
-            notificationManager.ensureNotificationChannel(preferences.value.copy(notificationVibrationEnabled = enabled))
-        }
-    }
-
-    fun updateNotificationLockScreenVisibility(visibility: NotificationLockScreenVisibility) {
-        viewModelScope.launch {
-            settingsRepo.setNotificationLockScreenVisibility(visibility)
-            notificationManager.ensureNotificationChannel(
-                preferences.value.copy(notificationLockScreenVisibility = visibility)
-            )
-        }
+    fun updateNotificationLockScreenVisibility(visibility: NotificationLockScreenVisibility) = viewModelScope.launch {
+        settingsRepo.setNotificationLockScreenVisibility(visibility)
+        notificationManager.ensureNotificationChannel(
+            preferences.value.copy(notificationLockScreenVisibility = visibility)
+        )
     }
 
     fun openNotificationChannelSettings() {
@@ -1076,10 +870,7 @@ class BrowserViewModel(
         }
     }
 
-    // =========================================================================
-    // Website Auth, Chrome Custom Tabs, Popup Windows & JS Dialogs
-    // =========================================================================
-
+    // Custom Tabs, Popups & Prompts
     fun openUrlInCustomTab(launcherContext: Context, rawUrl: String) {
         val result = CustomTabAuthLauncher.launchSecureTab(launcherContext, rawUrl)
         result.onFailure { err ->
@@ -1090,7 +881,7 @@ class BrowserViewModel(
     fun openActiveTabInCustomTab(launcherContext: Context) {
         val url = activeTab.value?.url?.takeIf { it.isNotBlank() && !activeTab.value!!.isHomePage }
         if (url == null) {
-            showMessage("Open a website first to launch it in a Chrome Custom Tab")
+            showMessage("Open a website first to launch it in a Custom Tab")
             return
         }
         openUrlInCustomTab(launcherContext, url)
@@ -1116,10 +907,7 @@ class BrowserViewModel(
     fun dismissPendingGeckoPrompt() {
         val existing = _pendingGeckoPrompt.value ?: return
         _pendingGeckoPrompt.value = null
-        try {
-            existing.dismiss()
-        } catch (_: Exception) {
-        }
+        runCatching { existing.dismiss() }
     }
 
     fun clearPendingGeckoPromptAfterResolve(promptId: String) {
@@ -1137,10 +925,7 @@ class BrowserViewModel(
                     openUrl(returnUrl, inNewTab = false)
                 }
             }
-
-            is OAuthCallbackResult.Failure -> {
-                showMessage(result.userMessage)
-            }
+            is OAuthCallbackResult.Failure -> showMessage(result.userMessage)
         }
     }
 

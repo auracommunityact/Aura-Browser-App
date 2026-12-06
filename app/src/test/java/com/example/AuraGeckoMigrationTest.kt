@@ -101,4 +101,32 @@ class AuraGeckoMigrationTest {
         choice.dismiss()
         assertTrue(choiceDismissed)
     }
+
+    @Test
+    fun `GeckoRuntimeProvider maps tracking protection and engine info accurately`() {
+        assertEquals(
+            ContentBlocking.AntiTracking.DEFAULT,
+            GeckoRuntimeProvider.resolveAntiTracking(BrowserPreferences(trackingProtectionEnabled = true))
+        )
+        assertEquals(
+            ContentBlocking.AntiTracking.NONE,
+            GeckoRuntimeProvider.resolveAntiTracking(BrowserPreferences(trackingProtectionEnabled = false))
+        )
+        val info = GeckoRuntimeProvider.getEngineInfo(
+            BrowserPreferences(httpsOnly = true, pageZoomPercent = 120)
+        )
+        assertEquals("Mozilla GeckoView", info.engineName)
+        assertEquals(120, info.pageZoomPercent)
+        assertTrue(info.httpsOnlyActive)
+    }
+
+    @Test
+    fun `BrowserPreferencesRepository parses custom home shortcuts safely`() {
+        val parsed = com.example.settings.BrowserPreferencesRepository.parseShortcuts(
+            "Mozilla|https://www.mozilla.org\nVEYRA|https://example.com\ninvalid_line"
+        )
+        assertEquals(2, parsed.size)
+        assertEquals("Mozilla", parsed[0].title)
+        assertEquals("https://www.mozilla.org", parsed[0].url)
+    }
 }

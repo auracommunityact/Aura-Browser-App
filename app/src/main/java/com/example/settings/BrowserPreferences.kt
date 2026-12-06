@@ -1,195 +1,289 @@
 package com.example.settings
 
 import android.content.Context
-import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.search.SearchEngineType
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
-private val Context.auraDataStore: DataStore<Preferences> by preferencesDataStore(name = "aura_browser_prefs")
+private val Context.veyraPrefsDataStore by preferencesDataStore(name = "veyra_browser_prefs")
 
-enum class ThemeMode(val displayName: String) {
-    DARK("Dark"),
-    LIGHT("Light"),
-    SYSTEM("System");
-
-    companion object {
-        fun fromRaw(raw: String?): ThemeMode =
-            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: DARK
-    }
+enum class ThemeMode(val label: String) {
+    DARK("Midnight Dark"),
+    LIGHT("Ice Light"),
+    SYSTEM("Follow System")
 }
 
-enum class HomeBackground(val displayName: String) {
-    AURORA_MESH("Aurora Mesh"),
-    ORBITAL_HORIZON("Orbital Horizon"),
-    MIDNIGHT("Deep Midnight"),
-    OBSIDIAN_GRADIENT("Aura Gradient");
+enum class AccentPreset(val label: String) {
+    ELECTRIC_CYAN("Electric Cyan"),
+    SKY_AZURE("Sky Azure"),
+    MINT_TEAL("Mint Teal"),
+    NEON_VIOLET("Neon Violet")
+}
 
-    companion object {
-        fun fromRaw(raw: String?): HomeBackground =
-            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: AURORA_MESH
-    }
+enum class StartupBehavior(val label: String) {
+    OPEN_HOME("Open VEYRA Start Page"),
+    OPEN_HOMEPAGE("Open Custom Homepage"),
+    RESTORE_LAST_SESSION("Restore Last Session")
+}
+
+enum class HomeWallpaper(val label: String) {
+    MIDNIGHT_GRID("Midnight Navy"),
+    DEEP_OCEAN("Deep Horizon"),
+    CLEAN_MINIMAL("Clean Minimal")
 }
 
 enum class NotificationLockScreenVisibility(val displayName: String) {
-    PUBLIC("Show full notification"),
-    PRIVATE("Hide sensitive content"),
-    SECRET("Don't show on lock screen");
-
-    companion object {
-        fun fromRaw(raw: String?): NotificationLockScreenVisibility =
-            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: PRIVATE
-    }
+    PUBLIC("Show Full"),
+    PRIVATE("Hide Content"),
+    SECRET("Hidden")
 }
 
+data class HomeShortcut(
+    val title: String,
+    val url: String
+) {
+    val badge: String
+        get() = title.trim().take(2).uppercase().ifBlank { "W" }
+}
+
+val DefaultHomeShortcuts: List<HomeShortcut> = listOf(
+    HomeShortcut("Wikipedia", "https://www.wikipedia.org"),
+    HomeShortcut("GitHub", "https://github.com"),
+    HomeShortcut("MDN Docs", "https://developer.mozilla.org"),
+    HomeShortcut("YouTube", "https://m.youtube.com"),
+    HomeShortcut("DuckDuckGo", "https://duckduckgo.com"),
+    HomeShortcut("Hacker News", "https://news.ycombinator.com")
+)
+
 data class BrowserPreferences(
-    val searchEngine: SearchEngineType = SearchEngineType.GOOGLE,
+    val onboardingCompleted: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.DARK,
-    val homeBackground: HomeBackground = HomeBackground.AURORA_MESH,
-    val httpsOnly: Boolean = true,
-    val blockThirdPartyCookies: Boolean = false,
-    val acceptCookies: Boolean = true,
-    val desktopModeDefault: Boolean = false,
-    val restoreSessionOnStart: Boolean = true,
+    val accentPreset: AccentPreset = AccentPreset.ELECTRIC_CYAN,
+    val searchEngine: SearchEngineType = SearchEngineType.GOOGLE,
+    val startupBehavior: StartupBehavior = StartupBehavior.OPEN_HOME,
+    val defaultHomepageUrl: String = "",
+    val openLinksInNewTab: Boolean = false,
+    val toolbarAtBottom: Boolean = false,
+    val homeWallpaper: HomeWallpaper = HomeWallpaper.MIDNIGHT_GRID,
     val showShortcutsOnHome: Boolean = true,
     val showBookmarksOnHome: Boolean = true,
-    val downloadSubfolder: String = "Downloads/AuraBrowser",
-    val savedSessionUrls: List<String> = emptyList(),
+    val trackingProtectionEnabled: Boolean = true,
+    val acceptCookies: Boolean = true,
+    val blockThirdPartyCookies: Boolean = true,
+    val httpsOnly: Boolean = true,
+    val askBeforeDownload: Boolean = false,
+    val desktopModeDefault: Boolean = false,
+    val pageZoomPercent: Int = 100,
+    val autoplayAllowed: Boolean = true,
     val websiteNotificationsEnabled: Boolean = true,
     val notificationSoundEnabled: Boolean = true,
     val notificationVibrationEnabled: Boolean = true,
-    val notificationLockScreenVisibility: NotificationLockScreenVisibility = NotificationLockScreenVisibility.PRIVATE
-)
+    val notificationLockScreenVisibility: NotificationLockScreenVisibility = NotificationLockScreenVisibility.PRIVATE,
+    val savedSessionUrls: List<String> = emptyList(),
+    val customShortcuts: List<HomeShortcut> = DefaultHomeShortcuts
+) {
+    val restoreSessionOnStart: Boolean
+        get() = startupBehavior == StartupBehavior.RESTORE_LAST_SESSION
+}
 
-class SettingsRepository(private val context: Context) {
+class BrowserPreferencesRepository(private val context: Context) {
+
     private object Keys {
-        val SEARCH_ENGINE = stringPreferencesKey("search_engine")
+        val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         val THEME_MODE = stringPreferencesKey("theme_mode")
-        val HOME_BACKGROUND = stringPreferencesKey("home_background")
-        val HTTPS_ONLY = booleanPreferencesKey("https_only")
-        val BLOCK_THIRD_PARTY_COOKIES = booleanPreferencesKey("block_third_party_cookies")
+        val ACCENT_PRESET = stringPreferencesKey("accent_preset")
+        val SEARCH_ENGINE = stringPreferencesKey("search_engine")
+        val STARTUP_BEHAVIOR = stringPreferencesKey("startup_behavior")
+        val DEFAULT_HOMEPAGE_URL = stringPreferencesKey("default_homepage_url")
+        val OPEN_LINKS_IN_NEW_TAB = booleanPreferencesKey("open_links_in_new_tab")
+        val TOOLBAR_AT_BOTTOM = booleanPreferencesKey("toolbar_at_bottom")
+        val HOME_WALLPAPER = stringPreferencesKey("home_wallpaper")
+        val SHOW_SHORTCUTS = booleanPreferencesKey("show_shortcuts_on_home")
+        val SHOW_BOOKMARKS = booleanPreferencesKey("show_bookmarks_on_home")
+        val TRACKING_PROTECTION = booleanPreferencesKey("tracking_protection_enabled")
         val ACCEPT_COOKIES = booleanPreferencesKey("accept_cookies")
+        val BLOCK_THIRD_PARTY_COOKIES = booleanPreferencesKey("block_third_party_cookies")
+        val HTTPS_ONLY = booleanPreferencesKey("https_only")
+        val ASK_BEFORE_DOWNLOAD = booleanPreferencesKey("ask_before_download")
         val DESKTOP_MODE_DEFAULT = booleanPreferencesKey("desktop_mode_default")
-        val RESTORE_SESSION = booleanPreferencesKey("restore_session")
-        val SHOW_SHORTCUTS = booleanPreferencesKey("show_shortcuts")
-        val SHOW_BOOKMARKS = booleanPreferencesKey("show_bookmarks")
-        val DOWNLOAD_SUBFOLDER = stringPreferencesKey("download_subfolder")
-        val SAVED_SESSION_URLS = stringPreferencesKey("saved_session_urls")
+        val PAGE_ZOOM_PERCENT = intPreferencesKey("page_zoom_percent")
+        val AUTOPLAY_ALLOWED = booleanPreferencesKey("autoplay_allowed")
         val WEBSITE_NOTIFICATIONS_ENABLED = booleanPreferencesKey("website_notifications_enabled")
-        val NOTIFICATION_SOUND_ENABLED = booleanPreferencesKey("notification_sound_enabled")
-        val NOTIFICATION_VIBRATION_ENABLED = booleanPreferencesKey("notification_vibration_enabled")
-        val NOTIFICATION_LOCK_SCREEN = stringPreferencesKey("notification_lock_screen")
+        val NOTIFICATION_SOUND = booleanPreferencesKey("notification_sound_enabled")
+        val NOTIFICATION_VIBRATION = booleanPreferencesKey("notification_vibration_enabled")
+        val NOTIFICATION_LOCK_VISIBILITY = stringPreferencesKey("notification_lock_visibility")
+        val SAVED_SESSION_URLS = stringPreferencesKey("saved_session_urls")
+        val CUSTOM_SHORTCUTS = stringPreferencesKey("custom_shortcuts_v1")
     }
 
-    val preferencesFlow: Flow<BrowserPreferences> = context.auraDataStore.data.map { prefs ->
-        val rawUrls = prefs[Keys.SAVED_SESSION_URLS].orEmpty()
-        val sessionUrls = if (rawUrls.isBlank()) emptyList() else rawUrls.split("\n").filter { it.isNotBlank() }
-        BrowserPreferences(
+    val preferencesFlow: Flow<BrowserPreferences> = context.veyraPrefsDataStore.data.map { prefs ->
+        mapPreferences(prefs)
+    }
+
+    private fun mapPreferences(prefs: Preferences): BrowserPreferences {
+        return BrowserPreferences(
+            onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
+            themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
+                ?: ThemeMode.DARK,
+            accentPreset = prefs[Keys.ACCENT_PRESET]?.let { runCatching { AccentPreset.valueOf(it) }.getOrNull() }
+                ?: AccentPreset.ELECTRIC_CYAN,
             searchEngine = SearchEngineType.fromRaw(prefs[Keys.SEARCH_ENGINE]),
-            themeMode = ThemeMode.fromRaw(prefs[Keys.THEME_MODE]),
-            homeBackground = HomeBackground.fromRaw(prefs[Keys.HOME_BACKGROUND]),
-            httpsOnly = prefs[Keys.HTTPS_ONLY] ?: true,
-            blockThirdPartyCookies = prefs[Keys.BLOCK_THIRD_PARTY_COOKIES] ?: false,
-            acceptCookies = prefs[Keys.ACCEPT_COOKIES] ?: true,
-            desktopModeDefault = prefs[Keys.DESKTOP_MODE_DEFAULT] ?: false,
-            restoreSessionOnStart = prefs[Keys.RESTORE_SESSION] ?: true,
+            startupBehavior = prefs[Keys.STARTUP_BEHAVIOR]?.let { runCatching { StartupBehavior.valueOf(it) }.getOrNull() }
+                ?: StartupBehavior.OPEN_HOME,
+            defaultHomepageUrl = prefs[Keys.DEFAULT_HOMEPAGE_URL] ?: "",
+            openLinksInNewTab = prefs[Keys.OPEN_LINKS_IN_NEW_TAB] ?: false,
+            toolbarAtBottom = prefs[Keys.TOOLBAR_AT_BOTTOM] ?: false,
+            homeWallpaper = prefs[Keys.HOME_WALLPAPER]?.let { runCatching { HomeWallpaper.valueOf(it) }.getOrNull() }
+                ?: HomeWallpaper.MIDNIGHT_GRID,
             showShortcutsOnHome = prefs[Keys.SHOW_SHORTCUTS] ?: true,
             showBookmarksOnHome = prefs[Keys.SHOW_BOOKMARKS] ?: true,
-            downloadSubfolder = prefs[Keys.DOWNLOAD_SUBFOLDER] ?: "Downloads/AuraBrowser",
-            savedSessionUrls = sessionUrls,
+            trackingProtectionEnabled = prefs[Keys.TRACKING_PROTECTION] ?: true,
+            acceptCookies = prefs[Keys.ACCEPT_COOKIES] ?: true,
+            blockThirdPartyCookies = prefs[Keys.BLOCK_THIRD_PARTY_COOKIES] ?: true,
+            httpsOnly = prefs[Keys.HTTPS_ONLY] ?: true,
+            askBeforeDownload = prefs[Keys.ASK_BEFORE_DOWNLOAD] ?: false,
+            desktopModeDefault = prefs[Keys.DESKTOP_MODE_DEFAULT] ?: false,
+            pageZoomPercent = (prefs[Keys.PAGE_ZOOM_PERCENT] ?: 100).coerceIn(75, 150),
+            autoplayAllowed = prefs[Keys.AUTOPLAY_ALLOWED] ?: true,
             websiteNotificationsEnabled = prefs[Keys.WEBSITE_NOTIFICATIONS_ENABLED] ?: true,
-            notificationSoundEnabled = prefs[Keys.NOTIFICATION_SOUND_ENABLED] ?: true,
-            notificationVibrationEnabled = prefs[Keys.NOTIFICATION_VIBRATION_ENABLED] ?: true,
-            notificationLockScreenVisibility = NotificationLockScreenVisibility.fromRaw(prefs[Keys.NOTIFICATION_LOCK_SCREEN])
+            notificationSoundEnabled = prefs[Keys.NOTIFICATION_SOUND] ?: true,
+            notificationVibrationEnabled = prefs[Keys.NOTIFICATION_VIBRATION] ?: true,
+            notificationLockScreenVisibility = prefs[Keys.NOTIFICATION_LOCK_VISIBILITY]
+                ?.let { runCatching { NotificationLockScreenVisibility.valueOf(it) }.getOrNull() }
+                ?: NotificationLockScreenVisibility.PRIVATE,
+            savedSessionUrls = prefs[Keys.SAVED_SESSION_URLS]
+                ?.lines()
+                ?.map { it.trim() }
+                ?.filter { it.isNotBlank() }
+                ?: emptyList(),
+            customShortcuts = parseShortcuts(prefs[Keys.CUSTOM_SHORTCUTS])
         )
     }
 
-    suspend fun setSearchEngine(engine: SearchEngineType) {
-        context.auraDataStore.edit { it[Keys.SEARCH_ENGINE] = engine.name }
+    suspend fun setOnboardingCompleted(completed: Boolean) {
+        context.veyraPrefsDataStore.edit { it[Keys.ONBOARDING_COMPLETED] = completed }
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {
-        context.auraDataStore.edit { it[Keys.THEME_MODE] = mode.name }
+        context.veyraPrefsDataStore.edit { it[Keys.THEME_MODE] = mode.name }
     }
 
-    suspend fun setHomeBackground(bg: HomeBackground) {
-        context.auraDataStore.edit { it[Keys.HOME_BACKGROUND] = bg.name }
+    suspend fun setAccentPreset(preset: AccentPreset) {
+        context.veyraPrefsDataStore.edit { it[Keys.ACCENT_PRESET] = preset.name }
     }
 
-    suspend fun setHttpsOnly(enabled: Boolean) {
-        context.auraDataStore.edit { it[Keys.HTTPS_ONLY] = enabled }
+    suspend fun setSearchEngine(engine: SearchEngineType) {
+        context.veyraPrefsDataStore.edit { it[Keys.SEARCH_ENGINE] = engine.name }
     }
 
-    suspend fun setBlockThirdPartyCookies(enabled: Boolean) {
-        context.auraDataStore.edit { it[Keys.BLOCK_THIRD_PARTY_COOKIES] = enabled }
+    suspend fun setStartupBehavior(behavior: StartupBehavior) {
+        context.veyraPrefsDataStore.edit { it[Keys.STARTUP_BEHAVIOR] = behavior.name }
+    }
+
+    suspend fun setDefaultHomepageUrl(url: String) {
+        context.veyraPrefsDataStore.edit { it[Keys.DEFAULT_HOMEPAGE_URL] = url.trim() }
+    }
+
+    suspend fun setOpenLinksInNewTab(enabled: Boolean) {
+        context.veyraPrefsDataStore.edit { it[Keys.OPEN_LINKS_IN_NEW_TAB] = enabled }
+    }
+
+    suspend fun setToolbarAtBottom(atBottom: Boolean) {
+        context.veyraPrefsDataStore.edit { it[Keys.TOOLBAR_AT_BOTTOM] = atBottom }
+    }
+
+    suspend fun setHomeWallpaper(wallpaper: HomeWallpaper) {
+        context.veyraPrefsDataStore.edit { it[Keys.HOME_WALLPAPER] = wallpaper.name }
+    }
+
+    suspend fun setShowShortcutsOnHome(show: Boolean) {
+        context.veyraPrefsDataStore.edit { it[Keys.SHOW_SHORTCUTS] = show }
+    }
+
+    suspend fun setShowBookmarksOnHome(show: Boolean) {
+        context.veyraPrefsDataStore.edit { it[Keys.SHOW_BOOKMARKS] = show }
+    }
+
+    suspend fun setTrackingProtectionEnabled(enabled: Boolean) {
+        context.veyraPrefsDataStore.edit { it[Keys.TRACKING_PROTECTION] = enabled }
     }
 
     suspend fun setAcceptCookies(enabled: Boolean) {
-        context.auraDataStore.edit { it[Keys.ACCEPT_COOKIES] = enabled }
+        context.veyraPrefsDataStore.edit { it[Keys.ACCEPT_COOKIES] = enabled }
+    }
+
+    suspend fun setBlockThirdPartyCookies(enabled: Boolean) {
+        context.veyraPrefsDataStore.edit { it[Keys.BLOCK_THIRD_PARTY_COOKIES] = enabled }
+    }
+
+    suspend fun setHttpsOnly(enabled: Boolean) {
+        context.veyraPrefsDataStore.edit { it[Keys.HTTPS_ONLY] = enabled }
+    }
+
+    suspend fun setAskBeforeDownload(enabled: Boolean) {
+        context.veyraPrefsDataStore.edit { it[Keys.ASK_BEFORE_DOWNLOAD] = enabled }
     }
 
     suspend fun setDesktopModeDefault(enabled: Boolean) {
-        context.auraDataStore.edit { it[Keys.DESKTOP_MODE_DEFAULT] = enabled }
+        context.veyraPrefsDataStore.edit { it[Keys.DESKTOP_MODE_DEFAULT] = enabled }
     }
 
-    suspend fun setRestoreSessionOnStart(enabled: Boolean) {
-        context.auraDataStore.edit { it[Keys.RESTORE_SESSION] = enabled }
+    suspend fun setPageZoomPercent(percent: Int) {
+        context.veyraPrefsDataStore.edit { it[Keys.PAGE_ZOOM_PERCENT] = percent.coerceIn(75, 150) }
     }
 
-    suspend fun setShowShortcutsOnHome(enabled: Boolean) {
-        context.auraDataStore.edit { it[Keys.SHOW_SHORTCUTS] = enabled }
-    }
-
-    suspend fun setShowBookmarksOnHome(enabled: Boolean) {
-        context.auraDataStore.edit { it[Keys.SHOW_BOOKMARKS] = enabled }
-    }
-
-    suspend fun setDownloadSubfolder(subfolder: String) {
-        context.auraDataStore.edit { it[Keys.DOWNLOAD_SUBFOLDER] = subfolder }
+    suspend fun setAutoplayAllowed(allowed: Boolean) {
+        context.veyraPrefsDataStore.edit { it[Keys.AUTOPLAY_ALLOWED] = allowed }
     }
 
     suspend fun setWebsiteNotificationsEnabled(enabled: Boolean) {
-        context.auraDataStore.edit { it[Keys.WEBSITE_NOTIFICATIONS_ENABLED] = enabled }
+        context.veyraPrefsDataStore.edit { it[Keys.WEBSITE_NOTIFICATIONS_ENABLED] = enabled }
     }
 
     suspend fun setNotificationSoundEnabled(enabled: Boolean) {
-        context.auraDataStore.edit { it[Keys.NOTIFICATION_SOUND_ENABLED] = enabled }
+        context.veyraPrefsDataStore.edit { it[Keys.NOTIFICATION_SOUND] = enabled }
     }
 
     suspend fun setNotificationVibrationEnabled(enabled: Boolean) {
-        context.auraDataStore.edit { it[Keys.NOTIFICATION_VIBRATION_ENABLED] = enabled }
+        context.veyraPrefsDataStore.edit { it[Keys.NOTIFICATION_VIBRATION] = enabled }
     }
 
     suspend fun setNotificationLockScreenVisibility(visibility: NotificationLockScreenVisibility) {
-        context.auraDataStore.edit { it[Keys.NOTIFICATION_LOCK_SCREEN] = visibility.name }
+        context.veyraPrefsDataStore.edit { it[Keys.NOTIFICATION_LOCK_VISIBILITY] = visibility.name }
     }
 
     suspend fun saveNormalSessionUrls(urls: List<String>) {
-        context.auraDataStore.edit {
-            it[Keys.SAVED_SESSION_URLS] = urls.take(15).joinToString("\n")
-        }
+        val clean = urls.map { it.trim() }.filter { it.isNotBlank() }.take(15).joinToString("\n")
+        context.veyraPrefsDataStore.edit { it[Keys.SAVED_SESSION_URLS] = clean }
     }
 
-    suspend fun applyCloudPreferences(
-        searchEngine: SearchEngineType,
-        themeMode: ThemeMode,
-        homeBackground: HomeBackground,
-        httpsOnly: Boolean,
-        blockThirdPartyCookies: Boolean,
-        desktopModeDefault: Boolean
-    ) {
-        context.auraDataStore.edit {
-            it[Keys.SEARCH_ENGINE] = searchEngine.name
-            it[Keys.THEME_MODE] = themeMode.name
-            it[Keys.HOME_BACKGROUND] = homeBackground.name
-            it[Keys.HTTPS_ONLY] = httpsOnly
-            it[Keys.BLOCK_THIRD_PARTY_COOKIES] = blockThirdPartyCookies
-            it[Keys.DESKTOP_MODE_DEFAULT] = desktopModeDefault
+    suspend fun saveCustomShortcuts(shortcuts: List<HomeShortcut>) {
+        val serialized = shortcuts.joinToString("\n") { shortcut ->
+            val safeTitle = shortcut.title.replace("|", " ").replace("\n", " ").trim()
+            val safeUrl = shortcut.url.replace("|", "").replace("\n", "").trim()
+            "$safeTitle|$safeUrl"
+        }
+        context.veyraPrefsDataStore.edit { it[Keys.CUSTOM_SHORTCUTS] = serialized }
+    }
+
+    companion object {
+        internal fun parseShortcuts(raw: String?): List<HomeShortcut> {
+            if (raw == null) return DefaultHomeShortcuts
+            if (raw.isBlank()) return emptyList()
+            return raw.lines().mapNotNull { line ->
+                val parts = line.split("|", limit = 2)
+                if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
+                    HomeShortcut(title = parts[0].trim(), url = parts[1].trim())
+                } else {
+                    null
+                }
+            }
         }
     }
 }

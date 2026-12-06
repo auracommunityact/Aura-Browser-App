@@ -4,8 +4,14 @@ import android.net.Uri
 import android.util.Log
 import android.webkit.ConsoleMessage
 
+data class DiagnosticEvent(
+    val timestampMs: Long,
+    val category: String,
+    val message: String
+)
+
 /**
- * Redacted structured diagnostics for WebView authentication, console, cookie, redirect, and popup events.
+ * Redacted structured diagnostics for GeckoView/browser authentication, console, cookie, redirect, and popup events.
  *
  * SECURITY INVARIANT:
  * - Never logs passwords, OAuth access/id/refresh tokens, authorization codes, state secrets, OTPs, or cookies.
@@ -13,12 +19,33 @@ import android.webkit.ConsoleMessage
  */
 object WebAuthDiagnostics {
 
-    private const val TAG = "AuraWebAuth"
+    private const val TAG = "VeyraWebAuth"
+    private const val MAX_EVENTS = 40
+    private val recentEvents = ArrayDeque<DiagnosticEvent>(MAX_EVENTS)
 
     private val sensitivePattern = Regex(
         pattern = "(?i)(access_token|id_token|refresh_token|authorization|bearer|password|passwd|pwd|secret|code|state|cookie|set-cookie|session|token|otp|apikey|api_key|jwt)\\s*([=:]\\s*)?[^\\s&,;\"']+",
         options = setOf(RegexOption.IGNORE_CASE)
     )
+
+    private fun recordEvent(category: String, message: String) {
+        synchronized(recentEvents) {
+            if (recentEvents.size >= MAX_EVENTS) {
+                recentEvents.removeFirst()
+            }
+            recentEvents.addLast(
+                DiagnosticEvent(
+                    timestampMs = System.currentTimeMillis(),
+                    category = category,
+                    message = message
+                )
+            )
+        }
+    }
+
+    fun getRecentEvents(): List<DiagnosticEvent> {
+        return synchronized(recentEvents) { recentEvents.toList() }
+    }
 
     fun sanitizeUrl(rawUrl: String?): String {
         if (rawUrl.isNullOrBlank()) return "<empty>"
@@ -45,17 +72,15 @@ object WebAuthDiagnostics {
     }
 
     fun logAuthNavigationError(tabId: String, rawUrl: String?, errorCode: Int, description: String?) {
-        Log.w(
-            TAG,
-            "[AuthNavError] tab=$tabId code=$errorCode url=${sanitizeUrl(rawUrl)} desc=${sanitizeText(description)}"
-        )
+        val msg = "code=$errorCode url=${sanitizeUrl(rawUrl)} desc=${sanitizeText(description)}"
+        recordEvent("AuthNavError", msg)
+        Log.w(TAG, "[AuthNavError] tab=$tabId $msg")
     }
 
     fun logHttpAuthError(tabId: String, rawUrl: String?, statusCode: Int, reason: String?) {
-        Log.w(
-            TAG,
-            "[HttpError] tab=$tabId status=$statusCode url=${sanitizeUrl(rawUrl)} reason=${sanitizeText(reason)}"
-        )
+        val msg = "status=$statusCode url=${sanitizeUrl(rawUrl)} reason=${sanitizeText(reason)}"
+        recordEvent("HttpError", msg)
+        Log.w(TAG, "[HttpError] tab=$tabId $msg")
     }
 
     fun logConsoleMessage(tabId: String, message: ConsoleMessage) {
@@ -67,6 +92,7 @@ object WebAuthDiagnostics {
         val safeSrc = sanitizeUrl(message.sourceId())
         val line = message.lineNumber()
         if (level == ConsoleMessage.MessageLevel.ERROR) {
+            recordEvent("JSConsoleError", "$safeSrc:$line $safeMsg")
             Log.e(TAG, "[JSConsoleError] tab=$tabId src=$safeSrc:$line msg=$safeMsg")
         } else {
             Log.w(TAG, "[JSConsoleWarn] tab=$tabId src=$safeSrc:$line msg=$safeMsg")
@@ -74,38 +100,38 @@ object WebAuthDiagnostics {
     }
 
     fun logCookieIssue(contextMessage: String, rawUrl: String? = null) {
-        Log.w(TAG, "[CookieIssue] msg=${sanitizeText(contextMessage)} url=${sanitizeUrl(rawUrl)}")
+        val msg = "${sanitizeText(contextMessage)} (${sanitizeUrl(rawUrl)})"
+        recordEvent("CookieIssue", msg)
+        Log.w(TAG, "[CookieIssue] $msg")
     }
 
     fun logRedirectFailure(tabId: String, rawUrl: String?, reason: String) {
-        Log.w(TAG, "[RedirectFailure] tab=$tabId url=${sanitizeUrl(rawUrl)} reason=${sanitizeText(reason)}")
+        val msg = "url=${sanitizeUrl(rawUrl)} reason=${sanitizeText(reason)}"
+        recordEvent("RedirectFailure", msg)
+        Log.w(TAG, "[RedirectFailure] tab=$tabId $msg")
     }
 
     fun logPopupEvent(tabId: String, status: String, rawUrl: String? = null, isDialog: Boolean = false, isUserGesture: Boolean = false) {
-        Log.i(
-            TAG,
-            "[Popup] tab=$tabId status=$status dialog=$isDialog gesture=$isUserGesture url=${sanitizeUrl(rawUrl)}"
-        )
+        val msg = "status=$status dialog=$isDialog gesture=$isUserGesture url=${sanitizeUrl(rawUrl)}"
+        recordEvent("Popup", msg)
+        Log.i(TAG, "[Popup] tab=$tabId $msg")
     }
 
     fun logGoogleOAuthIntercept(tabId: String, oauthUrl: String?, parentUrl: String?, fromPopup: Boolean) {
-        Log.i(
-            TAG,
-            "[GoogleOAuth] tab=$tabId fromPopup=$fromPopup oauth=${sanitizeUrl(oauthUrl)} parent=${sanitizeUrl(parentUrl)}"
-        )
+        val msg = "fromPopup=$fromPopup oauth=${sanitizeUrl(oauthUrl)}"
+        recordEvent("GoogleOAuth", msg)
+        Log.i(TAG, "[GoogleOAuth] tab=$tabId $msg parent=${sanitizeUrl(parentUrl)}")
     }
 
     fun logAuthEvent(category: String, message: String, url: String? = null) {
-        Log.i(
-            TAG,
-            "[$category] msg=${sanitizeText(message)} url=${sanitizeUrl(url)}"
-        )
+        val safe = "${sanitizeText(message)} (${sanitizeUrl(url)})"
+        recordEvent(category, safe)
+        Log.i(TAG, "[$category] $safe")
     }
 
     fun logAuthError(category: String, message: String, url: String? = null) {
-        Log.w(
-            TAG,
-            "[$category] error=${sanitizeText(message)} url=${sanitizeUrl(url)}"
-        )
+        val safe = "${sanitizeText(message)} (${sanitizeUrl(url)})"
+        recordEvent(category, safe)
+        Log.w(TAG, "[$category] error=$safe")
     }
 }

@@ -2,30 +2,60 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Official Aura Browser Brand Palette (Aura Community ACT)
-val AuraBackgroundDark = Color(0xFF111827)      // Main background: #111827
-val AuraPrimaryBlue = Color(0xFF0866D9)         // Primary blue: #0866D9
-val AuraSecondaryBlue = Color(0xFF2585ED)       // Secondary blue: #2585ED
-val AuraTextPrimaryDark = Color(0xFFFFFFFF)     // Primary text: #FFFFFF
-val AuraTextSecondaryDark = Color(0xFF9CA3AF)   // Secondary text: #9CA3AF
-val AuraCardDark = Color(0xFF1F2937)            // Card background: #1F2937
-val AuraCardElevatedDark = Color(0xFF273449)
-val AuraBorderDark = Color(0xFF374151)
+// Official VEYRA Browser Brand Palette
+val VeyraElectricCyan = Color(0xFF00CFFF)
+val VeyraElectricCyanDark = Color(0xFF008AB0)
+val VeyraElectricCyanSoft = Color(0xFF7BE8FF)
+val VeyraMidnightNavy = Color(0xFF071522)
+val VeyraDeepBlue = Color(0xFF0A2238)
+val VeyraDeepBlueElevated = Color(0xFF0F2D49)
+val VeyraDeepBlueHighest = Color(0xFF163B5E)
+val VeyraIceWhite = Color(0xFFEAFBFF)
+val VeyraIceMuted = Color(0xFF8FB3C9)
+val VeyraSubtleBorder = Color(0xFF1C4366)
 
-// Light Theme Harmonized Aura Palette
-val AuraBackgroundLight = Color(0xFFF3F6FB)
-val AuraCardLight = Color(0xFFFFFFFF)
-val AuraCardElevatedLight = Color(0xFFE8EEF8)
-val AuraTextPrimaryLight = Color(0xFF0F172A)
-val AuraTextSecondaryLight = Color(0xFF4B5563)
-val AuraBorderLight = Color(0xFFD1D9E6)
+// Light Mode Harmonized Palette
+val VeyraLightBackground = Color(0xFFF3FAFD)
+val VeyraLightSurface = Color(0xFFFFFFFF)
+val VeyraLightSurfaceLow = Color(0xFFE6F4FA)
+val VeyraLightSurfaceHigh = Color(0xFFD8ECF6)
+val VeyraLightOnSurface = Color(0xFF071522)
+val VeyraLightOnSurfaceVariant = Color(0xFF3E5B73)
+val VeyraLightBorder = Color(0xFFBDD8E8)
+val VeyraLightPrimary = Color(0xFF007EA8)
 
-// Incognito Mode Accent Palette
-val AuraIncognitoBackground = Color(0xFF0D111C)
-val AuraIncognitoSurface = Color(0xFF1B2032)
-val AuraIncognitoAccent = Color(0xFF8B5CF6)
+// Private Browsing Palette (distinct, understated dark indigo-violet)
+val VeyraPrivateBackground = Color(0xFF090B1A)
+val VeyraPrivateSurface = Color(0xFF11152D)
+val VeyraPrivateSurfaceHigh = Color(0xFF1A2042)
+val VeyraPrivateAccent = Color(0xFF9C8CFF)
+val VeyraPrivateBorder = Color(0xFF2B3263)
 
-// Semantic Status Colors
-val AuraSecureGreen = Color(0xFF10B981)
-val AuraWarningAmber = Color(0xFFF59E0B)
-val AuraDangerRed = Color(0xFFEF4444)
+// Semantic Status Indicators
+val VeyraSuccessGreen = Color(0xFF22D399)
+val VeyraWarningAmber = Color(0xFFFBBF24)
+val VeyraErrorRed = Color(0xFFFF5E7E)
+
+// Customizable Accent Presets (Settings -> Appearance)
+val AccentCyanDark = Color(0xFF00CFFF)
+val AccentCyanLight = Color(0xFF007EA8)
+val AccentAzureDark = Color(0xFF38BDF8)
+val AccentAzureLight = Color(0xFF0284C7)
+val AccentTealDark = Color(0xFF2DD4BF)
+val AccentTealLight = Color(0xFF0D9488)
+val AccentVioletDark = Color(0xFFA78BFA)
+val AccentVioletLight = Color(0xFF7C3AED)
+
+// Backwards-compatible semantic references for existing auxiliary sheets
+val AuraPrimaryBlue = VeyraElectricCyan
+val AuraSecondaryBlue = VeyraElectricCyan
+val AuraPurple = VeyraPrivateAccent
+val AuraCyan = VeyraElectricCyan
+val AuraSuccessGreen = VeyraSuccessGreen
+val AuraSecureGreen = VeyraSuccessGreen
+val AuraWarningAmber = VeyraWarningAmber
+val AuraErrorRed = VeyraErrorRed
+val AuraDangerRed = VeyraErrorRed
+val AuraIncognitoAccent = VeyraPrivateAccent
+val AuraBackgroundDark = VeyraMidnightNavy
+val AuraIncognitoBackground = VeyraPrivateBackground

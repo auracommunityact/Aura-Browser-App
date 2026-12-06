@@ -149,7 +149,8 @@ object WebAuthDetector {
      */
     fun isAppOAuthCallbackUri(uri: Uri?): Boolean {
         if (uri == null) return false
-        return uri.scheme.equals(OAUTH_CALLBACK_SCHEME, ignoreCase = true) &&
+        val scheme = uri.scheme?.lowercase()
+        return (scheme == "veyrabrowser" || scheme == OAUTH_CALLBACK_SCHEME) &&
             uri.host.equals(OAUTH_CALLBACK_HOST, ignoreCase = true) &&
             uri.path.orEmpty().startsWith(OAUTH_CALLBACK_PATH)
     }

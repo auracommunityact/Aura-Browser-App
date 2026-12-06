@@ -65,24 +65,13 @@ class WebsiteNotificationManager(
     }
 
     fun inspectCapabilities(): WebNotificationCapabilities {
-        val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            try {
-                WebView.getCurrentWebViewPackage()
-            } catch (_: Exception) {
-                null
-            }
-        } else {
-            null
-        }
-        val pkgName = pkgInfo?.packageName ?: "com.google.android.webview"
-        val version = pkgInfo?.versionName ?: "System WebView"
         return WebNotificationCapabilities(
-            webViewPackageName = pkgName,
-            webViewVersionName = version,
+            webViewPackageName = "org.mozilla.geckoview",
+            webViewVersionName = com.example.browser.GeckoRuntimeProvider.GECKOVIEW_VERSION,
             supportsInPageNotifications = true,
             supportsAndroidNotificationChannels = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O,
             supportsBackgroundWebPush = false,
-            capabilitySummary = "Foreground website Notification API, permission prompts, Android Notification Channels, and Aura Notification Center are active. Background Service Worker Web Push (PushManager) is not natively provided by Android WebView and is intentionally not faked."
+            capabilitySummary = "Foreground website notification prompts, Android Notification Channels, and VEYRA Notification Center are active on Mozilla GeckoView. Background Service Worker push delivery is intentionally not simulated."
         )
     }
 
@@ -93,7 +82,7 @@ class WebsiteNotificationManager(
                 "Website Notifications",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = "Notifications sent by approved websites in Aura Browser"
+                description = "Notifications sent by approved websites in VEYRA Browser"
                 enableVibration(preferences.notificationVibrationEnabled)
                 lockscreenVisibility = mapLockScreenVisibility(preferences.notificationLockScreenVisibility)
                 if (!preferences.notificationSoundEnabled) {

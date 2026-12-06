@@ -1,87 +1,168 @@
 package com.example.ui.theme
 
+import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import com.example.settings.AccentPreset
 import com.example.settings.ThemeMode
 
-private val AuraDarkColorScheme = darkColorScheme(
-    primary = AuraPrimaryBlue,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFF0A397A),
-    onPrimaryContainer = Color(0xFFD6E7FF),
-    secondary = AuraSecondaryBlue,
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFF173155),
-    onSecondaryContainer = Color(0xFFD0E4FF),
-    tertiary = Color(0xFF38BDF8),
-    onTertiary = Color(0xFF042230),
-    background = AuraBackgroundDark,
-    onBackground = AuraTextPrimaryDark,
-    surface = AuraCardDark,
-    onSurface = AuraTextPrimaryDark,
-    surfaceVariant = AuraCardElevatedDark,
-    onSurfaceVariant = AuraTextSecondaryDark,
-    outline = AuraBorderDark,
-    outlineVariant = Color(0xFF2B3547),
-    error = AuraDangerRed,
-    onError = Color.White
+private fun veyraDarkColorScheme(accent: AccentPreset): ColorScheme {
+    val primary = when (accent) {
+        AccentPreset.ELECTRIC_CYAN -> AccentCyanDark
+        AccentPreset.SKY_AZURE -> AccentAzureDark
+        AccentPreset.MINT_TEAL -> AccentTealDark
+        AccentPreset.NEON_VIOLET -> AccentVioletDark
+    }
+    return darkColorScheme(
+        primary = primary,
+        onPrimary = VeyraMidnightNavy,
+        primaryContainer = VeyraDeepBlueHighest,
+        onPrimaryContainer = VeyraIceWhite,
+        secondary = VeyraElectricCyanSoft,
+        onSecondary = VeyraMidnightNavy,
+        secondaryContainer = VeyraDeepBlueElevated,
+        onSecondaryContainer = VeyraIceWhite,
+        tertiary = VeyraSuccessGreen,
+        onTertiary = VeyraMidnightNavy,
+        background = VeyraMidnightNavy,
+        onBackground = VeyraIceWhite,
+        surface = VeyraMidnightNavy,
+        onSurface = VeyraIceWhite,
+        surfaceVariant = VeyraDeepBlue,
+        onSurfaceVariant = VeyraIceMuted,
+        surfaceContainerLowest = Color(0xFF040E18),
+        surfaceContainerLow = VeyraDeepBlue,
+        surfaceContainer = VeyraDeepBlueElevated,
+        surfaceContainerHigh = VeyraDeepBlueHighest,
+        surfaceContainerHighest = Color(0xFF1C476E),
+        outline = VeyraSubtleBorder,
+        outlineVariant = Color(0xFF12304B),
+        error = VeyraErrorRed,
+        onError = VeyraMidnightNavy
+    )
+}
+
+private fun veyraLightColorScheme(accent: AccentPreset): ColorScheme {
+    val primary = when (accent) {
+        AccentPreset.ELECTRIC_CYAN -> AccentCyanLight
+        AccentPreset.SKY_AZURE -> AccentAzureLight
+        AccentPreset.MINT_TEAL -> AccentTealLight
+        AccentPreset.NEON_VIOLET -> AccentVioletLight
+    }
+    return lightColorScheme(
+        primary = primary,
+        onPrimary = Color.White,
+        primaryContainer = Color(0xFFD5F3FC),
+        onPrimaryContainer = VeyraMidnightNavy,
+        secondary = VeyraDeepBlue,
+        onSecondary = VeyraIceWhite,
+        secondaryContainer = VeyraLightSurfaceHigh,
+        onSecondaryContainer = VeyraMidnightNavy,
+        tertiary = Color(0xFF0D9488),
+        onTertiary = Color.White,
+        background = VeyraLightBackground,
+        onBackground = VeyraLightOnSurface,
+        surface = VeyraLightSurface,
+        onSurface = VeyraLightOnSurface,
+        surfaceVariant = VeyraLightSurfaceLow,
+        onSurfaceVariant = VeyraLightOnSurfaceVariant,
+        surfaceContainerLowest = Color.White,
+        surfaceContainerLow = VeyraLightSurfaceLow,
+        surfaceContainer = Color(0xFFEDF7FC),
+        surfaceContainerHigh = VeyraLightSurfaceHigh,
+        surfaceContainerHighest = Color(0xFFC5E1F0),
+        outline = VeyraLightBorder,
+        outlineVariant = Color(0xFFDCEBF3),
+        error = Color(0xFFDC2626),
+        onError = Color.White
+    )
+}
+
+private val VeyraPrivateColorScheme = darkColorScheme(
+    primary = VeyraPrivateAccent,
+    onPrimary = VeyraPrivateBackground,
+    primaryContainer = Color(0xFF2A265A),
+    onPrimaryContainer = VeyraIceWhite,
+    secondary = VeyraElectricCyan,
+    onSecondary = VeyraMidnightNavy,
+    secondaryContainer = VeyraPrivateSurfaceHigh,
+    onSecondaryContainer = VeyraIceWhite,
+    background = VeyraPrivateBackground,
+    onBackground = VeyraIceWhite,
+    surface = VeyraPrivateBackground,
+    onSurface = VeyraIceWhite,
+    surfaceVariant = VeyraPrivateSurface,
+    onSurfaceVariant = Color(0xFFA7B0D6),
+    surfaceContainerLowest = Color(0xFF060814),
+    surfaceContainerLow = VeyraPrivateSurface,
+    surfaceContainer = VeyraPrivateSurfaceHigh,
+    surfaceContainerHigh = Color(0xFF232B54),
+    surfaceContainerHighest = Color(0xFF2D3668),
+    outline = VeyraPrivateBorder,
+    outlineVariant = Color(0xFF1E2448),
+    error = VeyraErrorRed,
+    onError = VeyraPrivateBackground
 )
 
-private val AuraLightColorScheme = lightColorScheme(
-    primary = AuraPrimaryBlue,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFDAE9FF),
-    onPrimaryContainer = Color(0xFF002454),
-    secondary = AuraSecondaryBlue,
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFFE5F0FF),
-    onSecondaryContainer = Color(0xFF0A2D5C),
-    tertiary = Color(0xFF0284C7),
-    onTertiary = Color.White,
-    background = AuraBackgroundLight,
-    onBackground = AuraTextPrimaryLight,
-    surface = AuraCardLight,
-    onSurface = AuraTextPrimaryLight,
-    surfaceVariant = AuraCardElevatedLight,
-    onSurfaceVariant = AuraTextSecondaryLight,
-    outline = AuraBorderLight,
-    outlineVariant = Color(0xFFE2E8F0),
-    error = AuraDangerRed,
-    onError = Color.White
-)
-
-private val AuraIncognitoColorScheme = darkColorScheme(
-    primary = AuraIncognitoAccent,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFF332166),
-    onPrimaryContainer = Color(0xFFE9DDFF),
-    secondary = Color(0xFFA78BFA),
-    onSecondary = Color.White,
-    background = AuraIncognitoBackground,
-    onBackground = Color.White,
-    surface = AuraIncognitoSurface,
-    onSurface = Color.White,
-    surfaceVariant = Color(0xFF252B42),
-    onSurfaceVariant = Color(0xFFA5B0C7),
-    outline = Color(0xFF3B4261),
-    outlineVariant = Color(0xFF282F47),
-    error = AuraDangerRed,
-    onError = Color.White
-)
-
-val AuraShapes = Shapes(
-    small = RoundedCornerShape(10.dp),
+val VeyraShapes = Shapes(
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
     medium = RoundedCornerShape(16.dp),
     large = RoundedCornerShape(22.dp),
     extraLarge = RoundedCornerShape(28.dp)
 )
+
+@Composable
+fun VeyraBrowserTheme(
+    themeMode: ThemeMode = ThemeMode.DARK,
+    accentPreset: AccentPreset = AccentPreset.ELECTRIC_CYAN,
+    isPrivate: Boolean = false,
+    content: @Composable () -> Unit
+) {
+    val systemDark = isSystemInDarkTheme()
+    val useDark = when {
+        isPrivate -> true
+        themeMode == ThemeMode.DARK -> true
+        themeMode == ThemeMode.LIGHT -> false
+        else -> systemDark
+    }
+
+    val colorScheme = when {
+        isPrivate -> VeyraPrivateColorScheme
+        useDark -> veyraDarkColorScheme(accentPreset)
+        else -> veyraLightColorScheme(accentPreset)
+    }
+
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window
+            if (window != null) {
+                val controller = WindowCompat.getInsetsController(window, view)
+                controller.isAppearanceLightStatusBars = !useDark
+                controller.isAppearanceLightNavigationBars = !useDark
+            }
+        }
+    }
+
+    MaterialTheme(
+        colorScheme = colorScheme,
+        typography = VeyraTypography,
+        shapes = VeyraShapes,
+        content = content
+    )
+}
 
 @Composable
 fun AuraBrowserTheme(
@@ -89,23 +170,10 @@ fun AuraBrowserTheme(
     isIncognito: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    val systemDark = isSystemInDarkTheme()
-    val useDark = when (themeMode) {
-        ThemeMode.DARK -> true
-        ThemeMode.LIGHT -> false
-        ThemeMode.SYSTEM -> systemDark
-    }
-
-    val colorScheme = when {
-        isIncognito -> AuraIncognitoColorScheme
-        useDark -> AuraDarkColorScheme
-        else -> AuraLightColorScheme
-    }
-
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = AuraTypography,
-        shapes = AuraShapes,
+    VeyraBrowserTheme(
+        themeMode = themeMode,
+        accentPreset = AccentPreset.ELECTRIC_CYAN,
+        isPrivate = isIncognito,
         content = content
     )
 }

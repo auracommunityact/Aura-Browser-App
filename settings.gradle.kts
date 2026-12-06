@@ -23,6 +23,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Aura Browser"
+rootProject.name = "VEYRA Browser"
 
 include(":app")

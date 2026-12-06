@@ -96,7 +96,11 @@ object AuraGeckoSessionFactory {
         isPopupsAllowedForOrigin: (String) -> Boolean,
         callbacks: GeckoSessionEventCallbacks
     ): GeckoSession {
-        val settings = buildSessionSettings(isIncognito = isIncognito, isDesktopMode = isDesktopMode)
+        val settings = buildSessionSettings(
+            isIncognito = isIncognito,
+            isDesktopMode = isDesktopMode,
+            trackingProtection = isIncognito || preferencesProvider().trackingProtectionEnabled
+        )
         val session = GeckoSession(settings)
         var currentUrl = ""
 
@@ -135,7 +139,11 @@ object AuraGeckoSessionFactory {
         callbacks: GeckoSessionEventCallbacks
     ): Pair<String, GeckoSession> {
         val popupId = UUID.randomUUID().toString()
-        val settings = buildSessionSettings(isIncognito = isIncognito, isDesktopMode = isDesktopMode)
+        val settings = buildSessionSettings(
+            isIncognito = isIncognito,
+            isDesktopMode = isDesktopMode,
+            trackingProtection = isIncognito || preferencesProvider().trackingProtectionEnabled
+        )
         val childSession = GeckoSession(settings)
         var popupUrl = initialUri
 
@@ -171,11 +179,12 @@ object AuraGeckoSessionFactory {
 
     private fun buildSessionSettings(
         isIncognito: Boolean,
-        isDesktopMode: Boolean
+        isDesktopMode: Boolean,
+        trackingProtection: Boolean = true
     ): GeckoSessionSettings {
         return GeckoSessionSettings.Builder()
             .usePrivateMode(isIncognito)
-            .useTrackingProtection(isIncognito)
+            .useTrackingProtection(trackingProtection)
             .allowJavascript(true)
             .userAgentMode(
                 if (isDesktopMode) {
@@ -720,7 +729,7 @@ object AuraGeckoSessionFactory {
                     PendingGeckoPrompt.Confirm(
                         originHost = hostLabel(),
                         title = "Confirm Form Resubmission",
-                        message = "To display this page, Aura Browser must resend information you already submitted.",
+                        message = "To display this page, VEYRA Browser must resend information you already submitted.",
                         positiveLabel = "Resend",
                         negativeLabel = "Cancel",
                         onResult = { resend ->

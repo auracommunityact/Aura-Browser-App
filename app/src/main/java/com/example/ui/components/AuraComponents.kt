@@ -51,7 +51,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.SubcomposeAsyncImage
 import com.example.R
 import com.example.search.SearchUrlResolver
-import com.example.settings.HomeBackground
+import com.example.settings.HomeWallpaper
 import com.example.tabs.PendingSslError
 import com.example.tabs.WebErrorState
 import com.example.ui.theme.AuraBackgroundDark
@@ -63,7 +63,7 @@ import com.example.ui.theme.AuraSecondaryBlue
 
 @Composable
 fun AuraHomeWallpaperLayer(
-    background: HomeBackground,
+    background: HomeWallpaper,
     isIncognito: Boolean,
     isDarkTheme: Boolean,
     modifier: Modifier = Modifier
@@ -87,39 +87,7 @@ fun AuraHomeWallpaperLayer(
         }
 
         when (background) {
-            HomeBackground.AURORA_MESH -> {
-                Image(
-                    painter = painterResource(id = R.drawable.img_bg_aurora_mesh_1796478196764),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            if (isDarkTheme) Color(0x99111827) else Color(0xCCF3F6FB)
-                        )
-                )
-            }
-
-            HomeBackground.ORBITAL_HORIZON -> {
-                Image(
-                    painter = painterResource(id = R.drawable.img_bg_orbital_horizon_1796478196707),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            if (isDarkTheme) Color(0x80111827) else Color(0xCCF3F6FB)
-                        )
-                )
-            }
-
-            HomeBackground.MIDNIGHT -> {
+            HomeWallpaper.MIDNIGHT_GRID -> {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -127,7 +95,7 @@ fun AuraHomeWallpaperLayer(
                 )
             }
 
-            HomeBackground.OBSIDIAN_GRADIENT -> {
+            HomeWallpaper.DEEP_OCEAN -> {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -135,21 +103,29 @@ fun AuraHomeWallpaperLayer(
                             if (isDarkTheme) {
                                 Brush.verticalGradient(
                                     colors = listOf(
-                                        Color(0xFF0C2147),
+                                        Color(0xFF0A2238),
                                         AuraBackgroundDark,
-                                        Color(0xFF0A0F1A)
+                                        Color(0xFF050F1A)
                                     )
                                 )
                             } else {
                                 Brush.verticalGradient(
                                     colors = listOf(
-                                        Color(0xFFDCEBFF),
-                                        Color(0xFFF3F6FB),
+                                        Color(0xFFD5F3FC),
+                                        Color(0xFFF3FAFD),
                                         Color(0xFFFFFFFF)
                                     )
                                 )
                             }
                         )
+                )
+            }
+
+            HomeWallpaper.CLEAN_MINIMAL -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background)
                 )
             }
         }
@@ -172,7 +148,7 @@ fun AuraBrandEmblem(
         shadowElevation = 8.dp
     ) {
         Image(
-            painter = painterResource(id = R.drawable.img_aura_launcher_fg_1796478195958),
+            painter = painterResource(id = R.drawable.img_veyra_launcher_fg_1796539823521),
             contentDescription = stringResource(R.string.app_name),
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()

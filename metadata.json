@@ -1,6 +1,6 @@
 {
-  "name": "Aura Browser",
-  "description": "Official native Android web browser by Aura Community ACT. Browse Beyond Limits with fast Google Search, tabs, private browsing, bookmarks, downloads, and cloud sync.",
+  "name": "VEYRA Browser",
+  "description": "VEYRA Browser by Aura Community ACT — a modern, privacy-conscious Android web browser powered by Mozilla GeckoView. Explore Beyond Limits.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
