@@ -51,6 +51,7 @@ jobs:
           is_valid_google_services() {
             local file="$1"
             [ -f "$file" ] \
+              && python3 -c "import json, sys; json.load(open(sys.argv[1], 'r', encoding='utf-8'))" "$file" >/dev/null 2>&1 \
               && grep -qE "\"package_name\"[[:space:]]*:[[:space:]]*\"${EXPECTED_PKG}\"" "$file" \
               && grep -qE '"client_type"[[:space:]]*:[[:space:]]*3' "$file"
           }
