@@ -16,10 +16,12 @@ import com.example.permissions.PermissionState
 import com.example.permissions.WebsitePermissionType
 import com.example.search.SearchUrlResolver
 import com.example.settings.BrowserPreferences
+import com.example.shortcuts.WebAppManifestInspector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import org.json.JSONObject
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
@@ -71,6 +73,7 @@ class TabManager(
     private val lastOriginsByTab = HashMap<String, String>()
     private val popupsAllowedOrigins = HashSet<String>()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val manifestInspector = WebAppManifestInspector()
     private var currentPreferences: BrowserPreferences = BrowserPreferences()
     private var activeGeckoViewRef: WeakReference<GeckoView>? = null
     private var lastFindQuery: String = ""
@@ -91,7 +94,8 @@ class TabManager(
             if (newOrigin != null) {
                 lastOriginsByTab[tabId] = newOrigin
             }
-            if (oldOrigin != null && oldOrigin != newOrigin) {
+            val originChanged = oldOrigin != null && oldOrigin != newOrigin
+            if (originChanged) {
                 onOriginNavigated(tabId, oldOrigin, newOrigin)
             }
             updateTab(tabId) { tab ->
@@ -100,6 +104,7 @@ class TabManager(
                     isHomePage = false,
                     isSecure = SearchUrlResolver.isSecureUrl(url),
                     errorState = null,
+                    webAppManifest = if (originChanged) null else tab.webAppManifest,
                     lastUpdatedAt = System.currentTimeMillis()
                 )
             }
@@ -111,7 +116,8 @@ class TabManager(
             if (newOrigin != null) {
                 lastOriginsByTab[tabId] = newOrigin
             }
-            if (oldOrigin != null && oldOrigin != newOrigin) {
+            val originChanged = oldOrigin != null && oldOrigin != newOrigin
+            if (originChanged) {
                 onOriginNavigated(tabId, oldOrigin, newOrigin)
             }
             updateTab(tabId) { tab ->
@@ -122,6 +128,7 @@ class TabManager(
                     progress = 12,
                     isSecure = SearchUrlResolver.isSecureUrl(url),
                     errorState = null,
+                    webAppManifest = if (originChanged) null else tab.webAppManifest,
                     lastUpdatedAt = System.currentTimeMillis()
                 )
             }
@@ -166,6 +173,13 @@ class TabManager(
             val tab = _tabs.value.firstOrNull { it.id == tabId }
             if (tab != null && !tab.isIncognito) {
                 onFaviconDiscovered(pageUrl, iconUrl)
+            }
+        }
+
+        override fun onWebAppManifestDiscovered(tabId: String, pageUrl: String, manifest: JSONObject) {
+            val parsed = manifestInspector.parseManifestJson(manifest, pageUrl) ?: return
+            updateTab(tabId) { tab ->
+                tab.copy(webAppManifest = parsed)
             }
         }
 
@@ -568,7 +582,8 @@ class TabManager(
                 isLoading = false,
                 progress = 0,
                 errorState = null,
-                pendingSslError = null
+                pendingSslError = null,
+                webAppManifest = null
             )
         }
     }

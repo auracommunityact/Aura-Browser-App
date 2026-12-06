@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.rounded.AddToHomeScreen
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -125,7 +126,8 @@ fun BrowserScreen(
     onUpdateFindQuery: (String) -> Unit,
     onFindNext: (Boolean) -> Unit,
     onResolveSslError: (Boolean) -> Unit,
-    onOpenInCustomTab: () -> Unit
+    onOpenInCustomTab: () -> Unit,
+    onOpenShortcutSheet: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -472,6 +474,14 @@ fun BrowserScreen(
                     isMenuOpen = false
                     onNewTab(true)
                 }
+                BrowserMenuRow(
+                    icon = Icons.Rounded.AddToHomeScreen,
+                    label = stringResource(R.string.menu_shortcut),
+                    testTag = "menu_shortcut_item"
+                ) {
+                    isMenuOpen = false
+                    onOpenShortcutSheet()
+                }
                 BrowserMenuRow(Icons.Default.Security, "Site Info & Permissions") {
                     isMenuOpen = false
                     onOpenSiteSettings()
@@ -549,11 +559,13 @@ private fun QuickSheetAction(
 private fun BrowserMenuRow(
     icon: ImageVector,
     label: String,
+    testTag: String? = null,
     onClick: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .let { base -> if (testTag != null) base.testTag(testTag) else base }
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 12.dp),

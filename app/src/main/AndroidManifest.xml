@@ -107,9 +107,24 @@
             </intent-filter>
         </receiver>
 
+        <!-- Standalone Progressive Web App (PWA) host powered by VEYRA's shared GeckoRuntime -->
+        <activity
+            android:name=".webapp.WebAppActivity"
+            android:autoRemoveFromRecents="false"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"
+            android:documentLaunchMode="intoExisting"
+            android:exported="true"
+            android:theme="@style/Theme.MyApplication"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- Official Android PackageInstaller commit status callback receiver -->
         <receiver
             android:name=".downloads.ApkInstallResultReceiver"
+            android:exported="false" />
+
+        <!-- Official Android Home Screen pinned shortcut confirmation receiver -->
+        <receiver
+            android:name=".shortcuts.ShortcutPinResultReceiver"
             android:exported="false" />
     </application>
 

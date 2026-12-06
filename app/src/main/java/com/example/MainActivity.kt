@@ -51,6 +51,7 @@ import com.example.notifications.WebsiteNotificationManager
 import com.example.permissions.OriginNormalizer
 import com.example.permissions.WebsitePermissionType
 import com.example.privacy.PrivacyManager
+import com.example.shortcuts.VeyraShortcutManager
 import com.example.tabs.PendingFileUploadRequest
 import com.example.ui.BrowserViewModel
 import com.example.ui.auth.AccountProfileScreen
@@ -61,6 +62,7 @@ import com.example.ui.browser.BrowserScreen
 import com.example.ui.browser.GeckoPromptDialog
 import com.example.ui.browser.GoogleOAuthPromptDialog
 import com.example.ui.browser.PopupGeckoOverlay
+import com.example.ui.browser.ShortcutBottomSheet
 import com.example.ui.downloads.ApkSecurityInstallDialog
 import com.example.ui.downloads.PendingDownloadConfirmationDialog
 import com.example.ui.home.HomeScreen
@@ -210,7 +212,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun extractExternalHttpUrl(intent: Intent?): String? {
-        if (intent?.action != Intent.ACTION_VIEW) return null
+        if (intent == null) return null
+        if (intent.action == VeyraShortcutManager.ACTION_OPEN_SHORTCUT) {
+            val shortcutUrl = intent.getStringExtra(VeyraShortcutManager.EXTRA_SHORTCUT_URL)
+                ?.takeIf { it.isNotBlank() }
+                ?: intent.dataString
+            return shortcutUrl?.trim()?.takeIf { OriginNormalizer.isSafeNavigationUrl(it) }
+        }
+        if (intent.action != Intent.ACTION_VIEW) return null
         val data = intent.data ?: return null
         val scheme = data.scheme?.lowercase()
         return if (scheme == "http" || scheme == "https") data.toString() else null
@@ -293,6 +302,7 @@ private fun VeyraBrowserApp(
     val activePopupWindow by viewModel.activePopupWindow.collectAsStateWithLifecycle()
     val pendingGoogleOAuthPrompt by viewModel.pendingGoogleOAuthPrompt.collectAsStateWithLifecycle()
     val pendingGeckoPrompt by viewModel.pendingGeckoPrompt.collectAsStateWithLifecycle()
+    val shortcutSheetState by viewModel.shortcutSheetState.collectAsStateWithLifecycle()
 
     var splashDone by remember { mutableStateOf(false) }
 
@@ -605,7 +615,8 @@ private fun VeyraBrowserApp(
                                         onUpdateFindQuery = { viewModel.updateFindQuery(it) },
                                         onFindNext = { viewModel.findNextMatch(it) },
                                         onResolveSslError = { viewModel.resolveSslError(it) },
-                                        onOpenInCustomTab = { viewModel.openActiveTabInCustomTab(context) }
+                                        onOpenInCustomTab = { viewModel.openActiveTabInCustomTab(context) },
+                                        onOpenShortcutSheet = { viewModel.openShortcutSheet() }
                                     )
                                 }
                             }
@@ -961,6 +972,15 @@ private fun VeyraBrowserApp(
                         }
                     )
                 }
+
+                // Shortcut Bottom Sheet (Install App + Create Home Screen Shortcut)
+                ShortcutBottomSheet(
+                    state = shortcutSheetState,
+                    onShortcutNameChanged = { viewModel.updateShortcutSheetName(it) },
+                    onInstallWebApp = { viewModel.installCurrentWebApp() },
+                    onCreateShortcut = { viewModel.createCurrentWebsiteShortcut() },
+                    onDismiss = { viewModel.dismissShortcutSheet() }
+                )
 
                 // Duplicate / Large File / Ask-Where-To-Save Download Confirmation Dialog
                 pendingDownloadConfirmation?.let { confirmation ->

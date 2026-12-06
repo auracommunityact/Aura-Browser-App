@@ -97,4 +97,21 @@
     <string name="apk_open_unknown_sources_settings">Open Install Permission Settings</string>
     <string name="apk_install_now">Continue to Android Installer</string>
     <string name="download_settings_section">DOWNLOADS</string>
+    <string name="menu_shortcut">Shortcut</string>
+    <string name="shortcut_sheet_title">Shortcut</string>
+    <string name="shortcut_install_app_title">Install App</string>
+    <string name="shortcut_install_app_desc">Install this website as a standalone app on your device.</string>
+    <string name="shortcut_checking_pwa">Checking web app manifest…</string>
+    <string name="shortcut_install_button">Install</string>
+    <string name="shortcut_update_app_button">Update Installed App</string>
+    <string name="shortcut_already_installed_desc">Already added to Home Screen</string>
+    <string name="shortcut_create_title">Create Shortcut</string>
+    <string name="shortcut_create_desc">Add a Home Screen shortcut that opens this exact page in VEYRA Browser.</string>
+    <string name="shortcut_name_label">Shortcut name</string>
+    <string name="shortcut_name_placeholder">Enter shortcut name</string>
+    <string name="shortcut_create_button">Create Shortcut</string>
+    <string name="shortcut_update_button">Update Shortcut</string>
+    <string name="shortcut_launcher_unsupported">Your current Android launcher does not support pinned Home Screen shortcuts.</string>
+    <string name="webapp_close_desc">Close web app</string>
+    <string name="webapp_open_in_veyra_desc">Open in VEYRA Browser</string>
 </resources>

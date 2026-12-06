@@ -3,6 +3,7 @@ package com.example.tabs
 import android.graphics.Bitmap
 import android.net.Uri
 import android.webkit.SslErrorHandler
+import com.example.shortcuts.WebAppManifestInfo
 import org.mozilla.geckoview.GeckoSession
 import java.util.UUID
 
@@ -202,5 +203,6 @@ data class BrowserTab(
     val previewBitmap: Bitmap? = null,
     val errorState: WebErrorState? = null,
     val pendingSslError: PendingSslError? = null,
+    val webAppManifest: WebAppManifestInfo? = null,
     val lastUpdatedAt: Long = System.currentTimeMillis()
 )

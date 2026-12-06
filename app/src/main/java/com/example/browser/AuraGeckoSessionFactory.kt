@@ -35,6 +35,7 @@ interface GeckoSessionEventCallbacks {
     fun onSecurityChanged(tabId: String, isSecure: Boolean)
     fun onTitleChanged(tabId: String, title: String)
     fun onFaviconDiscovered(tabId: String, pageUrl: String, iconUrl: String) {}
+    fun onWebAppManifestDiscovered(tabId: String, pageUrl: String, manifest: JSONObject) {}
     fun onNavigationStateChanged(tabId: String, canGoBack: Boolean?, canGoForward: Boolean?)
     fun onLoadError(tabId: String, error: WebErrorState)
     fun onSessionCrashed(tabId: String)
@@ -459,12 +460,15 @@ object AuraGeckoSessionFactory {
             }
 
             override fun onWebAppManifest(session: GeckoSession, manifest: JSONObject) {
-                if (isPopup || isIncognito) return
+                if (isPopup) return
                 val pageUrl = currentUrlProvider()
                 if (pageUrl.isBlank()) return
-                val bestIconUrl = FaviconDomainKey.extractBestIconFromWebAppManifest(manifest, pageUrl)
-                if (!bestIconUrl.isNullOrBlank()) {
-                    callbacks.onFaviconDiscovered(tabId, pageUrl, bestIconUrl)
+                callbacks.onWebAppManifestDiscovered(tabId, pageUrl, manifest)
+                if (!isIncognito) {
+                    val bestIconUrl = FaviconDomainKey.extractBestIconFromWebAppManifest(manifest, pageUrl)
+                    if (!bestIconUrl.isNullOrBlank()) {
+                        callbacks.onFaviconDiscovered(tabId, pageUrl, bestIconUrl)
+                    }
                 }
             }
 

@@ -35,6 +35,7 @@ import com.example.downloads.VeyraApkInstaller
 import com.example.favicons.FaviconDomainKey
 import com.example.favicons.FaviconManager
 import com.example.favicons.FaviconState
+import com.example.favicons.HttpUrlConnectionFaviconFetcher
 import com.example.history.HistoryRepository
 import com.example.navigation.AuraDestination
 import com.example.navigation.LibrarySection
@@ -66,6 +67,14 @@ import com.example.settings.HomeWallpaper
 import com.example.settings.NotificationLockScreenVisibility
 import com.example.settings.StartupBehavior
 import com.example.settings.ThemeMode
+import com.example.shortcuts.PwaInstallEligibility
+import com.example.shortcuts.ShortcutIconRenderer
+import com.example.shortcuts.ShortcutKind
+import com.example.shortcuts.ShortcutPinOutcome
+import com.example.shortcuts.ShortcutPinResultReceiver
+import com.example.shortcuts.ShortcutSheetUiState
+import com.example.shortcuts.VeyraShortcutManager
+import com.example.shortcuts.WebAppManifestInspector
 import com.example.tabs.ActivePopupWindow
 import com.example.tabs.BrowserTab
 import com.example.tabs.PendingFileUploadRequest
@@ -73,6 +82,7 @@ import com.example.tabs.PendingGeckoPrompt
 import com.example.tabs.PendingGoogleOAuthPrompt
 import com.example.tabs.TabManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -95,6 +105,10 @@ class BrowserViewModel(
     private val settingsRepo = BrowserPreferencesRepository(appContext)
     val faviconManager = FaviconManager(appContext, viewModelScope)
     val oauthPkceManager = OAuthPkceManager()
+    private val shortcutManager = VeyraShortcutManager(appContext)
+    private val shortcutIconFetcher = HttpUrlConnectionFaviconFetcher()
+    private val manifestInspector = WebAppManifestInspector(shortcutIconFetcher)
+    private var shortcutInspectionJob: Job? = null
 
     private val androidPermissionChecker = AndroidPermissionChecker(appContext)
     val permissionRepository = WebsitePermissionRepository(database.websitePermissionDao())
@@ -252,6 +266,9 @@ class BrowserViewModel(
     private val _pendingGeckoPrompt = MutableStateFlow<PendingGeckoPrompt?>(null)
     val pendingGeckoPrompt: StateFlow<PendingGeckoPrompt?> = _pendingGeckoPrompt.asStateFlow()
 
+    private val _shortcutSheetState = MutableStateFlow(ShortcutSheetUiState())
+    val shortcutSheetState: StateFlow<ShortcutSheetUiState> = _shortcutSheetState.asStateFlow()
+
     val activeTab: StateFlow<BrowserTab?> = combine(tabs, activeTabId) { list, id ->
         list.firstOrNull { it.id == id } ?: list.firstOrNull()
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
@@ -358,6 +375,16 @@ class BrowserViewModel(
             GeckoRuntimeProvider.webAuthnActivityDelegate.userFeedbackEvents.collect { feedback ->
                 if (feedback.message.isNotBlank()) {
                     showMessage(feedback.message)
+                }
+            }
+        }
+        viewModelScope.launch {
+            ShortcutPinResultReceiver.events.collect { pinned ->
+                when (pinned.kind) {
+                    ShortcutKind.INSTALLED_WEB_APP ->
+                        showMessage("\"${pinned.label}\" installed to Home Screen")
+                    ShortcutKind.HOME_SCREEN_SHORTCUT ->
+                        showMessage("Shortcut \"${pinned.label}\" added to Home Screen")
                 }
             }
         }
@@ -1343,6 +1370,179 @@ class BrowserViewModel(
                 }
             }
             is OAuthCallbackResult.Failure -> showMessage(result.userMessage)
+        }
+    }
+
+    // Shortcut & PWA Installation ("Shortcut" menu feature)
+    fun openShortcutSheet() {
+        val tab = activeTab.value
+        val pageUrl = tab?.url?.trim().orEmpty()
+        if (tab == null || tab.isHomePage || !WebAppManifestInspector.isHttpOrHttpsUrl(pageUrl)) {
+            showMessage("Open a website first to install an app or create a Home Screen shortcut.")
+            return
+        }
+
+        val host = SearchUrlResolver.extractHost(pageUrl).ifBlank { pageUrl }
+        val defaultTitle = tab.title.trim().takeIf {
+            it.isNotBlank() && !it.equals("New Tab", ignoreCase = true)
+        } ?: host
+        val domainKey = FaviconDomainKey.normalize(pageUrl)
+        val cachedFaviconPath = domainKey?.let {
+            (faviconManager.states.value[it] as? FaviconState.Available)?.localFilePath
+        }
+        val initialFaviconBitmap = tab.favicon ?: ShortcutIconRenderer.decodeLocalIconFile(cachedFaviconPath)
+        val launcherSupported = shortcutManager.isPinShortcutSupported()
+        val shortcutAlreadyPinned = shortcutManager.isAlreadyPinned(pageUrl, ShortcutKind.HOME_SCREEN_SHORTCUT)
+
+        _shortcutSheetState.value = ShortcutSheetUiState(
+            isVisible = true,
+            pageUrl = pageUrl,
+            pageTitle = defaultTitle,
+            displayHost = host,
+            editableShortcutName = defaultTitle,
+            faviconBitmap = initialFaviconBitmap,
+            faviconLocalPath = cachedFaviconPath,
+            pwaEligibility = PwaInstallEligibility.Checking,
+            isShortcutAlreadyPinned = shortcutAlreadyPinned,
+            isPinSupportedByLauncher = launcherSupported,
+            isSubmitting = false
+        )
+
+        shortcutInspectionJob?.cancel()
+        shortcutInspectionJob = viewModelScope.launch {
+            // 1. Ensure website favicon is resolved/decoded asynchronously if not already in memory
+            val resolvedFaviconJob = if (initialFaviconBitmap == null) {
+                launch {
+                    val deferred = faviconManager.requestFavicon(siteUrl = pageUrl, forceRefresh = false)
+                    val state = deferred?.await()
+                        ?: domainKey?.let { faviconManager.states.value[it] }
+                    val localPath = (state as? FaviconState.Available)?.localFilePath
+                    val decoded = withContext(Dispatchers.IO) {
+                        ShortcutIconRenderer.decodeLocalIconFile(localPath)
+                    }
+                    if (_shortcutSheetState.value.isVisible && _shortcutSheetState.value.pageUrl == pageUrl) {
+                        _shortcutSheetState.value = _shortcutSheetState.value.copy(
+                            faviconBitmap = decoded ?: _shortcutSheetState.value.faviconBitmap,
+                            faviconLocalPath = localPath ?: _shortcutSheetState.value.faviconLocalPath
+                        )
+                    }
+                }
+            } else {
+                null
+            }
+
+            // 2. Inspect PWA Web App Manifest (live GeckoView manifest first, then HTML/network fallback)
+            val manifest = tab.webAppManifest ?: withContext(Dispatchers.IO) {
+                manifestInspector.discoverManifestFromNetwork(pageUrl)
+            }
+            val alreadyPinnedApp = manifest?.let {
+                shortcutManager.isAlreadyPinned(it.startUrl, ShortcutKind.INSTALLED_WEB_APP)
+            } ?: false
+
+            var eligibility = manifestInspector.evaluateEligibility(
+                pageUrl = pageUrl,
+                manifest = manifest,
+                alreadyPinned = alreadyPinnedApp
+            )
+
+            // 3. If eligible, decode the real manifest app icon asynchronously
+            if (eligibility is PwaInstallEligibility.Eligible) {
+                val manifestIconUrl = eligibility.manifest.iconUrl
+                val appIconBitmap = withContext(Dispatchers.IO) {
+                    if (!manifestIconUrl.isNullOrBlank()) {
+                        val response = shortcutIconFetcher.fetchBytes(manifestIconUrl, maxBytes = 1_500_000)
+                        if (response != null && !response.contentType.contains("svg", ignoreCase = true)) {
+                            ShortcutIconRenderer.decodeBitmapBytes(response.body)
+                        } else {
+                            null
+                        }
+                    } else {
+                        null
+                    }
+                }
+                eligibility = eligibility.copy(
+                    iconBitmap = appIconBitmap ?: _shortcutSheetState.value.faviconBitmap
+                )
+            }
+
+            resolvedFaviconJob?.join()
+            if (_shortcutSheetState.value.isVisible && _shortcutSheetState.value.pageUrl == pageUrl) {
+                val finalEligibility = if (eligibility is PwaInstallEligibility.Eligible && eligibility.iconBitmap == null) {
+                    eligibility.copy(iconBitmap = _shortcutSheetState.value.faviconBitmap)
+                } else {
+                    eligibility
+                }
+                _shortcutSheetState.value = _shortcutSheetState.value.copy(
+                    pwaEligibility = finalEligibility
+                )
+            }
+        }
+    }
+
+    fun updateShortcutSheetName(newName: String) {
+        if (!_shortcutSheetState.value.isVisible) return
+        _shortcutSheetState.value = _shortcutSheetState.value.copy(editableShortcutName = newName)
+    }
+
+    fun dismissShortcutSheet() {
+        shortcutInspectionJob?.cancel()
+        shortcutInspectionJob = null
+        _shortcutSheetState.value = _shortcutSheetState.value.copy(isVisible = false, isSubmitting = false)
+    }
+
+    fun installCurrentWebApp() {
+        val current = _shortcutSheetState.value
+        val eligible = current.pwaEligibility as? PwaInstallEligibility.Eligible
+        if (eligible == null) {
+            showMessage("This website does not support web app installation.")
+            return
+        }
+        _shortcutSheetState.value = current.copy(isSubmitting = true)
+        val outcome = shortcutManager.installWebApp(
+            manifest = eligible.manifest,
+            iconBitmap = eligible.iconBitmap ?: current.faviconBitmap
+        )
+        handleShortcutPinOutcome(outcome)
+    }
+
+    fun createCurrentWebsiteShortcut() {
+        val current = _shortcutSheetState.value
+        if (current.pageUrl.isBlank()) {
+            showMessage("No active website URL to pin.")
+            return
+        }
+        _shortcutSheetState.value = current.copy(isSubmitting = true)
+        val outcome = shortcutManager.createWebsiteShortcut(
+            exactUrl = current.pageUrl,
+            customLabel = current.editableShortcutName.ifBlank { current.pageTitle },
+            faviconBitmap = current.faviconBitmap
+        )
+        handleShortcutPinOutcome(outcome)
+    }
+
+    private fun handleShortcutPinOutcome(outcome: ShortcutPinOutcome) {
+        when (outcome) {
+            is ShortcutPinOutcome.PinRequested -> {
+                dismissShortcutSheet()
+                val verb = if (outcome.kind == ShortcutKind.INSTALLED_WEB_APP) "install" else "add"
+                showMessage("Confirm on your Home Screen to $verb \"${outcome.label}\"")
+            }
+            is ShortcutPinOutcome.AlreadyPinnedUpdated -> {
+                dismissShortcutSheet()
+                val noun = if (outcome.kind == ShortcutKind.INSTALLED_WEB_APP) "Web app" else "Shortcut"
+                showMessage("$noun \"${outcome.label}\" is already on your Home Screen and has been updated")
+            }
+            is ShortcutPinOutcome.UnsupportedLauncher -> {
+                _shortcutSheetState.value = _shortcutSheetState.value.copy(
+                    isSubmitting = false,
+                    isPinSupportedByLauncher = false
+                )
+                showMessage(outcome.message)
+            }
+            is ShortcutPinOutcome.Failed -> {
+                _shortcutSheetState.value = _shortcutSheetState.value.copy(isSubmitting = false)
+                showMessage(outcome.message)
+            }
         }
     }
 
