@@ -57,18 +57,25 @@ jobs:
 
           if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
             TMP_GS="${{ runner.temp }}/secret-google-services.json"
-            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n ' | base64 -d > "$TMP_GS"
+            FIRST_CHAR="$(printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d ' \t\r\n' | cut -c1)"
+            if [ "$FIRST_CHAR" = "{" ]; then
+              printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" > "$TMP_GS"
+            else
+              printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n ' | base64 -d > "$TMP_GS" || true
+            fi
             if is_valid_google_services "$TMP_GS"; then
               cp "$TMP_GS" app/google-services.json
               echo "Restored app/google-services.json for ${EXPECTED_PKG} from GitHub Secret."
             else
-              echo "::warning::GitHub Secret GOOGLE_SERVICES_JSON_BASE64 does not match package '${EXPECTED_PKG}' (or is missing OAuth client_type 3). Keeping repository app/google-services.json instead — please update GOOGLE_SERVICES_JSON_BASE64 in repository secrets."
+              FOUND_PKGS="$(grep -oE '"package_name"[[:space:]]*:[[:space:]]*"[^"]+"' "$TMP_GS" 2>/dev/null | tr '\n' ' ' || true)"
+              echo "::warning::GitHub Secret GOOGLE_SERVICES_JSON_BASE64 does not match '${EXPECTED_PKG}' with OAuth client_type 3 (found: ${FOUND_PKGS:-none}). Keeping repository app/google-services.json if valid."
             fi
             rm -f "$TMP_GS"
           fi
 
           if ! is_valid_google_services "app/google-services.json"; then
-            echo "::error::Valid app/google-services.json for package '${EXPECTED_PKG}' (with Web OAuth client_type 3) is missing. Download a fresh google-services.json from Firebase Console for '${EXPECTED_PKG}' and update GOOGLE_SERVICES_JSON_BASE64 in GitHub Secrets."
+            REPO_PKGS="$(grep -oE '"package_name"[[:space:]]*:[[:space:]]*"[^"]+"' app/google-services.json 2>/dev/null | tr '\n' ' ' || true)"
+            echo "::error::Valid app/google-services.json for '${EXPECTED_PKG}' (with Web OAuth client_type 3) is missing (repo file has: ${REPO_PKGS:-file missing}). Update GitHub Secret GOOGLE_SERVICES_JSON_BASE64 with the google-services.json for '${EXPECTED_PKG}' (raw JSON or Base64)."
             exit 1
           fi
           echo "Verified app/google-services.json for ${EXPECTED_PKG} with OAuth client_type 3."
