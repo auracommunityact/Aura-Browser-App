@@ -3,25 +3,27 @@ package com.example.tabs
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
-import android.view.ViewGroup
-import android.webkit.GeolocationPermissions
-import android.webkit.PermissionRequest
-import android.webkit.ValueCallback
-import android.webkit.WebChromeClient
-import android.webkit.WebView
-import com.example.browser.AuraWebViewFactory
-import com.example.browser.WebViewEventCallbacks
+import com.example.browser.AuraGeckoSessionFactory
+import com.example.browser.GeckoRuntimeProvider
+import com.example.browser.GeckoSessionEventCallbacks
 import com.example.permissions.OriginNormalizer
 import com.example.permissions.PermissionState
 import com.example.permissions.WebsitePermissionType
-import com.example.privacy.PrivacyManager
 import com.example.search.SearchUrlResolver
 import com.example.settings.BrowserPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoView
+import java.lang.ref.WeakReference
 
+/**
+ * Manages browser tabs, live [GeckoSession] instances, incognito/private sessions,
+ * popup login sessions, navigation controls, find-in-page, and viewport screenshots.
+ */
 class TabManager(
     private val context: Context,
     private val onVisitRecorded: (title: String, url: String) -> Unit,
@@ -35,38 +37,39 @@ class TabManager(
         mimeType: String,
         isIncognito: Boolean
     ) -> Unit,
-    private val onFileChooserRequested: (
-        ValueCallback<Array<Uri>>,
-        WebChromeClient.FileChooserParams?
-    ) -> Boolean,
-    private val onWebPermissionRequest: (tabId: String, request: PermissionRequest, isIncognito: Boolean) -> Unit = { _, req, _ -> req.deny() },
-    private val onWebPermissionRequestCanceled: (tabId: String, request: PermissionRequest) -> Unit = { _, _ -> },
-    private val onGeolocationPrompt: (tabId: String, origin: String?, callback: GeolocationPermissions.Callback?, isIncognito: Boolean) -> Unit = { _, origin, cb, _ ->
-        if (origin != null) cb?.invoke(origin, false, false)
+    private val onFileUploadRequested: (PendingFileUploadRequest) -> Boolean,
+    private val onGeckoAndroidPermissionsRequest: (
+        permissions: Array<out String>,
+        callback: GeckoSession.PermissionDelegate.Callback
+    ) -> Unit = { _, cb -> cb.reject() },
+    private val onGeckoContentPermissionRequest: (
+        tabId: String,
+        perm: GeckoSession.PermissionDelegate.ContentPermission,
+        isIncognito: Boolean
+    ) -> GeckoResult<Int> = { _, _, _ ->
+        GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
     },
-    private val onGeolocationHidePrompt: (tabId: String) -> Unit = {},
+    private val onGeckoMediaPermissionRequest: (
+        tabId: String,
+        uri: String,
+        video: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+        audio: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+        callback: GeckoSession.PermissionDelegate.MediaCallback,
+        isIncognito: Boolean
+    ) -> Unit = { _, _, _, _, cb, _ -> cb.reject() },
     private val onOriginNavigated: (tabId: String, oldOrigin: String?, newOrigin: String?) -> Unit = { _, _, _ -> },
-    private val onOriginReady: (tabId: String, webView: WebView, url: String, isIncognito: Boolean) -> Unit = { _, _, _, _ -> },
-    private val onNotificationPermissionRequested: (tabId: String, webView: WebView, reqId: String, isIncognito: Boolean) -> Unit = { _, _, _, _ -> },
-    private val onWebsiteNotificationPosted: (tabId: String, webView: WebView, title: String, body: String, targetUrl: String, isIncognito: Boolean) -> Unit = { _, _, _, _, _, _ -> },
-    private val onGoogleOAuthDetected: (tabId: String, oauthUrl: String, parentUrl: String?, isFromPopup: Boolean) -> Unit = { _, _, _, _ -> },
     private val onOAuthCallbackRedirect: (tabId: String, callbackUri: Uri) -> Unit = { _, _ -> },
-    private val onJsDialogRequested: (PendingJsDialog) -> Unit = { dialog ->
-        when (dialog) {
-            is PendingJsDialog.Alert -> dialog.result.cancel()
-            is PendingJsDialog.Confirm -> dialog.result.cancel()
-            is PendingJsDialog.Prompt -> dialog.result.cancel()
-        }
-    },
-    private val onHttpAuthError: (tabId: String, url: String, statusCode: Int) -> Unit = { _, _, _ -> },
+    private val onPromptRequested: (PendingGeckoPrompt) -> Unit = { prompt -> prompt.dismiss() },
     private val onTabSwitchedCallback: (previousTabId: String?) -> Unit = {},
     private val onTabClosedCallback: (tabId: String) -> Unit = {},
     private val onIncognitoSessionEnded: () -> Unit = {}
 ) {
-    private val webViews = LinkedHashMap<String, WebView>()
+    private val sessions = LinkedHashMap<String, GeckoSession>()
     private val lastOriginsByTab = HashMap<String, String>()
     private val popupsAllowedOrigins = HashSet<String>()
     private var currentPreferences: BrowserPreferences = BrowserPreferences()
+    private var activeGeckoViewRef: WeakReference<GeckoView>? = null
+    private var lastFindQuery: String = ""
 
     private val _tabs = MutableStateFlow<List<BrowserTab>>(emptyList())
     val tabs: StateFlow<List<BrowserTab>> = _tabs.asStateFlow()
@@ -77,7 +80,27 @@ class TabManager(
     private val _activePopupWindow = MutableStateFlow<ActivePopupWindow?>(null)
     val activePopupWindow: StateFlow<ActivePopupWindow?> = _activePopupWindow.asStateFlow()
 
-    private val callbacks = object : WebViewEventCallbacks {
+    private val callbacks = object : GeckoSessionEventCallbacks {
+        override fun onLocationChanged(tabId: String, url: String) {
+            val newOrigin = OriginNormalizer.normalizeOrigin(url)
+            val oldOrigin = lastOriginsByTab[tabId]
+            if (newOrigin != null) {
+                lastOriginsByTab[tabId] = newOrigin
+            }
+            if (oldOrigin != null && oldOrigin != newOrigin) {
+                onOriginNavigated(tabId, oldOrigin, newOrigin)
+            }
+            updateTab(tabId) { tab ->
+                tab.copy(
+                    url = url,
+                    isHomePage = false,
+                    isSecure = SearchUrlResolver.isSecureUrl(url),
+                    errorState = null,
+                    lastUpdatedAt = System.currentTimeMillis()
+                )
+            }
+        }
+
         override fun onPageStarted(tabId: String, url: String) {
             val newOrigin = OriginNormalizer.normalizeOrigin(url)
             val oldOrigin = lastOriginsByTab[tabId]
@@ -92,38 +115,11 @@ class TabManager(
                     url = url,
                     isHomePage = false,
                     isLoading = true,
-                    progress = 10,
+                    progress = 12,
+                    isSecure = SearchUrlResolver.isSecureUrl(url),
                     errorState = null,
                     lastUpdatedAt = System.currentTimeMillis()
                 )
-            }
-        }
-
-        override fun onPageFinished(
-            tabId: String,
-            url: String,
-            title: String,
-            canGoBack: Boolean,
-            canGoForward: Boolean,
-            preview: Bitmap?
-        ) {
-            val targetTab = _tabs.value.firstOrNull { it.id == tabId }
-            updateTab(tabId) { tab ->
-                tab.copy(
-                    url = url.ifBlank { tab.url },
-                    title = title.ifBlank { tab.title },
-                    isHomePage = false,
-                    isLoading = false,
-                    progress = 100,
-                    canGoBack = canGoBack,
-                    canGoForward = canGoForward,
-                    previewBitmap = preview ?: tab.previewBitmap,
-                    lastUpdatedAt = System.currentTimeMillis()
-                )
-            }
-            if (targetTab != null && !targetTab.isIncognito && url.isNotBlank() && !url.startsWith("about:")) {
-                onVisitRecorded(title, url)
-                notifyNormalSessionChanged()
             }
         }
 
@@ -136,17 +132,46 @@ class TabManager(
             }
         }
 
-        override fun onTitleReceived(tabId: String, title: String) {
-            updateTab(tabId) { tab -> tab.copy(title = title) }
-        }
-
-        override fun onFaviconReceived(tabId: String, icon: Bitmap?) {
-            if (icon != null) {
-                updateTab(tabId) { tab -> tab.copy(favicon = icon) }
+        override fun onPageStopped(tabId: String, success: Boolean) {
+            val targetTab = _tabs.value.firstOrNull { it.id == tabId }
+            updateTab(tabId) { tab ->
+                tab.copy(
+                    isLoading = false,
+                    progress = if (success) 100 else 0,
+                    lastUpdatedAt = System.currentTimeMillis()
+                )
+            }
+            val latest = _tabs.value.firstOrNull { it.id == tabId } ?: targetTab
+            if (success && latest != null && !latest.isIncognito && latest.url.isNotBlank() && !latest.url.startsWith("about:")) {
+                val displayTitle = latest.title.takeIf { it.isNotBlank() }
+                    ?: SearchUrlResolver.extractHost(latest.url)
+                onVisitRecorded(displayTitle, latest.url)
+                notifyNormalSessionChanged()
             }
         }
 
-        override fun onNetworkError(tabId: String, error: WebErrorState) {
+        override fun onSecurityChanged(tabId: String, isSecure: Boolean) {
+            updateTab(tabId) { tab -> tab.copy(isSecure = isSecure) }
+        }
+
+        override fun onTitleChanged(tabId: String, title: String) {
+            updateTab(tabId) { tab -> tab.copy(title = title) }
+        }
+
+        override fun onNavigationStateChanged(
+            tabId: String,
+            canGoBack: Boolean?,
+            canGoForward: Boolean?
+        ) {
+            updateTab(tabId) { tab ->
+                tab.copy(
+                    canGoBack = canGoBack ?: tab.canGoBack,
+                    canGoForward = canGoForward ?: tab.canGoForward
+                )
+            }
+        }
+
+        override fun onLoadError(tabId: String, error: WebErrorState) {
             updateTab(tabId) { tab ->
                 tab.copy(
                     isLoading = false,
@@ -156,41 +181,24 @@ class TabManager(
             }
         }
 
-        override fun onHttpAuthError(tabId: String, url: String, statusCode: Int) {
-            this@TabManager.onHttpAuthError(tabId, url, statusCode)
-        }
-
-        override fun onSslError(tabId: String, sslError: PendingSslError) {
-            updateTab(tabId) { tab ->
-                tab.copy(
-                    isLoading = false,
-                    pendingSslError = sslError
-                )
-            }
-        }
-
-        override fun onRenderProcessCrashed(tabId: String) {
+        override fun onSessionCrashed(tabId: String) {
             val tab = _tabs.value.firstOrNull { it.id == tabId } ?: return
-            destroyWebView(tabId, tab.isIncognito)
+            closeSession(tabId)
             updateTab(tabId) {
                 it.copy(
                     isLoading = false,
+                    progress = 0,
                     errorState = WebErrorState(
                         errorCode = -999,
-                        description = "This webpage renderer stopped unexpectedly. Tap Retry to reload safely.",
+                        description = "This webpage process stopped unexpectedly. Tap Retry to reload safely.",
                         failingUrl = it.url
                     )
                 )
             }
         }
 
-        override fun onGoogleOAuthDetected(
-            tabId: String,
-            oauthUrl: String,
-            parentUrl: String?,
-            isFromPopup: Boolean
-        ) {
-            this@TabManager.onGoogleOAuthDetected(tabId, oauthUrl, parentUrl, isFromPopup)
+        override fun onCloseTabRequested(tabId: String) {
+            closeTab(tabId)
         }
 
         override fun onOAuthCallbackRedirect(tabId: String, callbackUri: Uri) {
@@ -207,7 +215,9 @@ class TabManager(
             url: String?,
             title: String?,
             progress: Int?,
-            isLoading: Boolean?
+            isLoading: Boolean?,
+            isSecure: Boolean?,
+            canGoBack: Boolean?
         ) {
             _activePopupWindow.update { current ->
                 if (current == null || current.id != popupId) {
@@ -217,7 +227,9 @@ class TabManager(
                         url = url ?: current.url,
                         title = title?.takeIf { it.isNotBlank() } ?: current.title,
                         progress = progress ?: current.progress,
-                        isLoading = isLoading ?: current.isLoading
+                        isLoading = isLoading ?: current.isLoading,
+                        isSecure = isSecure ?: current.isSecure,
+                        canGoBack = canGoBack ?: current.canGoBack
                     )
                 }
             }
@@ -229,8 +241,12 @@ class TabManager(
             }
         }
 
-        override fun onJsDialogRequested(dialog: PendingJsDialog) {
-            this@TabManager.onJsDialogRequested(dialog)
+        override fun onPromptRequested(prompt: PendingGeckoPrompt) {
+            this@TabManager.onPromptRequested(prompt)
+        }
+
+        override fun onFileUploadRequested(request: PendingFileUploadRequest): Boolean {
+            return this@TabManager.onFileUploadRequested(request)
         }
 
         override fun onDownloadRequested(
@@ -251,56 +267,30 @@ class TabManager(
             )
         }
 
-        override fun onFileChooserRequested(
-            callback: ValueCallback<Array<Uri>>,
-            params: WebChromeClient.FileChooserParams?
-        ): Boolean {
-            return this@TabManager.onFileChooserRequested(callback, params)
+        override fun onAndroidPermissionsRequest(
+            permissions: Array<out String>,
+            callback: GeckoSession.PermissionDelegate.Callback
+        ) {
+            onGeckoAndroidPermissionsRequest(permissions, callback)
         }
 
-        override fun onPermissionRequest(tabId: String, request: PermissionRequest, isIncognito: Boolean) {
-            onWebPermissionRequest(tabId, request, isIncognito)
-        }
-
-        override fun onPermissionRequestCanceled(tabId: String, request: PermissionRequest) {
-            onWebPermissionRequestCanceled(tabId, request)
-        }
-
-        override fun onGeolocationPermissionsShowPrompt(
+        override fun onContentPermissionRequest(
             tabId: String,
-            origin: String?,
-            callback: GeolocationPermissions.Callback?,
+            perm: GeckoSession.PermissionDelegate.ContentPermission,
+            isIncognito: Boolean
+        ): GeckoResult<Int> {
+            return onGeckoContentPermissionRequest(tabId, perm, isIncognito)
+        }
+
+        override fun onMediaPermissionRequest(
+            tabId: String,
+            uri: String,
+            video: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+            audio: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+            callback: GeckoSession.PermissionDelegate.MediaCallback,
             isIncognito: Boolean
         ) {
-            onGeolocationPrompt(tabId, origin, callback, isIncognito)
-        }
-
-        override fun onGeolocationPermissionsHidePrompt(tabId: String) {
-            onGeolocationHidePrompt(tabId)
-        }
-
-        override fun onOriginReady(tabId: String, webView: WebView, url: String, isIncognito: Boolean) {
-            this@TabManager.onOriginReady(tabId, webView, url, isIncognito)
-        }
-
-        override fun onNotificationPermissionRequested(
-            tabId: String,
-            webView: WebView,
-            reqId: String,
-            isIncognito: Boolean
-        ) {
-            this@TabManager.onNotificationPermissionRequested(tabId, webView, reqId, isIncognito)
-        }
-
-        override fun onWebsiteNotificationPosted(
-            tabId: String,
-            webView: WebView,
-            title: String,
-            body: String,
-            targetUrl: String,
-            isIncognito: Boolean
-        ) {
-            this@TabManager.onWebsiteNotificationPosted(tabId, webView, title, body, targetUrl, isIncognito)
+            onGeckoMediaPermissionRequest(tabId, uri, video, audio, callback, isIncognito)
         }
     }
 
@@ -308,27 +298,13 @@ class TabManager(
         createTab(isIncognito = false)
     }
 
+    fun registerActiveGeckoView(geckoView: GeckoView?) {
+        activeGeckoViewRef = geckoView?.let { WeakReference(it) }
+    }
+
     fun updatePreferences(preferences: BrowserPreferences) {
         currentPreferences = preferences
-        _tabs.value.forEach { tab ->
-            webViews[tab.id]?.let { wv ->
-                PrivacyManager.applySecureWebViewSettings(
-                    webView = wv,
-                    preferences = preferences,
-                    isIncognito = tab.isIncognito,
-                    isDesktopMode = tab.isDesktopMode
-                )
-            }
-        }
-        _activePopupWindow.value?.let { popup ->
-            val parentTab = _tabs.value.firstOrNull { it.id == popup.parentTabId }
-            PrivacyManager.applySecureWebViewSettings(
-                webView = popup.webView,
-                preferences = preferences,
-                isIncognito = parentTab?.isIncognito == true,
-                isDesktopMode = parentTab?.isDesktopMode == true
-            )
-        }
+        GeckoRuntimeProvider.applyPreferences(preferences)
     }
 
     fun getActiveTab(): BrowserTab? {
@@ -336,41 +312,47 @@ class TabManager(
         return _tabs.value.firstOrNull { it.id == id } ?: _tabs.value.firstOrNull()
     }
 
-    fun getOrCreateWebView(tabId: String): WebView? {
+    fun getOrCreateSession(tabId: String): GeckoSession? {
         val tab = _tabs.value.firstOrNull { it.id == tabId } ?: return null
-        return webViews.getOrPut(tabId) {
-            AuraWebViewFactory.createWebView(
-                context = context,
-                tabId = tab.id,
-                isIncognito = tab.isIncognito,
-                isDesktopMode = tab.isDesktopMode,
-                preferencesProvider = { currentPreferences },
-                isPopupsAllowedForOrigin = { rawUrl ->
-                    val origin = OriginNormalizer.normalizeOrigin(rawUrl)
-                    origin != null && origin in popupsAllowedOrigins
-                },
-                callbacks = callbacks
-            )
+        val existing = sessions[tabId]
+        if (existing != null && existing.isOpen) {
+            return existing
         }
+        if (existing != null) {
+            sessions.remove(tabId)
+        }
+        val runtime = GeckoRuntimeProvider.getRuntime(context, currentPreferences)
+        val created = AuraGeckoSessionFactory.createTabSession(
+            context = context,
+            runtime = runtime,
+            tabId = tab.id,
+            isIncognito = tab.isIncognito,
+            isDesktopMode = tab.isDesktopMode,
+            preferencesProvider = { currentPreferences },
+            isPopupsAllowedForOrigin = { rawUrl ->
+                val origin = OriginNormalizer.normalizeOrigin(rawUrl)
+                origin != null && origin in popupsAllowedOrigins
+            },
+            callbacks = callbacks
+        )
+        sessions[tabId] = created
+        return created
     }
-
-    fun allWebViews(): Collection<WebView> = webViews.values
 
     fun closeActivePopup() {
         val popup = _activePopupWindow.value ?: return
         _activePopupWindow.value = null
         try {
-            popup.webView.stopLoading()
-            (popup.webView.parent as? ViewGroup)?.removeView(popup.webView)
-            popup.webView.destroy()
+            popup.session.stop()
+            popup.session.close()
         } catch (_: Exception) {
         }
     }
 
     fun navigateBackInPopup(): Boolean {
         val popup = _activePopupWindow.value ?: return false
-        return if (popup.webView.canGoBack()) {
-            popup.webView.goBack()
+        return if (popup.canGoBack) {
+            popup.session.goBack()
             true
         } else {
             closeActivePopup()
@@ -389,15 +371,21 @@ class TabManager(
             title = if (safeUrl != null) SearchUrlResolver.extractHost(safeUrl) else if (isIncognito) "Incognito Tab" else "New Tab",
             isIncognito = isIncognito,
             isDesktopMode = currentPreferences.desktopModeDefault,
+            isSecure = safeUrl?.let { SearchUrlResolver.isSecureUrl(it) } == true,
             isHomePage = safeUrl == null
         )
         _tabs.update { it + tab }
         if (switchToNewTab || _activeTabId.value == null) {
+            val prevId = _activeTabId.value
+            if (prevId != null && prevId != tab.id) {
+                sessions[prevId]?.setActive(false)
+            }
             _activeTabId.value = tab.id
         }
         if (safeUrl != null) {
-            val wv = getOrCreateWebView(tab.id)
-            wv?.loadUrl(safeUrl)
+            val session = getOrCreateSession(tab.id)
+            session?.setActive(switchToNewTab || _activeTabId.value == tab.id)
+            session?.loadUri(safeUrl)
         }
         if (!isIncognito) notifyNormalSessionChanged()
         return tab
@@ -411,14 +399,11 @@ class TabManager(
                     closeActivePopup()
                 }
                 onTabSwitchedCallback(previousId)
-                webViews[previousId]?.let { prevWv ->
-                    val preview = AuraWebViewFactory.capturePreviewBitmap(prevWv)
-                    if (preview != null) {
-                        updateTab(previousId) { it.copy(previewBitmap = preview) }
-                    }
-                }
+                captureActiveTabPreviewAsync(previousId)
+                sessions[previousId]?.setActive(false)
             }
             _activeTabId.value = tabId
+            sessions[tabId]?.setActive(true)
         }
     }
 
@@ -438,13 +423,15 @@ class TabManager(
             it.copy(
                 url = url,
                 isHomePage = false,
+                isSecure = SearchUrlResolver.isSecureUrl(url),
                 errorState = null,
                 isLoading = true,
                 progress = 12
             )
         }
-        val wv = getOrCreateWebView(tabId)
-        wv?.loadUrl(url)
+        val session = getOrCreateSession(tabId)
+        session?.setActive(true)
+        session?.loadUri(url)
     }
 
     fun setTabHomePage(tabId: String) {
@@ -455,7 +442,7 @@ class TabManager(
         if (oldOrigin != null) {
             onOriginNavigated(tabId, oldOrigin, null)
         }
-        webViews[tabId]?.stopLoading()
+        sessions[tabId]?.stop()
         updateTab(tabId) {
             it.copy(
                 isHomePage = true,
@@ -480,24 +467,13 @@ class TabManager(
             popupsAllowedOrigins.remove(normalized)
         }
 
-        val notifState = permissions[WebsitePermissionType.NOTIFICATIONS] ?: PermissionState.ASK
-        val jsPerm = when (notifState) {
-            PermissionState.ALLOW -> "granted"
-            PermissionState.BLOCK -> "denied"
-            PermissionState.ASK -> "default"
-        }
+        val jsAllowed = (permissions[WebsitePermissionType.JAVASCRIPT] ?: PermissionState.ALLOW) != PermissionState.BLOCK
         _tabs.value.forEach { tab ->
             if (!tab.isHomePage && OriginNormalizer.isSameOrigin(tab.url, normalized)) {
-                webViews[tab.id]?.let { wv ->
-                    PrivacyManager.applySiteContentPermissions(wv, permissions)
-                    if (wv.settings.javaScriptEnabled) {
-                        wv.evaluateJavascript(
-                            "if(window.__auraSetNotificationPermission){window.__auraSetNotificationPermission('$jsPerm');}",
-                            null
-                        )
-                    }
+                sessions[tab.id]?.let { session ->
+                    session.settings.allowJavascript = jsAllowed
                     if (reloadMatchingTabs) {
-                        wv.reload()
+                        session.reload()
                     }
                 }
             }
@@ -505,32 +481,22 @@ class TabManager(
     }
 
     fun goBack(tabId: String): Boolean {
-        val wv = webViews[tabId] ?: return false
-        if (wv.canGoBack()) {
-            wv.goBack()
-            updateTab(tabId) {
-                it.copy(
-                    canGoBack = wv.canGoBack(),
-                    canGoForward = wv.canGoForward(),
-                    errorState = null
-                )
-            }
+        val tab = _tabs.value.firstOrNull { it.id == tabId } ?: return false
+        val session = sessions[tabId] ?: return false
+        if (tab.canGoBack) {
+            session.goBack()
+            updateTab(tabId) { it.copy(errorState = null) }
             return true
         }
         return false
     }
 
     fun goForward(tabId: String): Boolean {
-        val wv = webViews[tabId] ?: return false
-        if (wv.canGoForward()) {
-            wv.goForward()
-            updateTab(tabId) {
-                it.copy(
-                    canGoBack = wv.canGoBack(),
-                    canGoForward = wv.canGoForward(),
-                    errorState = null
-                )
-            }
+        val tab = _tabs.value.firstOrNull { it.id == tabId } ?: return false
+        val session = sessions[tabId] ?: return false
+        if (tab.canGoForward) {
+            session.goForward()
+            updateTab(tabId) { it.copy(errorState = null) }
             return true
         }
         return false
@@ -539,16 +505,18 @@ class TabManager(
     fun reload(tabId: String) {
         val tab = _tabs.value.firstOrNull { it.id == tabId } ?: return
         updateTab(tabId) { it.copy(errorState = null, isLoading = true, progress = 15) }
-        val wv = getOrCreateWebView(tabId)
-        if (wv != null && !wv.url.isNullOrBlank()) {
-            wv.reload()
+        val existing = sessions[tabId]
+        if (existing != null && existing.isOpen && tab.url.isNotBlank()) {
+            existing.reload()
         } else if (tab.url.isNotBlank()) {
-            wv?.loadUrl(tab.url)
+            val fresh = getOrCreateSession(tabId)
+            fresh?.setActive(true)
+            fresh?.loadUri(tab.url)
         }
     }
 
     fun stopLoading(tabId: String) {
-        webViews[tabId]?.stopLoading()
+        sessions[tabId]?.stop()
         updateTab(tabId) { it.copy(isLoading = false, progress = 0) }
     }
 
@@ -556,15 +524,10 @@ class TabManager(
         val tab = _tabs.value.firstOrNull { it.id == tabId } ?: return
         val nextDesktop = !tab.isDesktopMode
         updateTab(tabId) { it.copy(isDesktopMode = nextDesktop) }
-        webViews[tabId]?.let { wv ->
-            PrivacyManager.applySecureWebViewSettings(
-                webView = wv,
-                preferences = currentPreferences,
-                isIncognito = tab.isIncognito,
-                isDesktopMode = nextDesktop
-            )
+        sessions[tabId]?.let { session ->
+            AuraGeckoSessionFactory.applyDesktopMode(session, nextDesktop)
             if (!tab.isHomePage && tab.url.isNotBlank()) {
-                wv.reload()
+                session.reload()
             }
         }
     }
@@ -581,26 +544,64 @@ class TabManager(
     }
 
     fun findInPage(tabId: String, query: String) {
-        val wv = webViews[tabId] ?: return
+        lastFindQuery = query
+        val session = sessions[tabId] ?: return
         if (query.isBlank()) {
-            wv.clearMatches()
+            session.finder.clear()
         } else {
-            wv.findAllAsync(query)
+            session.finder.find(query, 0)
         }
     }
 
     fun findNext(tabId: String, forward: Boolean) {
-        webViews[tabId]?.findNext(forward)
+        val session = sessions[tabId] ?: return
+        if (lastFindQuery.isBlank()) return
+        val flags = if (forward) 0 else GeckoSession.FINDER_FIND_BACKWARDS
+        session.finder.find(lastFindQuery, flags)
     }
 
     fun clearFind(tabId: String) {
-        webViews[tabId]?.clearMatches()
+        lastFindQuery = ""
+        sessions[tabId]?.finder?.clear()
     }
 
-    fun captureCurrentTabScreenshot(): Bitmap? {
-        val id = _activeTabId.value ?: return null
-        val wv = webViews[id] ?: return null
-        return AuraWebViewFactory.captureFullViewportBitmap(wv)
+    fun captureCurrentTabScreenshot(onCaptured: (Bitmap?) -> Unit) {
+        val view = activeGeckoViewRef?.get()
+        if (view == null || view.session == null) {
+            onCaptured(null)
+            return
+        }
+        try {
+            view.capturePixels().accept(
+                { bitmap -> onCaptured(bitmap) },
+                { _ -> onCaptured(null) }
+            )
+        } catch (_: Exception) {
+            onCaptured(null)
+        }
+    }
+
+    private fun captureActiveTabPreviewAsync(tabId: String) {
+        val view = activeGeckoViewRef?.get() ?: return
+        val session = sessions[tabId] ?: return
+        if (view.session !== session) return
+        try {
+            view.capturePixels().accept(
+                { bitmap ->
+                    if (bitmap != null) {
+                        val scaled = Bitmap.createScaledBitmap(
+                            bitmap,
+                            (bitmap.width / 3).coerceAtLeast(160),
+                            (bitmap.height / 3).coerceAtLeast(240),
+                            true
+                        )
+                        updateTab(tabId) { it.copy(previewBitmap = scaled) }
+                    }
+                },
+                { _ -> }
+            )
+        } catch (_: Exception) {
+        }
     }
 
     fun closeTab(tabId: String) {
@@ -619,11 +620,10 @@ class TabManager(
             onClosedTabSaved(removed.title, removed.url)
         }
 
-        destroyWebView(tabId, removed.isIncognito)
+        closeSession(tabId)
 
         val remaining = list.filterNot { it.id == tabId }
         if (removed.isIncognito && remaining.none { it.isIncognito }) {
-            PrivacyManager.endIncognitoSession(context)
             onIncognitoSessionEnded()
         }
 
@@ -634,7 +634,9 @@ class TabManager(
             _tabs.value = remaining
             if (_activeTabId.value == tabId) {
                 val nextIndex = (index - 1).coerceAtLeast(0).coerceAtMost(remaining.lastIndex)
-                _activeTabId.value = remaining[nextIndex].id
+                val nextId = remaining[nextIndex].id
+                _activeTabId.value = nextId
+                sessions[nextId]?.setActive(true)
             }
             if (!removed.isIncognito) notifyNormalSessionChanged()
         }
@@ -649,10 +651,9 @@ class TabManager(
             if (!tab.isIncognito && !tab.isHomePage && tab.url.isNotBlank()) {
                 onClosedTabSaved(tab.title, tab.url)
             }
-            destroyWebView(tab.id, tab.isIncognito)
+            closeSession(tab.id)
         }
         if (incognitoMode) {
-            PrivacyManager.endIncognitoSession(context)
             onIncognitoSessionEnded()
         }
         val remaining = _tabs.value.filter { it.isIncognito != incognitoMode }
@@ -662,7 +663,9 @@ class TabManager(
         } else {
             _tabs.value = remaining
             if (_activeTabId.value !in remaining.map { it.id }) {
-                _activeTabId.value = remaining.first().id
+                val nextId = remaining.first().id
+                _activeTabId.value = nextId
+                sessions[nextId]?.setActive(true)
             }
             notifyNormalSessionChanged()
         }
@@ -687,14 +690,16 @@ class TabManager(
     }
 
     fun onPause() {
-        webViews.values.forEach { it.onPause() }
-        _activePopupWindow.value?.webView?.onPause()
-        PrivacyManager.flushCookies()
+        sessions.values.forEach { runCatching { it.setActive(false) } }
+        _activePopupWindow.value?.session?.let { runCatching { it.setActive(false) } }
     }
 
     fun onResume() {
-        webViews.values.forEach { it.onResume() }
-        _activePopupWindow.value?.webView?.onResume()
+        val activeId = _activeTabId.value
+        if (activeId != null) {
+            sessions[activeId]?.let { runCatching { it.setActive(true) } }
+        }
+        _activePopupWindow.value?.session?.let { runCatching { it.setActive(true) } }
     }
 
     fun destroyAll() {
@@ -702,31 +707,30 @@ class TabManager(
         val hasIncognito = _tabs.value.any { it.isIncognito }
         _tabs.value.forEach { onTabClosedCallback(it.id) }
         lastOriginsByTab.clear()
-        webViews.forEach { (id, wv) ->
-            val isIncognito = _tabs.value.firstOrNull { it.id == id }?.isIncognito == true
-            if (isIncognito) {
-                PrivacyManager.clearIncognitoWebView(context, wv)
+        sessions.values.forEach { session ->
+            try {
+                session.stop()
+                session.close()
+            } catch (_: Exception) {
             }
-            wv.stopLoading()
-            wv.destroy()
         }
-        webViews.clear()
+        sessions.clear()
+        activeGeckoViewRef = null
         if (hasIncognito) {
-            PrivacyManager.endIncognitoSession(context)
             onIncognitoSessionEnded()
-        } else {
-            PrivacyManager.flushCookies()
         }
     }
 
-    private fun destroyWebView(tabId: String, isIncognito: Boolean) {
-        webViews.remove(tabId)?.let { wv ->
-            if (isIncognito) {
-                PrivacyManager.clearIncognitoWebView(context, wv)
+    private fun closeSession(tabId: String) {
+        sessions.remove(tabId)?.let { session ->
+            try {
+                if (activeGeckoViewRef?.get()?.session === session) {
+                    activeGeckoViewRef?.get()?.releaseSession()
+                }
+                session.stop()
+                session.close()
+            } catch (_: Exception) {
             }
-            wv.stopLoading()
-            (wv.parent as? ViewGroup)?.removeView(wv)
-            wv.destroy()
         }
     }
 

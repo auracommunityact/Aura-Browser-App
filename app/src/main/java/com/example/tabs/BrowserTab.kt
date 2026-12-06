@@ -1,10 +1,9 @@
 package com.example.tabs
 
 import android.graphics.Bitmap
-import android.webkit.JsPromptResult
-import android.webkit.JsResult
+import android.net.Uri
 import android.webkit.SslErrorHandler
-import android.webkit.WebView
+import org.mozilla.geckoview.GeckoSession
 import java.util.UUID
 
 data class WebErrorState(
@@ -30,42 +29,110 @@ data class PendingGoogleOAuthPrompt(
     val isFromPopup: Boolean
 )
 
+/**
+ * Live child popup [GeckoSession] opened via `NavigationDelegate.onNewSession`.
+ * Keeps `window.opener` and `window.postMessage` intact for OAuth, SSO, and login popups.
+ */
 data class ActivePopupWindow(
     val id: String = UUID.randomUUID().toString(),
     val parentTabId: String,
-    val webView: WebView,
+    val session: GeckoSession,
     val url: String = "",
     val title: String = "Sign-In Window",
     val progress: Int = 15,
-    val isLoading: Boolean = true
+    val isLoading: Boolean = true,
+    val isSecure: Boolean = false,
+    val canGoBack: Boolean = false
 )
 
-sealed class PendingJsDialog {
+/**
+ * Represents a website `<input type="file">` request from GeckoView's `PromptDelegate.onFilePrompt`.
+ */
+data class PendingFileUploadRequest(
+    val id: String = UUID.randomUUID().toString(),
+    val mimeTypes: List<String>,
+    val allowMultiple: Boolean,
+    val onFilesSelected: (Array<Uri>?) -> Unit
+)
+
+data class GeckoChoiceOption(
+    val id: String,
+    val label: String,
+    val selected: Boolean,
+    val disabled: Boolean,
+    val isSeparator: Boolean = false
+)
+
+/**
+ * Unified model for GeckoView `PromptDelegate` dialogs (alerts, confirmations, JS prompts,
+ * HTML `<select>` dropdowns, before-unload/repost confirmations, and HTTP basic auth).
+ * All callback lambdas are single-resolution safe.
+ */
+sealed class PendingGeckoPrompt {
     abstract val id: String
     abstract val originHost: String
+    abstract val title: String
     abstract val message: String
+    abstract fun dismiss()
 
     data class Alert(
         override val id: String = UUID.randomUUID().toString(),
         override val originHost: String,
+        override val title: String,
         override val message: String,
-        val result: JsResult
-    ) : PendingJsDialog()
+        val onDismissCallback: () -> Unit
+    ) : PendingGeckoPrompt() {
+        override fun dismiss() = onDismissCallback()
+    }
 
     data class Confirm(
         override val id: String = UUID.randomUUID().toString(),
         override val originHost: String,
+        override val title: String,
         override val message: String,
-        val result: JsResult
-    ) : PendingJsDialog()
+        val positiveLabel: String = "OK",
+        val negativeLabel: String = "Cancel",
+        val onResult: (Boolean) -> Unit
+    ) : PendingGeckoPrompt() {
+        override fun dismiss() = onResult(false)
+    }
 
-    data class Prompt(
+    data class TextInput(
         override val id: String = UUID.randomUUID().toString(),
         override val originHost: String,
+        override val title: String,
         override val message: String,
         val defaultValue: String,
-        val result: JsPromptResult
-    ) : PendingJsDialog()
+        val onResult: (String?) -> Unit
+    ) : PendingGeckoPrompt() {
+        override fun dismiss() = onResult(null)
+    }
+
+    data class Choice(
+        override val id: String = UUID.randomUUID().toString(),
+        override val originHost: String,
+        override val title: String,
+        override val message: String,
+        val options: List<GeckoChoiceOption>,
+        val isMultiple: Boolean,
+        val onConfirmIds: (List<String>) -> Unit,
+        val onDismissCallback: () -> Unit
+    ) : PendingGeckoPrompt() {
+        override fun dismiss() = onDismissCallback()
+    }
+
+    data class BasicAuth(
+        override val id: String = UUID.randomUUID().toString(),
+        override val originHost: String,
+        override val title: String,
+        override val message: String,
+        val passwordOnly: Boolean,
+        val initialUsername: String,
+        val onConfirmCredentials: (username: String, password: String) -> Unit,
+        val onDismissCallback: () -> Unit
+    ) : PendingGeckoPrompt() {
+        override fun dismiss() = onDismissCallback()
+    }
 }
 
 data class BrowserTab(
@@ -76,6 +143,7 @@ data class BrowserTab(
     val isDesktopMode: Boolean = false,
     val isLoading: Boolean = false,
     val progress: Int = 0,
+    val isSecure: Boolean = false,
     val canGoBack: Boolean = false,
     val canGoForward: Boolean = false,
     val isHomePage: Boolean = true,

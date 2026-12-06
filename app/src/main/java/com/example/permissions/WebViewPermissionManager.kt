@@ -9,17 +9,16 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoSession
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Dedicated WebViewPermissionManager implementing strict Two-Level Permission enforcement:
  * - Level A: Android OS runtime permissions (CAMERA, RECORD_AUDIO, LOCATION, POST_NOTIFICATIONS)
  * - Level B: Per-origin Website permissions stored in Room (Normal) or in-memory (Incognito)
  *
- * Security guarantees:
- * - Never auto-grants unknown or unsupported PermissionRequest resources.
- * - Always inspects the exact requesting origin (not just the visible URL bar).
- * - Requires secure origins for sensitive permissions.
- * - Immediately denies and cancels pending prompts on navigation, redirect, tab switch, or closure.
+ * Supports both GeckoView's [GeckoSession.PermissionDelegate] and legacy WebView permission callbacks.
  */
 class WebViewPermissionManager(
     private val repository: WebsitePermissionRepository,
@@ -74,6 +73,55 @@ class WebViewPermissionManager(
         ) : ActiveRequest {
             override fun deny() {
                 onResolved(false)
+            }
+        }
+
+        data class GeckoContent(
+            override val prompt: PendingPermissionPrompt,
+            val permissionType: WebsitePermissionType,
+            val result: GeckoResult<Int>,
+            val completed: AtomicBoolean = AtomicBoolean(false)
+        ) : ActiveRequest {
+            fun completeOnce(value: Int) {
+                if (completed.compareAndSet(false, true)) {
+                    result.complete(value)
+                }
+            }
+
+            override fun deny() {
+                completeOnce(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+            }
+        }
+
+        data class GeckoMedia(
+            override val prompt: PendingPermissionPrompt,
+            val videoSource: GeckoSession.PermissionDelegate.MediaSource?,
+            val audioSource: GeckoSession.PermissionDelegate.MediaSource?,
+            val callback: GeckoSession.PermissionDelegate.MediaCallback,
+            val pendingTypes: List<WebsitePermissionType>,
+            val preApprovedVideo: Boolean,
+            val preApprovedAudio: Boolean,
+            val completed: AtomicBoolean = AtomicBoolean(false)
+        ) : ActiveRequest {
+            fun grantOnce(
+                video: GeckoSession.PermissionDelegate.MediaSource?,
+                audio: GeckoSession.PermissionDelegate.MediaSource?
+            ) {
+                if (completed.compareAndSet(false, true)) {
+                    try {
+                        callback.grant(video, audio)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+
+            override fun deny() {
+                if (completed.compareAndSet(false, true)) {
+                    try {
+                        callback.reject()
+                    } catch (_: Exception) {
+                    }
+                }
             }
         }
     }
@@ -376,6 +424,206 @@ class WebViewPermissionManager(
     }
 
     /**
+     * Bridges GeckoView's [GeckoSession.PermissionDelegate.onAndroidPermissionsRequest] to
+     * Android's Activity Result runtime permission launcher.
+     */
+    fun handleGeckoAndroidPermissionsRequest(
+        permissions: Array<out String>,
+        callback: GeckoSession.PermissionDelegate.Callback
+    ) {
+        val permList = permissions.toList()
+        if (permList.isEmpty()) {
+            callback.grant()
+            return
+        }
+        onRequestAndroidPermissions(permList) { results ->
+            refreshAndroidPermissionStatus()
+            val allGranted = permList.all { perm ->
+                results[perm] == true || androidChecker.isGranted(perm)
+            }
+            if (allGranted) {
+                callback.grant()
+            } else {
+                callback.reject()
+            }
+        }
+    }
+
+    /**
+     * Bridges GeckoView's [GeckoSession.PermissionDelegate.onContentPermissionRequest] (Geolocation,
+     * Notifications, EME Protected Media, Storage Access, Autoplay) into Aura's Two-Level Permission flow.
+     */
+    fun handleGeckoContentPermissionRequest(
+        tabId: String,
+        perm: GeckoSession.PermissionDelegate.ContentPermission,
+        isIncognito: Boolean,
+        globalNotificationsEnabled: Boolean
+    ): GeckoResult<Int> {
+        val result = GeckoResult<Int>()
+        val allowVal = GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+        val denyVal = GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+
+        // Non-sensitive browser capabilities needed for smooth web login & media playback
+        when (perm.permission) {
+            GeckoSession.PermissionDelegate.PERMISSION_STORAGE_ACCESS,
+            GeckoSession.PermissionDelegate.PERMISSION_PERSISTENT_STORAGE,
+            GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE,
+            GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE -> {
+                result.complete(allowVal)
+                return result
+            }
+        }
+
+        val mappedType = when (perm.permission) {
+            GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION -> WebsitePermissionType.LOCATION
+            GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION -> WebsitePermissionType.NOTIFICATIONS
+            GeckoSession.PermissionDelegate.PERMISSION_MEDIA_KEY_SYSTEM_ACCESS -> WebsitePermissionType.PROTECTED_MEDIA
+            else -> {
+                result.complete(denyVal)
+                return result
+            }
+        }
+
+        if (mappedType == WebsitePermissionType.NOTIFICATIONS && !globalNotificationsEnabled) {
+            result.complete(denyVal)
+            return result
+        }
+
+        val normalizedOrigin = OriginNormalizer.normalizeOrigin(perm.uri)
+        if (normalizedOrigin == null || !OriginNormalizer.isSecureOrigin(normalizedOrigin)) {
+            result.complete(denyVal)
+            onStatusFeedback("Blocked ${mappedType.displayName} request from an insecure origin")
+            return result
+        }
+
+        scope.launch {
+            val siteState = repository.resolvePermissionState(normalizedOrigin, mappedType, tabId, isIncognito)
+            val osSatisfied = androidChecker.checkStatus().isSatisfiedFor(mappedType)
+
+            withContext(Dispatchers.Main) {
+                when {
+                    siteState == PermissionState.BLOCK -> result.complete(denyVal)
+                    siteState == PermissionState.ALLOW && osSatisfied -> result.complete(allowVal)
+                    else -> {
+                        val prompt = PendingPermissionPrompt(
+                            tabId = tabId,
+                            origin = normalizedOrigin,
+                            hostname = OriginNormalizer.extractDisplayHost(normalizedOrigin),
+                            permissionTypes = listOf(mappedType),
+                            isIncognito = isIncognito,
+                            requiresAndroidPermission = !osSatisfied
+                        )
+                        enqueueRequest(
+                            ActiveRequest.GeckoContent(
+                                prompt = prompt,
+                                permissionType = mappedType,
+                                result = result
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    /**
+     * Bridges GeckoView's [GeckoSession.PermissionDelegate.onMediaPermissionRequest] (Camera / Microphone)
+     * into Aura's Two-Level Permission flow.
+     */
+    fun handleGeckoMediaPermissionRequest(
+        tabId: String,
+        uri: String,
+        video: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+        audio: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+        callback: GeckoSession.PermissionDelegate.MediaCallback,
+        isIncognito: Boolean
+    ) {
+        val normalizedOrigin = OriginNormalizer.normalizeOrigin(uri)
+        if (normalizedOrigin == null || !OriginNormalizer.isSecureOrigin(normalizedOrigin)) {
+            callback.reject()
+            onStatusFeedback("Blocked camera/microphone request from an insecure origin")
+            return
+        }
+
+        val selectedVideo = video?.firstOrNull()
+        val selectedAudio = audio?.firstOrNull()
+        if (selectedVideo == null && selectedAudio == null) {
+            callback.reject()
+            return
+        }
+
+        scope.launch {
+            val osStatus = androidChecker.checkStatus()
+            val typesNeedingPrompt = mutableListOf<WebsitePermissionType>()
+            var preApprovedVideo = false
+            var preApprovedAudio = false
+
+            if (selectedVideo != null) {
+                when (repository.resolvePermissionState(normalizedOrigin, WebsitePermissionType.CAMERA, tabId, isIncognito)) {
+                    PermissionState.BLOCK -> Unit
+                    PermissionState.ALLOW -> {
+                        if (osStatus.isSatisfiedFor(WebsitePermissionType.CAMERA)) {
+                            preApprovedVideo = true
+                        } else {
+                            typesNeedingPrompt.add(WebsitePermissionType.CAMERA)
+                        }
+                    }
+                    PermissionState.ASK -> typesNeedingPrompt.add(WebsitePermissionType.CAMERA)
+                }
+            }
+
+            if (selectedAudio != null) {
+                when (repository.resolvePermissionState(normalizedOrigin, WebsitePermissionType.MICROPHONE, tabId, isIncognito)) {
+                    PermissionState.BLOCK -> Unit
+                    PermissionState.ALLOW -> {
+                        if (osStatus.isSatisfiedFor(WebsitePermissionType.MICROPHONE)) {
+                            preApprovedAudio = true
+                        } else {
+                            typesNeedingPrompt.add(WebsitePermissionType.MICROPHONE)
+                        }
+                    }
+                    PermissionState.ASK -> typesNeedingPrompt.add(WebsitePermissionType.MICROPHONE)
+                }
+            }
+
+            withContext(Dispatchers.Main) {
+                if (typesNeedingPrompt.isEmpty()) {
+                    val v = if (preApprovedVideo) selectedVideo else null
+                    val a = if (preApprovedAudio) selectedAudio else null
+                    if (v != null || a != null) {
+                        callback.grant(v, a)
+                    } else {
+                        callback.reject()
+                    }
+                    return@withContext
+                }
+
+                val missingOs = androidChecker.missingPermissionsFor(typesNeedingPrompt)
+                val prompt = PendingPermissionPrompt(
+                    tabId = tabId,
+                    origin = normalizedOrigin,
+                    hostname = OriginNormalizer.extractDisplayHost(normalizedOrigin),
+                    permissionTypes = typesNeedingPrompt.distinct(),
+                    isIncognito = isIncognito,
+                    requiresAndroidPermission = missingOs.isNotEmpty()
+                )
+                enqueueRequest(
+                    ActiveRequest.GeckoMedia(
+                        prompt = prompt,
+                        videoSource = selectedVideo,
+                        audioSource = selectedAudio,
+                        callback = callback,
+                        pendingTypes = typesNeedingPrompt.distinct(),
+                        preApprovedVideo = preApprovedVideo,
+                        preApprovedAudio = preApprovedAudio
+                    )
+                )
+            }
+        }
+    }
+
+    /**
      * Processes the user's choice from the custom Aura Browser permission dialog.
      * If approved and Android runtime permissions are needed, launches the real Android system dialog.
      */
@@ -492,6 +740,59 @@ class WebViewPermissionManager(
                     )
                     withContext(Dispatchers.Main) {
                         active.onResolved(true)
+                        advanceQueue()
+                    }
+                }
+
+                is ActiveRequest.GeckoContent -> {
+                    val osGranted = currentOsStatus.isSatisfiedFor(active.permissionType)
+                    if (osGranted) {
+                        repository.saveUserDecision(
+                            prompt.origin,
+                            active.permissionType,
+                            decision,
+                            prompt.tabId,
+                            prompt.isIncognito
+                        )
+                    }
+                    withContext(Dispatchers.Main) {
+                        val value = if (osGranted) {
+                            GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                        } else {
+                            GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+                        }
+                        active.completeOnce(value)
+                        if (!osGranted) {
+                            onStatusFeedback("Android ${active.permissionType.displayName} permission denied — website access was not granted")
+                        }
+                        advanceQueue()
+                    }
+                }
+
+                is ActiveRequest.GeckoMedia -> {
+                    var grantVideo = active.preApprovedVideo
+                    var grantAudio = active.preApprovedAudio
+                    var anyOsDenied = false
+                    for (type in active.pendingTypes) {
+                        if (currentOsStatus.isSatisfiedFor(type)) {
+                            repository.saveUserDecision(prompt.origin, type, decision, prompt.tabId, prompt.isIncognito)
+                            if (type == WebsitePermissionType.CAMERA) grantVideo = true
+                            if (type == WebsitePermissionType.MICROPHONE) grantAudio = true
+                        } else {
+                            anyOsDenied = true
+                        }
+                    }
+                    withContext(Dispatchers.Main) {
+                        val v = if (grantVideo) active.videoSource else null
+                        val a = if (grantAudio) active.audioSource else null
+                        if (v != null || a != null) {
+                            active.grantOnce(v, a)
+                        } else {
+                            active.deny()
+                        }
+                        if (anyOsDenied) {
+                            onStatusFeedback("Android camera/microphone permission denied — website access was not granted")
+                        }
                         advanceQueue()
                     }
                 }

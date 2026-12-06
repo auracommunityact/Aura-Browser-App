@@ -7,8 +7,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.speech.RecognizerIntent
-import android.webkit.ValueCallback
-import android.webkit.WebChromeClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -45,12 +43,13 @@ import com.example.notifications.WebsiteNotificationManager
 import com.example.permissions.OriginNormalizer
 import com.example.permissions.WebsitePermissionType
 import com.example.privacy.PrivacyManager
+import com.example.tabs.PendingFileUploadRequest
 import com.example.ui.BrowserViewModel
 import com.example.ui.auth.AuraAuthScreen
 import com.example.ui.browser.BrowserScreen
+import com.example.ui.browser.GeckoPromptDialog
 import com.example.ui.browser.GoogleOAuthPromptDialog
-import com.example.ui.browser.JsWebDialog
-import com.example.ui.browser.PopupWebViewOverlay
+import com.example.ui.browser.PopupGeckoOverlay
 import com.example.ui.components.AuraAiSheet
 import com.example.ui.home.HomeScreen
 import com.example.ui.library.LibraryScreen
@@ -254,10 +253,10 @@ private fun AuthenticatedAuraBrowser(
     val isSiteSettingsSheetOpen by viewModel.isSiteSettingsSheetOpen.collectAsStateWithLifecycle()
     val activeSitePermissions by viewModel.activeSitePermissions.collectAsStateWithLifecycle()
 
-    // Web Auth, Popup Windows & JS Dialogs
+    // GeckoView Popup Windows & Prompt Dialogs
     val activePopupWindow by viewModel.activePopupWindow.collectAsStateWithLifecycle()
     val pendingGoogleOAuthPrompt by viewModel.pendingGoogleOAuthPrompt.collectAsStateWithLifecycle()
-    val pendingJsDialog by viewModel.pendingJsDialog.collectAsStateWithLifecycle()
+    val pendingGeckoPrompt by viewModel.pendingGeckoPrompt.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -298,14 +297,14 @@ private fun AuthenticatedAuraBrowser(
         }
     }
 
-    // Real Website File Upload Support (WebChromeClient.onShowFileChooser — single & multi-file, zero storage permissions)
-    var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
-    val fileChooserLauncher = rememberLauncherForActivityResult(
+    // Real Website File Upload Support (GeckoView PromptDelegate.onFilePrompt — single & multi-file, zero storage permissions)
+    var pendingFileUploadRequest by remember { mutableStateOf<PendingFileUploadRequest?>(null) }
+    val fileUploadLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        val callback = pendingFileCallback
-        pendingFileCallback = null
-        if (callback != null) {
+        val req = pendingFileUploadRequest
+        pendingFileUploadRequest = null
+        if (req != null) {
             val uris = if (result.resultCode == Activity.RESULT_OK) {
                 val data = result.data
                 val clipData = data?.clipData
@@ -313,50 +312,43 @@ private fun AuthenticatedAuraBrowser(
                     clipData != null && clipData.itemCount > 0 -> {
                         Array(clipData.itemCount) { idx -> clipData.getItemAt(idx).uri }
                     }
-                    else -> {
-                        WebChromeClient.FileChooserParams.parseResult(result.resultCode, data)
-                            ?: data?.data?.let { arrayOf(it) }
-                    }
+                    data?.data != null -> arrayOf(data.data!!)
+                    else -> null
                 }
             } else {
                 null
             }
-            callback.onReceiveValue(uris)
+            req.onFilesSelected(uris)
         }
     }
 
-    DisposableEffect(viewModel, fileChooserLauncher) {
-        viewModel.registerFileChooserHandler { callback, params ->
-            pendingFileCallback?.onReceiveValue(null)
-            pendingFileCallback = callback
-            val allowMultiple = params?.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE
-            val acceptedMimeTypes = params?.acceptTypes
-                ?.map { it.trim() }
-                ?.filter { it.isNotBlank() && it.contains("/") }
-                .orEmpty()
+    DisposableEffect(viewModel, fileUploadLauncher) {
+        viewModel.registerFileUploadHandler { request ->
+            pendingFileUploadRequest?.onFilesSelected(null)
+            pendingFileUploadRequest = request
             val chooserIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
-                type = if (acceptedMimeTypes.size == 1) acceptedMimeTypes.first() else "*/*"
-                if (acceptedMimeTypes.size > 1) {
-                    putExtra(Intent.EXTRA_MIME_TYPES, acceptedMimeTypes.toTypedArray())
+                type = if (request.mimeTypes.size == 1) request.mimeTypes.first() else "*/*"
+                if (request.mimeTypes.size > 1) {
+                    putExtra(Intent.EXTRA_MIME_TYPES, request.mimeTypes.toTypedArray())
                 }
-                if (allowMultiple) {
+                if (request.allowMultiple) {
                     putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                 }
             }
             try {
-                fileChooserLauncher.launch(Intent.createChooser(chooserIntent, "Choose file to upload"))
+                fileUploadLauncher.launch(Intent.createChooser(chooserIntent, "Choose file to upload"))
                 true
             } catch (_: Exception) {
-                pendingFileCallback = null
-                callback.onReceiveValue(null)
+                pendingFileUploadRequest = null
+                request.onFilesSelected(null)
                 false
             }
         }
         onDispose {
-            pendingFileCallback?.onReceiveValue(null)
-            pendingFileCallback = null
-            viewModel.registerFileChooserHandler(null)
+            pendingFileUploadRequest?.onFilesSelected(null)
+            pendingFileUploadRequest = null
+            viewModel.registerFileUploadHandler(null)
         }
     }
 
@@ -430,7 +422,8 @@ private fun AuthenticatedAuraBrowser(
                                 tabCount = tabs.size,
                                 isBookmarked = isBookmarked,
                                 isFindInPageVisible = isFindVisible,
-                                getOrCreateWebView = viewModel::getOrCreateWebView,
+                                getOrCreateGeckoSession = viewModel::getOrCreateGeckoSession,
+                                onRegisterActiveGeckoView = viewModel::registerActiveGeckoView,
                                 onSubmitUrl = { viewModel.submitQueryOrUrl(it) },
                                 onGoBack = { viewModel.goBack() },
                                 onGoForward = { viewModel.goForward() },
@@ -644,16 +637,16 @@ private fun AuthenticatedAuraBrowser(
             )
         }
 
-        // Live Popup WebView Overlay (preserves window.opener / postMessage for popup logins & OTP)
+        // Live Popup GeckoView Overlay (preserves window.opener / postMessage for login & OAuth popups)
         activePopupWindow?.let { popup ->
-            PopupWebViewOverlay(
+            PopupGeckoOverlay(
                 popup = popup,
                 onNavigateBack = { viewModel.navigateBackInPopup() },
                 onClose = { viewModel.closeActivePopup() }
             )
         }
 
-        // Transparent Google OAuth / YouTube Google Login handoff to Chrome Custom Tab
+        // Optional Chrome Custom Tab Handoff Dialog
         pendingGoogleOAuthPrompt?.let { oauthPrompt ->
             GoogleOAuthPromptDialog(
                 prompt = oauthPrompt,
@@ -667,12 +660,13 @@ private fun AuthenticatedAuraBrowser(
             )
         }
 
-        // Website JavaScript Alert / Confirm / Prompt Dialog (for signup, OTP, and password reset flows)
-        pendingJsDialog?.let { jsDialog ->
-            JsWebDialog(
-                dialog = jsDialog,
-                onConfirm = { promptVal -> viewModel.resolveJsDialog(confirmed = true, promptValue = promptVal) },
-                onCancel = { viewModel.resolveJsDialog(confirmed = false) }
+        // GeckoView Prompt Dialogs (Alert, Confirm, TextInput, HTML <select> Choice, BasicAuth)
+        pendingGeckoPrompt?.let { prompt ->
+            GeckoPromptDialog(
+                prompt = prompt,
+                onPromptResolved = { resolvedId ->
+                    viewModel.clearPendingGeckoPromptAfterResolve(resolvedId)
+                }
             )
         }
     }

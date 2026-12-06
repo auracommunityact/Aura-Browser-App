@@ -2,7 +2,6 @@ package com.example.ui.browser
 
 import android.content.Intent
 import android.view.ViewGroup
-import android.webkit.WebView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -93,6 +92,8 @@ import com.example.ui.theme.AuraPrimaryBlue
 import com.example.ui.theme.AuraSecondaryBlue
 import com.example.ui.theme.AuraSecureGreen
 import com.example.ui.theme.AuraWarningAmber
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoView
 
 @Composable
 fun BrowserScreen(
@@ -100,7 +101,8 @@ fun BrowserScreen(
     tabCount: Int,
     isBookmarked: Boolean,
     isFindInPageVisible: Boolean,
-    getOrCreateWebView: (String) -> WebView?,
+    getOrCreateGeckoSession: (String) -> GeckoSession?,
+    onRegisterActiveGeckoView: (GeckoView?) -> Unit,
     onSubmitUrl: (String) -> Unit,
     onGoBack: () -> Boolean,
     onGoForward: () -> Unit,
@@ -188,7 +190,7 @@ fun BrowserScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            val isHttps = SearchUrlResolver.isSecureUrl(tab.url)
+                            val isHttps = tab.isSecure || SearchUrlResolver.isSecureUrl(tab.url)
                             IconButton(
                                 onClick = onOpenSiteSettings,
                                 modifier = Modifier
@@ -396,7 +398,7 @@ fun BrowserScreen(
             }
         }
 
-        // Main Real Android WebView Viewport
+        // Main Mozilla GeckoView Viewport
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -404,33 +406,33 @@ fun BrowserScreen(
         ) {
             AndroidView(
                 factory = { ctx ->
-                    android.widget.FrameLayout(ctx).apply {
+                    GeckoView(ctx).apply {
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
+                        onRegisterActiveGeckoView(this)
                     }
                 },
-                update = { container ->
-                    val webView = getOrCreateWebView(tab.id)
-                    if (webView != null) {
-                        val needsAttach = container.childCount != 1 || container.getChildAt(0) !== webView
-                        if (needsAttach) {
-                            container.removeAllViews()
-                            (webView.parent as? ViewGroup)?.removeView(webView)
-                            container.addView(
-                                webView,
-                                ViewGroup.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    ViewGroup.LayoutParams.MATCH_PARENT
-                                )
-                            )
+                update = { geckoView ->
+                    onRegisterActiveGeckoView(geckoView)
+                    val targetSession = getOrCreateGeckoSession(tab.id)
+                    if (targetSession != null && geckoView.session !== targetSession) {
+                        if (geckoView.session != null) {
+                            geckoView.releaseSession()
                         }
+                        geckoView.setSession(targetSession)
                     }
+                },
+                onRelease = { geckoView ->
+                    if (geckoView.session != null) {
+                        geckoView.releaseSession()
+                    }
+                    onRegisterActiveGeckoView(null)
                 },
                 modifier = Modifier
                     .fillMaxSize()
-                    .testTag("aura_webview_container")
+                    .testTag("aura_geckoview_container")
             )
 
             tab.errorState?.let { errorState ->

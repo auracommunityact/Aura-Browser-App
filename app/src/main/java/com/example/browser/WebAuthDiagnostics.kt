@@ -94,4 +94,18 @@ object WebAuthDiagnostics {
             "[GoogleOAuth] tab=$tabId fromPopup=$fromPopup oauth=${sanitizeUrl(oauthUrl)} parent=${sanitizeUrl(parentUrl)}"
         )
     }
+
+    fun logAuthEvent(category: String, message: String, url: String? = null) {
+        Log.i(
+            TAG,
+            "[$category] msg=${sanitizeText(message)} url=${sanitizeUrl(url)}"
+        )
+    }
+
+    fun logAuthError(category: String, message: String, url: String? = null) {
+        Log.w(
+            TAG,
+            "[$category] error=${sanitizeText(message)} url=${sanitizeUrl(url)}"
+        )
+    }
 }

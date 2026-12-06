@@ -1,10 +1,10 @@
 package com.example.ui.browser
 
 import android.view.ViewGroup
-import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,11 +13,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -31,6 +34,7 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -38,6 +42,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -52,22 +57,23 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
 import com.example.search.SearchUrlResolver
 import com.example.tabs.ActivePopupWindow
+import com.example.tabs.PendingGeckoPrompt
 import com.example.tabs.PendingGoogleOAuthPrompt
-import com.example.tabs.PendingJsDialog
 import com.example.ui.theme.AuraPrimaryBlue
 import com.example.ui.theme.AuraSecondaryBlue
 import com.example.ui.theme.AuraSecureGreen
 import com.example.ui.theme.AuraWarningAmber
+import org.mozilla.geckoview.GeckoView
 
 /**
- * Displays a transparent Aura Browser dialog when a website attempts Google OAuth or YouTube Google Sign-In,
- * explaining Google's embedded WebView restriction and separate Chrome Custom Tabs cookie store.
+ * Optional Chrome Custom Tab handoff dialog if ever triggered manually.
  */
 @Composable
 fun GoogleOAuthPromptDialog(
@@ -216,11 +222,12 @@ fun GoogleOAuthPromptDialog(
 }
 
 /**
- * Full-height overlay hosting a live child popup WebView (created via WebChromeClient.onCreateWindow)
- * so popup-based logins, SSO, and OTP windows preserve window.opener and window.postMessage.
+ * Full-height overlay hosting a live child popup [org.mozilla.geckoview.GeckoSession]
+ * created via `NavigationDelegate.onNewSession`.
+ * Preserves `window.opener` and `window.postMessage` for Google Sign-In, OAuth, SSO, and OTP popups.
  */
 @Composable
-fun PopupWebViewOverlay(
+fun PopupGeckoOverlay(
     popup: ActivePopupWindow,
     onNavigateBack: () -> Boolean,
     onClose: () -> Unit
@@ -233,7 +240,7 @@ fun PopupWebViewOverlay(
         color = MaterialTheme.colorScheme.background,
         modifier = Modifier
             .fillMaxSize()
-            .testTag("popup_webview_overlay")
+            .testTag("popup_geckoview_overlay")
     ) {
         Column(
             modifier = Modifier
@@ -265,7 +272,7 @@ fun PopupWebViewOverlay(
                             )
                         }
 
-                        val isHttps = SearchUrlResolver.isSecureUrl(popup.url)
+                        val isHttps = popup.isSecure || SearchUrlResolver.isSecureUrl(popup.url)
                         Icon(
                             imageVector = if (isHttps) Icons.Filled.Lock else Icons.Filled.LockOpen,
                             contentDescription = null,
@@ -321,104 +328,383 @@ fun PopupWebViewOverlay(
 
             AndroidView(
                 factory = { ctx ->
-                    FrameLayout(ctx).apply {
+                    GeckoView(ctx).apply {
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
                     }
                 },
-                update = { container ->
-                    val wv = popup.webView
-                    val needsAttach = container.childCount != 1 || container.getChildAt(0) !== wv
-                    if (needsAttach) {
-                        container.removeAllViews()
-                        (wv.parent as? ViewGroup)?.removeView(wv)
-                        container.addView(
-                            wv,
-                            ViewGroup.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT
-                            )
-                        )
+                update = { geckoView ->
+                    if (geckoView.session !== popup.session) {
+                        if (geckoView.session != null) {
+                            geckoView.releaseSession()
+                        }
+                        geckoView.setSession(popup.session)
+                    }
+                },
+                onRelease = { geckoView ->
+                    if (geckoView.session != null) {
+                        geckoView.releaseSession()
                     }
                 },
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .testTag("popup_webview_container")
+                    .testTag("popup_geckoview_container")
             )
         }
     }
 }
 
 /**
- * Material 3 dialog for WebView JavaScript alert(), confirm(), and prompt() calls during login,
- * signup, OTP verification, and password reset flows.
+ * Material 3 dialog suite for GeckoView [org.mozilla.geckoview.GeckoSession.PromptDelegate]:
+ * - Alert (`window.alert`)
+ * - Confirm (`window.confirm`, `onPopupPrompt`, `onBeforeUnloadPrompt`, `onRepostConfirmPrompt`)
+ * - TextInput (`window.prompt`)
+ * - Choice (HTML `<select>` single & multi-select dropdowns)
+ * - BasicAuth (HTTP Basic/Digest authentication)
  */
 @Composable
-fun JsWebDialog(
-    dialog: PendingJsDialog,
-    onConfirm: (promptValue: String?) -> Unit,
-    onCancel: () -> Unit
+fun GeckoPromptDialog(
+    prompt: PendingGeckoPrompt,
+    onPromptResolved: (String) -> Unit
 ) {
-    var inputText by remember(dialog.id) {
-        mutableStateOf(if (dialog is PendingJsDialog.Prompt) dialog.defaultValue else "")
-    }
-
-    AlertDialog(
-        onDismissRequest = onCancel,
-        containerColor = MaterialTheme.colorScheme.surface,
-        title = {
-            Text(
-                text = dialog.originHost,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+    when (prompt) {
+        is PendingGeckoPrompt.Alert -> {
+            AlertDialog(
+                onDismissRequest = {
+                    prompt.dismiss()
+                    onPromptResolved(prompt.id)
+                },
+                containerColor = MaterialTheme.colorScheme.surface,
+                title = {
+                    Text(
+                        text = prompt.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                text = {
+                    Text(
+                        text = prompt.message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            prompt.dismiss()
+                            onPromptResolved(prompt.id)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AuraPrimaryBlue),
+                        modifier = Modifier.testTag("gecko_prompt_ok_button")
+                    ) {
+                        Text(stringResource(R.string.js_dialog_ok))
+                    }
+                }
             )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    text = dialog.message,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (dialog is PendingJsDialog.Prompt) {
-                    OutlinedTextField(
-                        value = inputText,
-                        onValueChange = { inputText = it },
-                        singleLine = true,
+        }
+
+        is PendingGeckoPrompt.Confirm -> {
+            AlertDialog(
+                onDismissRequest = {
+                    prompt.onResult(false)
+                    onPromptResolved(prompt.id)
+                },
+                containerColor = MaterialTheme.colorScheme.surface,
+                title = {
+                    Text(
+                        text = prompt.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                text = {
+                    Text(
+                        text = prompt.message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            prompt.onResult(true)
+                            onPromptResolved(prompt.id)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AuraPrimaryBlue),
+                        modifier = Modifier.testTag("gecko_prompt_ok_button")
+                    ) {
+                        Text(prompt.positiveLabel)
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            prompt.onResult(false)
+                            onPromptResolved(prompt.id)
+                        },
+                        modifier = Modifier.testTag("gecko_prompt_cancel_button")
+                    ) {
+                        Text(prompt.negativeLabel)
+                    }
+                }
+            )
+        }
+
+        is PendingGeckoPrompt.TextInput -> {
+            var inputText by remember(prompt.id) { mutableStateOf(prompt.defaultValue) }
+            AlertDialog(
+                onDismissRequest = {
+                    prompt.onResult(null)
+                    onPromptResolved(prompt.id)
+                },
+                containerColor = MaterialTheme.colorScheme.surface,
+                title = {
+                    Text(
+                        text = prompt.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (prompt.message.isNotBlank()) {
+                            Text(
+                                text = prompt.message,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        OutlinedTextField(
+                            value = inputText,
+                            onValueChange = { inputText = it },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("gecko_prompt_text_input")
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            prompt.onResult(inputText)
+                            onPromptResolved(prompt.id)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AuraPrimaryBlue),
+                        modifier = Modifier.testTag("gecko_prompt_ok_button")
+                    ) {
+                        Text(stringResource(R.string.js_dialog_ok))
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            prompt.onResult(null)
+                            onPromptResolved(prompt.id)
+                        },
+                        modifier = Modifier.testTag("gecko_prompt_cancel_button")
+                    ) {
+                        Text(stringResource(R.string.js_dialog_cancel))
+                    }
+                }
+            )
+        }
+
+        is PendingGeckoPrompt.Choice -> {
+            var selectedIds by remember(prompt.id) {
+                mutableStateOf(prompt.options.filter { it.selected }.map { it.id }.toSet())
+            }
+            AlertDialog(
+                onDismissRequest = {
+                    prompt.dismiss()
+                    onPromptResolved(prompt.id)
+                },
+                containerColor = MaterialTheme.colorScheme.surface,
+                title = {
+                    Text(
+                        text = prompt.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                text = {
+                    LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("js_prompt_input")
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    onConfirm(if (dialog is PendingJsDialog.Prompt) inputText else null)
+                            .heightIn(max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        items(prompt.options, key = { it.id }) { option ->
+                            if (option.isSeparator) {
+                                if (option.label.isNotBlank()) {
+                                    Text(
+                                        text = option.label,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = AuraSecondaryBlue,
+                                        modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
+                                    )
+                                } else {
+                                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                }
+                            } else {
+                                val isSelected = option.id in selectedIds
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(enabled = !option.disabled) {
+                                            if (prompt.isMultiple) {
+                                                selectedIds = if (isSelected) {
+                                                    selectedIds - option.id
+                                                } else {
+                                                    selectedIds + option.id
+                                                }
+                                            } else {
+                                                prompt.onConfirmIds(listOf(option.id))
+                                                onPromptResolved(prompt.id)
+                                            }
+                                        }
+                                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (prompt.isMultiple) {
+                                        Checkbox(
+                                            checked = isSelected,
+                                            enabled = !option.disabled,
+                                            onCheckedChange = null
+                                        )
+                                    } else {
+                                        RadioButton(
+                                            selected = isSelected,
+                                            enabled = !option.disabled,
+                                            onClick = null
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = option.label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (option.disabled) {
+                                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = AuraPrimaryBlue),
-                modifier = Modifier.testTag("js_dialog_ok_button")
-            ) {
-                Text(stringResource(R.string.js_dialog_ok))
-            }
-        },
-        dismissButton = if (dialog !is PendingJsDialog.Alert) {
-            {
-                TextButton(
-                    onClick = onCancel,
-                    modifier = Modifier.testTag("js_dialog_cancel_button")
-                ) {
-                    Text(stringResource(R.string.js_dialog_cancel))
+                confirmButton = {
+                    if (prompt.isMultiple) {
+                        Button(
+                            onClick = {
+                                prompt.onConfirmIds(selectedIds.toList())
+                                onPromptResolved(prompt.id)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = AuraPrimaryBlue),
+                            modifier = Modifier.testTag("gecko_prompt_ok_button")
+                        ) {
+                            Text(stringResource(R.string.js_dialog_ok))
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            prompt.dismiss()
+                            onPromptResolved(prompt.id)
+                        },
+                        modifier = Modifier.testTag("gecko_prompt_cancel_button")
+                    ) {
+                        Text(stringResource(R.string.js_dialog_cancel))
+                    }
                 }
-            }
-        } else {
-            null
+            )
         }
-    )
+
+        is PendingGeckoPrompt.BasicAuth -> {
+            var username by remember(prompt.id) { mutableStateOf(prompt.initialUsername) }
+            var password by remember(prompt.id) { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = {
+                    prompt.dismiss()
+                    onPromptResolved(prompt.id)
+                },
+                containerColor = MaterialTheme.colorScheme.surface,
+                title = {
+                    Text(
+                        text = prompt.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = prompt.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (!prompt.passwordOnly) {
+                            OutlinedTextField(
+                                value = username,
+                                onValueChange = { username = it },
+                                label = { Text("Username") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("gecko_auth_username_input")
+                            )
+                        }
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = { password = it },
+                            label = { Text("Password") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("gecko_auth_password_input")
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            prompt.onConfirmCredentials(username, password)
+                            onPromptResolved(prompt.id)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AuraPrimaryBlue),
+                        modifier = Modifier.testTag("gecko_prompt_ok_button")
+                    ) {
+                        Text("Sign In")
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            prompt.dismiss()
+                            onPromptResolved(prompt.id)
+                        },
+                        modifier = Modifier.testTag("gecko_prompt_cancel_button")
+                    ) {
+                        Text(stringResource(R.string.js_dialog_cancel))
+                    }
+                }
+            )
+        }
+    }
 }

@@ -4,13 +4,11 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
-import android.webkit.ValueCallback
-import android.webkit.WebChromeClient
-import android.webkit.WebView
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.bookmarks.BookmarkRepository
 import com.example.browser.CustomTabAuthLauncher
+import com.example.browser.GeckoRuntimeProvider
 import com.example.browser.OAuthCallbackResult
 import com.example.browser.OAuthPkceManager
 import com.example.browser.WebAuthDetector
@@ -52,10 +50,13 @@ import com.example.settings.SettingsRepository
 import com.example.settings.ThemeMode
 import com.example.tabs.ActivePopupWindow
 import com.example.tabs.BrowserTab
+import com.example.tabs.PendingFileUploadRequest
+import com.example.tabs.PendingGeckoPrompt
 import com.example.tabs.PendingGoogleOAuthPrompt
-import com.example.tabs.PendingJsDialog
 import com.example.tabs.TabManager
 import com.google.firebase.firestore.FirebaseFirestoreException
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoView
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -115,7 +116,7 @@ class BrowserViewModel(
         androidChecker = androidPermissionChecker
     )
 
-    private var fileChooserLauncher: ((ValueCallback<Array<Uri>>, WebChromeClient.FileChooserParams?) -> Boolean)? = null
+    private var fileUploadLauncher: ((PendingFileUploadRequest) -> Boolean)? = null
     private var androidPermissionRequester: ((List<String>, (Map<String, Boolean>) -> Unit) -> Unit)? = null
 
     val permissionManager = WebViewPermissionManager(
@@ -183,108 +184,42 @@ class BrowserViewModel(
                 }
             }
         },
-        onFileChooserRequested = { callback, params ->
-            fileChooserLauncher?.invoke(callback, params) ?: run {
-                callback.onReceiveValue(null)
+        onFileUploadRequested = { request ->
+            fileUploadLauncher?.invoke(request) ?: run {
+                request.onFilesSelected(null)
                 false
             }
         },
-        onWebPermissionRequest = { tabId, request, isIncognito ->
-            permissionManager.handleWebPermissionRequest(tabId, request, isIncognito)
+        onGeckoAndroidPermissionsRequest = { permissions, callback ->
+            permissionManager.handleGeckoAndroidPermissionsRequest(permissions, callback)
         },
-        onWebPermissionRequestCanceled = { tabId, request ->
-            permissionManager.handleWebPermissionRequestCanceled(tabId, request)
+        onGeckoContentPermissionRequest = { tabId, perm, isIncognito ->
+            permissionManager.handleGeckoContentPermissionRequest(
+                tabId = tabId,
+                perm = perm,
+                isIncognito = isIncognito,
+                globalNotificationsEnabled = preferences.value.websiteNotificationsEnabled
+            )
         },
-        onGeolocationPrompt = { tabId, origin, callback, isIncognito ->
-            permissionManager.handleGeolocationPrompt(tabId, origin, callback, isIncognito)
-        },
-        onGeolocationHidePrompt = { tabId ->
-            permissionManager.handleGeolocationHidePrompt(tabId)
+        onGeckoMediaPermissionRequest = { tabId, uri, video, audio, callback, isIncognito ->
+            permissionManager.handleGeckoMediaPermissionRequest(
+                tabId = tabId,
+                uri = uri,
+                video = video,
+                audio = audio,
+                callback = callback,
+                isIncognito = isIncognito
+            )
         },
         onOriginNavigated = { tabId, oldOrigin, newOrigin ->
             permissionManager.onTabNavigated(tabId, oldOrigin, newOrigin)
         },
-        onOriginReady = { tabId, webView, url, isIncognito ->
-            viewModelScope.launch {
-                val effective = permissionRepository.getEffectiveSitePermissions(url, tabId, isIncognito)
-                val notifState = effective[WebsitePermissionType.NOTIFICATIONS] ?: PermissionState.ASK
-                val effectiveNotif = if (preferences.value.websiteNotificationsEnabled) notifState else PermissionState.BLOCK
-                withContext(Dispatchers.Main) {
-                    PrivacyManager.applySiteContentPermissions(webView, effective)
-                    if (webView.settings.javaScriptEnabled && OriginNormalizer.isSecureOrigin(url)) {
-                        webView.evaluateJavascript(
-                            WebsiteNotificationManager.buildNotificationShimJs(effectiveNotif),
-                            null
-                        )
-                    }
-                }
-            }
-        },
-        onNotificationPermissionRequested = { tabId, webView, reqId, isIncognito ->
-            val authoritativeUrl = webView.url
-            permissionManager.handleWebsiteNotificationPermissionRequest(
-                tabId = tabId,
-                rawOrigin = authoritativeUrl,
-                isIncognito = isIncognito,
-                globalNotificationsEnabled = preferences.value.websiteNotificationsEnabled
-            ) { resolvedState ->
-                val jsState = when (resolvedState) {
-                    PermissionState.ALLOW -> "granted"
-                    PermissionState.BLOCK -> "denied"
-                    PermissionState.ASK -> "default"
-                }
-                webView.evaluateJavascript(
-                    "if(window.__auraResolveNotificationPermission){window.__auraResolveNotificationPermission('$reqId','$jsState');}",
-                    null
-                )
-            }
-        },
-        onWebsiteNotificationPosted = { tabId, webView, title, body, targetUrl, isIncognito ->
-            val authoritativeUrl = webView.url
-            val siteName = webView.title?.takeIf { it.isNotBlank() }
-                ?: OriginNormalizer.extractDisplayHost(authoritativeUrl.orEmpty())
-            viewModelScope.launch {
-                notificationManager.postWebsiteNotification(
-                    rawOrigin = authoritativeUrl,
-                    websiteName = siteName,
-                    title = title,
-                    body = body,
-                    rawTargetUrl = targetUrl,
-                    tabId = tabId,
-                    isIncognito = isIncognito,
-                    preferences = preferences.value
-                )
-            }
-        },
-        onGoogleOAuthDetected = { tabId, oauthUrl, parentUrl, isFromPopup ->
-            val preferredSite = WebAuthDetector.resolvePreferredCustomTabSiteUrl(oauthUrl, parentUrl)
-            val isYouTube = WebAuthDetector.isYouTubeSignIn(oauthUrl, parentUrl)
-            val displayHost = OriginNormalizer.extractDisplayHost(preferredSite).ifBlank {
-                OriginNormalizer.extractDisplayHost(oauthUrl)
-            }
-            _pendingGoogleOAuthPrompt.value = PendingGoogleOAuthPrompt(
-                tabId = tabId,
-                oauthUrl = oauthUrl,
-                parentUrl = parentUrl,
-                preferredSiteUrl = preferredSite,
-                siteDisplayHost = displayHost,
-                isYouTube = isYouTube,
-                isFromPopup = isFromPopup
-            )
-        },
         onOAuthCallbackRedirect = { _, callbackUri ->
             handleOAuthCallbackUri(callbackUri)
         },
-        onJsDialogRequested = { dialog ->
-            cancelPendingJsDialog()
-            _pendingJsDialog.value = dialog
-        },
-        onHttpAuthError = { _, _, statusCode ->
-            when (statusCode) {
-                401 -> showMessage("Authentication required (HTTP 401). Please sign in again.")
-                403 -> showMessage("Access denied by website (HTTP 403).")
-                in 500..599 -> showMessage("Website server error (HTTP $statusCode). Please retry.")
-            }
+        onPromptRequested = { prompt ->
+            dismissPendingGeckoPrompt()
+            _pendingGeckoPrompt.value = prompt
         },
         onTabSwitchedCallback = { previousTabId ->
             permissionManager.onTabSwitched(previousTabId)
@@ -304,8 +239,8 @@ class BrowserViewModel(
     private val _pendingGoogleOAuthPrompt = MutableStateFlow<PendingGoogleOAuthPrompt?>(null)
     val pendingGoogleOAuthPrompt: StateFlow<PendingGoogleOAuthPrompt?> = _pendingGoogleOAuthPrompt.asStateFlow()
 
-    private val _pendingJsDialog = MutableStateFlow<PendingJsDialog?>(null)
-    val pendingJsDialog: StateFlow<PendingJsDialog?> = _pendingJsDialog.asStateFlow()
+    private val _pendingGeckoPrompt = MutableStateFlow<PendingGeckoPrompt?>(null)
+    val pendingGeckoPrompt: StateFlow<PendingGeckoPrompt?> = _pendingGeckoPrompt.asStateFlow()
 
     val activeTab: StateFlow<BrowserTab?> = combine(tabs, activeTabId) { list, id ->
         list.firstOrNull { it.id == id } ?: list.firstOrNull()
@@ -466,13 +401,17 @@ class BrowserViewModel(
         }
     }
 
-    fun registerFileChooserHandler(
-        handler: ((ValueCallback<Array<Uri>>, WebChromeClient.FileChooserParams?) -> Boolean)?
+    fun registerFileUploadHandler(
+        handler: ((PendingFileUploadRequest) -> Boolean)?
     ) {
-        fileChooserLauncher = handler
+        fileUploadLauncher = handler
     }
 
-    fun getOrCreateWebView(tabId: String): WebView? = tabManager.getOrCreateWebView(tabId)
+    fun getOrCreateGeckoSession(tabId: String): GeckoSession? = tabManager.getOrCreateSession(tabId)
+
+    fun registerActiveGeckoView(geckoView: GeckoView?) {
+        tabManager.registerActiveGeckoView(geckoView)
+    }
 
     fun navigateTo(destination: AuraDestination) {
         _isFindInPageVisible.value = false
@@ -700,7 +639,8 @@ class BrowserViewModel(
     // Privacy & Settings
     fun clearBrowsingData(options: ClearDataOptions) {
         viewModelScope.launch {
-            PrivacyManager.clearBrowsingData(appContext, tabManager.allWebViews(), options)
+            GeckoRuntimeProvider.clearBrowsingData(options)
+            PrivacyManager.clearBrowsingData(appContext, emptyList(), options)
             if (options.clearHistory) {
                 historyRepo.clearAll()
             }
@@ -808,13 +748,14 @@ class BrowserViewModel(
     }
 
     fun captureActivePageForVisualLens() {
-        val shot = tabManager.captureCurrentTabScreenshot()
-        if (shot != null) {
-            _selectedAiImage.value = shot
-            _selectedAiMode.value = AuraAiMode.VISUAL_LENS
-            _isAiSheetOpen.value = true
-        } else {
-            showMessage("Open a webpage first to capture it for Visual Lens")
+        tabManager.captureCurrentTabScreenshot { shot ->
+            if (shot != null) {
+                _selectedAiImage.value = shot
+                _selectedAiMode.value = AuraAiMode.VISUAL_LENS
+                _isAiSheetOpen.value = true
+            } else {
+                showMessage("Open a webpage first to capture it for Visual Lens")
+            }
         }
     }
 
@@ -1036,11 +977,13 @@ class BrowserViewModel(
     }
 
     fun clearSiteCookies(origin: String) {
+        GeckoRuntimeProvider.clearSiteCookiesForOrigin(origin)
         PrivacyManager.clearSiteCookiesForOrigin(origin)
         showMessage("Cookies cleared for ${OriginNormalizer.extractDisplayHost(origin)}")
     }
 
     fun clearSiteData(origin: String) {
+        GeckoRuntimeProvider.clearSiteDataForOrigin(origin)
         PrivacyManager.clearSiteDataForOrigin(origin)
         PrivacyManager.clearSiteCookiesForOrigin(origin)
         showMessage("Site data cleared for ${OriginNormalizer.extractDisplayHost(origin)}")
@@ -1170,32 +1113,18 @@ class BrowserViewModel(
 
     fun navigateBackInPopup(): Boolean = tabManager.navigateBackInPopup()
 
-    fun resolveJsDialog(confirmed: Boolean, promptValue: String? = null) {
-        val dialog = _pendingJsDialog.value ?: return
-        _pendingJsDialog.value = null
-        when (dialog) {
-            is PendingJsDialog.Alert -> if (confirmed) dialog.result.confirm() else dialog.result.cancel()
-            is PendingJsDialog.Confirm -> if (confirmed) dialog.result.confirm() else dialog.result.cancel()
-            is PendingJsDialog.Prompt -> {
-                if (confirmed) {
-                    dialog.result.confirm(promptValue.orEmpty())
-                } else {
-                    dialog.result.cancel()
-                }
-            }
+    fun dismissPendingGeckoPrompt() {
+        val existing = _pendingGeckoPrompt.value ?: return
+        _pendingGeckoPrompt.value = null
+        try {
+            existing.dismiss()
+        } catch (_: Exception) {
         }
     }
 
-    private fun cancelPendingJsDialog() {
-        val existing = _pendingJsDialog.value ?: return
-        _pendingJsDialog.value = null
-        try {
-            when (existing) {
-                is PendingJsDialog.Alert -> existing.result.cancel()
-                is PendingJsDialog.Confirm -> existing.result.cancel()
-                is PendingJsDialog.Prompt -> existing.result.cancel()
-            }
-        } catch (_: Exception) {
+    fun clearPendingGeckoPromptAfterResolve(promptId: String) {
+        if (_pendingGeckoPrompt.value?.id == promptId) {
+            _pendingGeckoPrompt.value = null
         }
     }
 
@@ -1225,7 +1154,7 @@ class BrowserViewModel(
 
     override fun onCleared() {
         super.onCleared()
-        cancelPendingJsDialog()
+        dismissPendingGeckoPrompt()
         permissionManager.revokeAllPending()
         tabManager.destroyAll()
     }
