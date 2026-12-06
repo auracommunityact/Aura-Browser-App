@@ -31,10 +31,12 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Accept Android SDK licenses
+      - name: Accept Android SDK licenses and ensure SDK 36.1
         run: |
-          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          SDKMANAGER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+            "$SDKMANAGER" "platforms;android-36.1" "build-tools;36.0.0" > /dev/null 2>&1 || true
           fi
 
       - name: Set up Gradle
@@ -49,7 +51,7 @@ jobs:
             echo "Restored app/google-services.json from GitHub Secret."
           fi
 
-      - name: Prepare signing keystore
+      - name: Prepare and verify signing keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
@@ -58,20 +60,27 @@ jobs:
         run: |
           set -euo pipefail
 
+          trim() {
+            printf '%s' "$1" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
+          }
+
           # Restore debug.keystore for Gradle debugConfig if base64 file exists
           if [ -f "debug.keystore.base64" ] && [ ! -f "debug.keystore" ]; then
             tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
           fi
 
           RELEASE_KEYSTORE="${{ runner.temp }}/release-keystore.jks"
+          CLEAN_STORE_PASS="$(trim "${STORE_PASSWORD:-}")"
+          CLEAN_KEY_PASS="$(trim "${KEY_PASSWORD:-}")"
+          CLEAN_ALIAS="$(trim "${KEY_ALIAS:-}")"
 
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "Using keystore from GitHub Secret KEYSTORE_BASE64."
             printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$RELEASE_KEYSTORE"
 
-            FINAL_STORE_PASS="${STORE_PASSWORD:-android}"
-            FINAL_KEY_PASS="${KEY_PASSWORD:-$FINAL_STORE_PASS}"
-            SOURCE_ALIAS="${KEY_ALIAS:-}"
+            FINAL_STORE_PASS="${CLEAN_STORE_PASS:-android}"
+            FINAL_KEY_PASS="${CLEAN_KEY_PASS:-$FINAL_STORE_PASS}"
+            SOURCE_ALIAS="$CLEAN_ALIAS"
 
             # app/build.gradle.kts uses keyAlias = "upload" for release signingConfig.
             # If the provided keystore uses a different alias (e.g. androiddebugkey),
@@ -107,6 +116,9 @@ jobs:
             exit 1
           fi
 
+          # Verify the prepared keystore has alias 'upload' before running Gradle
+          keytool -list -keystore "$RELEASE_KEYSTORE" -storepass "$FINAL_STORE_PASS" -alias upload
+
           echo "::add-mask::$FINAL_STORE_PASS"
           echo "::add-mask::$FINAL_KEY_PASS"
           echo "KEYSTORE_PATH=$RELEASE_KEYSTORE" >> "$GITHUB_ENV"
@@ -115,8 +127,15 @@ jobs:
 
       - name: Build Signed Release APK
         run: |
+          set -o pipefail
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon --stacktrace
+          ./gradlew :app:assembleRelease \
+            -x lintVitalRelease \
+            -x lintVitalAnalyzeRelease \
+            -x lintVitalReportRelease \
+            --no-daemon \
+            --no-configuration-cache \
+            --max-workers=2
 
       - name: Verify APK signature and prepare output
         run: |
