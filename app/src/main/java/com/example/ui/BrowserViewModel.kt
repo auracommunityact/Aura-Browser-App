@@ -37,7 +37,12 @@ import com.example.permissions.WebsitePermissionRepository
 import com.example.permissions.WebsitePermissionType
 import com.example.privacy.ClearDataOptions
 import com.example.privacy.PrivacyManager
+import android.util.Log
+import com.example.browser.WebAuthDiagnostics
 import com.example.search.SearchEngineType
+import com.example.search.SearchManager
+import com.example.search.SearchResolutionResult
+import com.example.search.SearchSubmissionGuard
 import com.example.search.SearchUrlResolver
 import com.example.settings.AccentPreset
 import com.example.settings.BrowserPreferences
@@ -281,6 +286,13 @@ class BrowserViewModel(
     private val _isFindInPageVisible = MutableStateFlow(false)
     val isFindInPageVisible: StateFlow<Boolean> = _isFindInPageVisible.asStateFlow()
 
+    private val searchSubmissionGuard = SearchSubmissionGuard()
+    private val _isSearchSubmitting = MutableStateFlow(false)
+    val isSearchSubmitting: StateFlow<Boolean> = _isSearchSubmitting.asStateFlow()
+
+    private val _searchError = MutableStateFlow<String?>(null)
+    val searchError: StateFlow<String?> = _searchError.asStateFlow()
+
     init {
         viewModelScope.launch {
             permissionRepository.cleanupSessionAndExpiredOnStartup()
@@ -328,8 +340,20 @@ class BrowserViewModel(
 
     fun getOrCreateGeckoSession(tabId: String): GeckoSession? = tabManager.getOrCreateSession(tabId)
 
+    fun attachGeckoView(tabId: String, geckoView: GeckoView) {
+        tabManager.attachSessionToView(tabId, geckoView)
+    }
+
+    fun detachGeckoView(geckoView: GeckoView) {
+        tabManager.detachGeckoView(geckoView)
+    }
+
     fun registerActiveGeckoView(geckoView: GeckoView?) {
         tabManager.registerActiveGeckoView(geckoView)
+    }
+
+    fun clearSearchError() {
+        _searchError.value = null
     }
 
     fun navigateTo(destination: AuraDestination) {
@@ -349,39 +373,88 @@ class BrowserViewModel(
         }
     }
 
-    fun submitQueryOrUrl(rawInput: String, openInNewTab: Boolean = false) {
-        val trimmed = rawInput.trim()
-        if (trimmed.isEmpty()) return
+    fun submitQueryOrUrl(rawInput: String, openInNewTab: Boolean = false): Boolean {
         val prefs = preferences.value
-        val resolvedUrl = SearchUrlResolver.resolveInput(
-            rawInput = trimmed,
+        val resolution = SearchManager.resolveSearchOrUrl(
+            rawInput = rawInput,
             engine = prefs.searchEngine,
             preferHttps = prefs.httpsOnly
         )
-        if (openInNewTab) {
-            val isPrivate = tabManager.getActiveTab()?.isIncognito == true
-            tabManager.createTab(initialUrl = resolvedUrl, isIncognito = isPrivate, switchToNewTab = true)
-        } else {
-            val active = tabManager.getActiveTab() ?: tabManager.createTab()
-            tabManager.loadUrlInTab(active.id, resolvedUrl)
+        return when (resolution) {
+            SearchResolutionResult.Empty -> {
+                _searchError.value = "Enter a search term or website address"
+                false
+            }
+            is SearchResolutionResult.Invalid -> {
+                _searchError.value = resolution.userMessage
+                showMessage(resolution.userMessage)
+                false
+            }
+            is SearchResolutionResult.Resolved -> {
+                if (!searchSubmissionGuard.tryAcquire(resolution.normalizedInput)) {
+                    return false
+                }
+                _searchError.value = null
+                _isSearchSubmitting.value = true
+                try {
+                    if (!SearchManager.isNetworkAvailable(appContext)) {
+                        showMessage("You appear to be offline. Check your internet connection and try again.")
+                    }
+                    if (openInNewTab) {
+                        val isPrivate = tabManager.getActiveTab()?.isIncognito == true
+                        tabManager.createTab(
+                            initialUrl = resolution.targetUrl,
+                            isIncognito = isPrivate,
+                            switchToNewTab = true
+                        )
+                    } else {
+                        val active = tabManager.getActiveTab() ?: tabManager.createTab()
+                        tabManager.loadUrlInTab(active.id, resolution.targetUrl)
+                    }
+                    _currentDestination.value = AuraDestination.Browser
+                    true
+                } catch (e: Throwable) {
+                    Log.e("VeyraBrowserVM", "Search submission failed safely", e)
+                    WebAuthDiagnostics.logAuthError("BrowserVM", "Search submission error: ${e.javaClass.simpleName}")
+                    val message = "Unable to start search right now. Please try again."
+                    _searchError.value = message
+                    showMessage(message)
+                    false
+                } finally {
+                    _isSearchSubmitting.value = false
+                    searchSubmissionGuard.release()
+                }
+            }
         }
-        _currentDestination.value = AuraDestination.Browser
     }
 
     fun openUrl(url: String, inNewTab: Boolean = false) {
-        val resolved = SearchUrlResolver.resolveInput(
+        val resolution = SearchManager.resolveSearchOrUrl(
             rawInput = url,
             engine = preferences.value.searchEngine,
             preferHttps = preferences.value.httpsOnly
         )
-        if (inNewTab) {
-            val isPrivate = tabManager.getActiveTab()?.isIncognito == true
-            tabManager.createTab(initialUrl = resolved, isIncognito = isPrivate, switchToNewTab = true)
-        } else {
-            val active = tabManager.getActiveTab() ?: tabManager.createTab()
-            tabManager.loadUrlInTab(active.id, resolved)
+        val resolved = when (resolution) {
+            is SearchResolutionResult.Resolved -> resolution.targetUrl
+            is SearchResolutionResult.Invalid -> {
+                showMessage(resolution.userMessage)
+                return
+            }
+            SearchResolutionResult.Empty -> return
         }
-        _currentDestination.value = AuraDestination.Browser
+        try {
+            if (inNewTab) {
+                val isPrivate = tabManager.getActiveTab()?.isIncognito == true
+                tabManager.createTab(initialUrl = resolved, isIncognito = isPrivate, switchToNewTab = true)
+            } else {
+                val active = tabManager.getActiveTab() ?: tabManager.createTab()
+                tabManager.loadUrlInTab(active.id, resolved)
+            }
+            _currentDestination.value = AuraDestination.Browser
+        } catch (e: Throwable) {
+            Log.e("VeyraBrowserVM", "openUrl failed safely", e)
+            showMessage("Unable to open that link right now.")
+        }
     }
 
     fun openExternalLink(url: String) {

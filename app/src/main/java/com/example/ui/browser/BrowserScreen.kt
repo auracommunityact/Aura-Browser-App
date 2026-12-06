@@ -94,8 +94,10 @@ fun BrowserScreen(
     isFindInPageVisible: Boolean,
     toolbarAtBottom: Boolean,
     unreadNotificationCount: Int,
-    getOrCreateGeckoSession: (String) -> GeckoSession?,
-    onRegisterActiveGeckoView: (GeckoView?) -> Unit,
+    accountTitle: String? = null,
+    onOpenAccount: () -> Unit = {},
+    onAttachGeckoView: (String, GeckoView) -> Unit,
+    onDetachGeckoView: (GeckoView) -> Unit,
     onSubmitUrl: (String) -> Unit,
     onGoBack: () -> Boolean,
     onGoForward: () -> Unit,
@@ -132,10 +134,6 @@ fun BrowserScreen(
             }
             else -> onGoBack()
         }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose { onRegisterActiveGeckoView(null) }
     }
 
     val addressBarContent: @Composable () -> Unit = {
@@ -340,21 +338,14 @@ fun BrowserScreen(
                     .testTag("veyra_geckoview_surface"),
                 factory = { ctx ->
                     GeckoView(ctx).also { gv ->
-                        onRegisterActiveGeckoView(gv)
-                        getOrCreateGeckoSession(tab.id)?.let { session ->
-                            if (gv.session !== session) {
-                                gv.setSession(session)
-                            }
-                        }
+                        onAttachGeckoView(tab.id, gv)
                     }
                 },
                 update = { gv ->
-                    onRegisterActiveGeckoView(gv)
-                    val targetSession = getOrCreateGeckoSession(tab.id)
-                    if (targetSession != null && gv.session !== targetSession) {
-                        gv.releaseSession()
-                        gv.setSession(targetSession)
-                    }
+                    onAttachGeckoView(tab.id, gv)
+                },
+                onRelease = { gv ->
+                    onDetachGeckoView(gv)
                 }
             )
 
@@ -549,6 +540,10 @@ fun BrowserScreen(
                 ) {
                     isMenuOpen = false
                     onOpenNotificationCenter()
+                }
+                BrowserMenuRow(Icons.Default.Security, accountTitle ?: "Sign in to VEYRA Account") {
+                    isMenuOpen = false
+                    onOpenAccount()
                 }
                 BrowserMenuRow(Icons.Default.Settings, "Settings") {
                     isMenuOpen = false

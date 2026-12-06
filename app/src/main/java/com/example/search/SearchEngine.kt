@@ -2,91 +2,128 @@ package com.example.search
 
 import android.net.Uri
 import android.util.Patterns
-import java.net.URLEncoder
-import java.nio.charset.StandardCharsets
+
+/**
+ * Extensible descriptor for any search engine endpoint so future search providers
+ * can be added without modifying browser navigation or URL encoding logic.
+ */
+data class SearchEngineConfig(
+    val id: String,
+    val displayName: String,
+    val scheme: String = "https",
+    val authority: String,
+    val pathSegments: List<String>,
+    val queryParameter: String,
+    val homeUrl: String
+)
 
 enum class SearchEngineType(
     val displayName: String,
     val baseSearchUrl: String,
-    val homeUrl: String
+    val homeUrl: String,
+    val config: SearchEngineConfig
 ) {
     GOOGLE(
         displayName = "Google",
         baseSearchUrl = "https://www.google.com/search?q=",
-        homeUrl = "https://www.google.com"
-    ),
-    DUCKDUCKGO(
-        displayName = "DuckDuckGo",
-        baseSearchUrl = "https://duckduckgo.com/?q=",
-        homeUrl = "https://duckduckgo.com"
+        homeUrl = "https://www.google.com",
+        config = SearchEngineConfig(
+            id = "google",
+            displayName = "Google",
+            authority = "www.google.com",
+            pathSegments = listOf("search"),
+            queryParameter = "q",
+            homeUrl = "https://www.google.com"
+        )
     ),
     BING(
         displayName = "Bing",
         baseSearchUrl = "https://www.bing.com/search?q=",
-        homeUrl = "https://www.bing.com"
+        homeUrl = "https://www.bing.com",
+        config = SearchEngineConfig(
+            id = "bing",
+            displayName = "Bing",
+            authority = "www.bing.com",
+            pathSegments = listOf("search"),
+            queryParameter = "q",
+            homeUrl = "https://www.bing.com"
+        )
+    ),
+    DUCKDUCKGO(
+        displayName = "DuckDuckGo",
+        baseSearchUrl = "https://duckduckgo.com/?q=",
+        homeUrl = "https://duckduckgo.com",
+        config = SearchEngineConfig(
+            id = "duckduckgo",
+            displayName = "DuckDuckGo",
+            authority = "duckduckgo.com",
+            pathSegments = emptyList(),
+            queryParameter = "q",
+            homeUrl = "https://duckduckgo.com"
+        )
     ),
     BRAVE(
         displayName = "Brave Search",
         baseSearchUrl = "https://search.brave.com/search?q=",
-        homeUrl = "https://search.brave.com"
+        homeUrl = "https://search.brave.com",
+        config = SearchEngineConfig(
+            id = "brave",
+            displayName = "Brave Search",
+            authority = "search.brave.com",
+            pathSegments = listOf("search"),
+            queryParameter = "q",
+            homeUrl = "https://search.brave.com"
+        )
     );
 
     companion object {
         fun fromRaw(raw: String?): SearchEngineType =
-            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: GOOGLE
+            entries.firstOrNull {
+                it.name.equals(raw, ignoreCase = true) ||
+                    it.config.id.equals(raw, ignoreCase = true)
+            } ?: GOOGLE
     }
 }
 
 object SearchUrlResolver {
-
-    private val blockedSchemes = setOf("javascript", "file", "content", "data", "vbscript")
 
     fun resolveInput(
         rawInput: String,
         engine: SearchEngineType = SearchEngineType.GOOGLE,
         preferHttps: Boolean = true
     ): String {
-        val trimmed = rawInput.trim()
-        if (trimmed.isEmpty()) return engine.homeUrl
-
-        val lower = trimmed.lowercase()
-        val scheme = Uri.parse(trimmed).scheme?.lowercase()
-        if (scheme != null && scheme in blockedSchemes) {
-            return buildSearchUrl(trimmed, engine)
+        return when (val result = SearchManager.resolveSearchOrUrl(rawInput, engine.config, preferHttps)) {
+            is SearchResolutionResult.Resolved -> result.targetUrl
+            is SearchResolutionResult.Empty -> engine.homeUrl
+            is SearchResolutionResult.Invalid -> engine.homeUrl
         }
-
-        if (lower.startsWith("https://")) {
-            return trimmed
-        }
-        if (lower.startsWith("http://")) {
-            return if (preferHttps) {
-                "https://" + trimmed.removePrefix("http://").removePrefix("HTTP://")
-            } else {
-                trimmed
-            }
-        }
-
-        val hasWhitespace = trimmed.any { it.isWhitespace() }
-        if (!hasWhitespace && isLikelyUrl(trimmed)) {
-            return "https://$trimmed"
-        }
-
-        return buildSearchUrl(trimmed, engine)
     }
 
     fun buildSearchUrl(query: String, engine: SearchEngineType = SearchEngineType.GOOGLE): String {
-        val encoded = URLEncoder.encode(query.trim(), StandardCharsets.UTF_8.toString())
-        return "${engine.baseSearchUrl}$encoded"
+        return SearchManager.buildSearchUrl(query, engine.config)
     }
 
     fun isLikelyUrl(input: String): Boolean {
-        if (input.contains(" ")) return false
-        if (Patterns.WEB_URL.matcher(input).matches()) return true
-        if (input.startsWith("localhost") || input.matches(Regex("^\\d{1,3}(\\.\\d{1,3}){3}(:\\d+)?(/.*)?$"))) {
+        val trimmed = input.trim()
+        if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() }) return false
+        if (trimmed.startsWith("localhost", ignoreCase = true) ||
+            trimmed.matches(Regex("^\\d{1,3}(\\.\\d{1,3}){3}(:\\d+)?(/.*)?$"))
+        ) {
             return true
         }
-        val dotIndex = input.indexOf('.')
-        return dotIndex > 0 && dotIndex < input.length - 1 && !input.endsWith(".")
+        val patternsMatch = runCatching { Patterns.WEB_URL.matcher(trimmed).matches() }.getOrDefault(false)
+        if (patternsMatch && trimmed.contains('.')) {
+            val hostCandidate = trimmed.substringBefore('/').substringBefore('?').substringBefore('#')
+            val tld = hostCandidate.substringAfterLast('.', "")
+            if (tld.length >= 2 && tld.all { it.isLetter() }) return true
+        }
+        val hostPart = trimmed.substringBefore('/').substringBefore('?').substringBefore('#')
+        val dotIndex = hostPart.indexOf('.')
+        if (dotIndex <= 0 || dotIndex >= hostPart.length - 1 || hostPart.endsWith(".")) return false
+        val tld = hostPart.substringAfterLast('.')
+        return tld.length in 2..24 &&
+            tld.all { it.isLetter() } &&
+            hostPart.all { it.isLetterOrDigit() || it == '.' || it == '-' || it == ':' }
     }
 
     fun extractHost(url: String): String {
@@ -102,7 +139,15 @@ object SearchUrlResolver {
         return try {
             val host = Uri.parse(url).host
             if (!host.isNullOrBlank()) {
-                "https://www.google.com/s2/favicons?domain=$host&sz=128"
+                Uri.Builder()
+                    .scheme("https")
+                    .authority("www.google.com")
+                    .appendPath("s2")
+                    .appendPath("favicons")
+                    .appendQueryParameter("domain", host)
+                    .appendQueryParameter("sz", "128")
+                    .build()
+                    .toString()
             } else null
         } catch (_: Exception) {
             null

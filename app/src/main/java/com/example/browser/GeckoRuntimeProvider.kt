@@ -1,6 +1,7 @@
 package com.example.browser
 
 import android.content.Context
+import android.os.Looper
 import android.util.Log
 import com.example.permissions.OriginNormalizer
 import com.example.privacy.ClearDataOptions
@@ -24,10 +25,10 @@ data class GeckoEngineInfo(
 /**
  * Process-wide singleton provider for Mozilla [GeckoRuntime].
  *
- * GeckoView strictly permits only one [GeckoRuntime] instance per Android process.
- * This provider initializes it lazily on first use with VEYRA Browser's security,
- * privacy, tracking protection, zoom, cookie, and theme defaults, and keeps runtime
- * settings in sync with [BrowserPreferences].
+ * GeckoView strictly permits only one [GeckoRuntime] instance per Android process and
+ * forbids calling `fontSizeFactor(...)` while `automaticFontSizeAdjustment` is enabled.
+ * This provider initializes the runtime safely once on the main thread and keeps settings
+ * synchronized with [BrowserPreferences] without triggering IllegalStateException crashes.
  */
 object GeckoRuntimeProvider {
 
@@ -42,10 +43,29 @@ object GeckoRuntimeProvider {
         initialPreferences: BrowserPreferences = BrowserPreferences()
     ): GeckoRuntime {
         runtime?.let { return it }
+        check(Looper.myLooper() == Looper.getMainLooper()) {
+            "GeckoRuntime must be initialized on the Android main thread."
+        }
         return synchronized(this) {
             runtime ?: createRuntime(context.applicationContext, initialPreferences).also {
                 runtime = it
             }
+        }
+    }
+
+    fun getRuntimeSafely(
+        context: Context,
+        initialPreferences: BrowserPreferences = BrowserPreferences()
+    ): Result<GeckoRuntime> {
+        return try {
+            Result.success(getRuntime(context, initialPreferences))
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to initialize Mozilla GeckoRuntime", t)
+            WebAuthDiagnostics.logAuthError(
+                category = "GeckoRuntime",
+                message = "Runtime initialization failed: ${t.javaClass.simpleName}: ${t.message}"
+            )
+            Result.failure(t)
         }
     }
 
@@ -68,10 +88,14 @@ object GeckoRuntimeProvider {
         )
     }
 
-    private fun createRuntime(
-        appContext: Context,
-        preferences: BrowserPreferences
-    ): GeckoRuntime {
+    /**
+     * Builds [GeckoRuntimeSettings] safely.
+     *
+     * CRITICAL GeckoView invariant: Calling `fontSizeFactor(...)` when
+     * `automaticFontSizeAdjustment` is true throws:
+     * `IllegalStateException: Not allowed when automatic font size adjustment is enabled`.
+     */
+    internal fun buildRuntimeSettings(preferences: BrowserPreferences): GeckoRuntimeSettings {
         val contentBlockingSettings = ContentBlocking.Settings.Builder()
             .antiTracking(resolveAntiTracking(preferences))
             .safeBrowsing(ContentBlocking.SafeBrowsing.DEFAULT)
@@ -81,12 +105,10 @@ object GeckoRuntimeProvider {
         val useAutoFont = preferences.pageZoomPercent == 100
         val fontFactor = (preferences.pageZoomPercent / 100f).coerceIn(0.75f, 1.5f)
 
-        val settings = GeckoRuntimeSettings.Builder()
+        val builder = GeckoRuntimeSettings.Builder()
             .javaScriptEnabled(true)
-            .consoleOutput(false) // Prevent site JS logs from leaking sensitive tokens/passwords to logcat
+            .consoleOutput(false)
             .doubleTapZoomingEnabled(true)
-            .automaticFontSizeAdjustment(useAutoFont)
-            .fontSizeFactor(fontFactor)
             .preferredColorScheme(resolveColorScheme(preferences.themeMode))
             .allowInsecureConnections(
                 if (preferences.httpsOnly) {
@@ -96,8 +118,27 @@ object GeckoRuntimeProvider {
                 }
             )
             .contentBlocking(contentBlockingSettings)
-            .build()
 
+        if (useAutoFont) {
+            builder.automaticFontSizeAdjustment(true)
+        } else {
+            builder.automaticFontSizeAdjustment(false)
+            builder.fontSizeFactor(fontFactor)
+        }
+
+        val settings = builder.build()
+        if (!useAutoFont) {
+            settings.automaticFontSizeAdjustment = false
+            settings.fontSizeFactor = fontFactor
+        }
+        return settings
+    }
+
+    private fun createRuntime(
+        appContext: Context,
+        preferences: BrowserPreferences
+    ): GeckoRuntime {
+        val settings = buildRuntimeSettings(preferences)
         return GeckoRuntime.create(appContext, settings)
     }
 
@@ -111,12 +152,17 @@ object GeckoRuntimeProvider {
             } else {
                 GeckoRuntimeSettings.ALLOW_ALL
             }
-            rt.settings.automaticFontSizeAdjustment = preferences.pageZoomPercent == 100
-            rt.settings.fontSizeFactor = (preferences.pageZoomPercent / 100f).coerceIn(0.75f, 1.5f)
+            if (preferences.pageZoomPercent == 100) {
+                rt.settings.automaticFontSizeAdjustment = true
+            } else {
+                rt.settings.automaticFontSizeAdjustment = false
+                rt.settings.fontSizeFactor = (preferences.pageZoomPercent / 100f).coerceIn(0.75f, 1.5f)
+            }
             rt.settings.contentBlocking.setAntiTracking(resolveAntiTracking(preferences))
             rt.settings.contentBlocking.setCookieBehavior(resolveCookieBehavior(preferences))
         } catch (e: Exception) {
             Log.w(TAG, "Unable to apply GeckoRuntime preferences: ${e.message}")
+            WebAuthDiagnostics.logAuthError("GeckoRuntime", "Preference sync failed: ${e.javaClass.simpleName}")
         }
     }
 

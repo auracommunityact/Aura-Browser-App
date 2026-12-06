@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Code
@@ -118,6 +119,9 @@ fun SettingsScreen(
     preferences: BrowserPreferences,
     engineInfo: GeckoEngineInfo,
     unreadNotificationCount: Int,
+    accountTitle: String? = null,
+    accountSubtitle: String? = null,
+    onOpenAccount: () -> Unit = {},
     onSearchEngineSelected: (SearchEngineType) -> Unit,
     onStartupBehaviorSelected: (StartupBehavior) -> Unit,
     onDefaultHomepageSaved: (String) -> Unit,
@@ -173,6 +177,20 @@ fun SettingsScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
+                // 0. ACCOUNT
+                item {
+                    SettingsSectionCard(title = "ACCOUNT") {
+                        VeyraSettingsItem(
+                            icon = Icons.Default.AccountCircle,
+                            title = accountTitle?.ifBlank { null } ?: "Sign in to VEYRA",
+                            subtitle = accountSubtitle?.ifBlank { null }
+                                ?: "Continue with Google or Email • Guest browsing remains available",
+                            trailingText = if (!accountTitle.isNullOrBlank()) "Profile" else "Sign In",
+                            onClick = onOpenAccount
+                        )
+                    }
+                }
+
                 // 1. GENERAL
                 item {
                     SettingsSectionCard(title = "GENERAL") {

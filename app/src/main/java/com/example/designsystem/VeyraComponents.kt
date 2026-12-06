@@ -81,6 +81,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -189,7 +195,8 @@ fun VeyraTopBar(
 }
 
 /**
- * Reusable Home screen search & URL omnibox with voice search entry point.
+ * Reusable Home screen search & URL omnibox with dedicated submit button, clear button,
+ * voice search, hardware Enter key support, and submitting indicator.
  */
 @Composable
 fun VeyraSearchBar(
@@ -199,12 +206,13 @@ fun VeyraSearchBar(
     onVoiceSearch: () -> Unit,
     placeholder: String,
     isPrivate: Boolean = false,
+    isSubmitting: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .height(56.dp),
+            .defaultMinSize(minHeight = 58.dp),
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(
@@ -218,10 +226,10 @@ fun VeyraSearchBar(
     ) {
         Row(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 14.dp),
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Icon(
                 imageVector = if (isPrivate) Icons.Default.Shield else Icons.Default.Search,
@@ -243,6 +251,7 @@ fun VeyraSearchBar(
                     value = query,
                     onValueChange = onQueryChange,
                     singleLine = true,
+                    enabled = !isSubmitting,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(
                         color = MaterialTheme.colorScheme.onSurface
                     ),
@@ -251,36 +260,78 @@ fun VeyraSearchBar(
                     keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .onPreviewKeyEvent { keyEvent ->
+                            if (keyEvent.type == KeyEventType.KeyUp &&
+                                (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter)
+                            ) {
+                                onSubmit()
+                                true
+                            } else {
+                                false
+                            }
+                        }
                         .testTag("home_search_input")
                 )
             }
-            if (query.isNotEmpty()) {
+            if (query.isNotEmpty() && !isSubmitting) {
                 IconButton(
                     onClick = { onQueryChange("") },
                     modifier = Modifier
-                        .size(40.dp)
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .testTag("home_search_clear")
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
-                        contentDescription = "Clear search",
+                        contentDescription = "Clear search query",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp)
                     )
                 }
             }
-            IconButton(
-                onClick = onVoiceSearch,
+            if (query.isEmpty()) {
+                IconButton(
+                    onClick = onVoiceSearch,
+                    enabled = !isSubmitting,
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .testTag("home_voice_search")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Mic,
+                        contentDescription = "Voice search",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            Surface(
+                onClick = { if (!isSubmitting) onSubmit() },
+                enabled = !isSubmitting,
+                shape = RoundedCornerShape(13.dp),
+                color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier
-                    .size(40.dp)
-                    .testTag("home_voice_search")
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    .testTag("home_search_submit")
             ) {
-                Icon(
-                    imageVector = Icons.Default.Mic,
-                    contentDescription = "Voice search",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
-                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    if (isSubmitting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = "Submit search",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
             }
         }
     }

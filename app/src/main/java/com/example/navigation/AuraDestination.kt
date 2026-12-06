@@ -16,6 +16,10 @@ sealed interface AuraDestination {
     data object WebsitePermissions : AuraDestination
     data object NotificationCenter : AuraDestination
     data object NotificationSettings : AuraDestination
+    data object Login : AuraDestination
+    data object Signup : AuraDestination
+    data object ForgotPassword : AuraDestination
+    data object AccountProfile : AuraDestination
 }
 
 object AuraRoutes {
@@ -27,4 +31,8 @@ object AuraRoutes {
     const val ROUTE_WEBSITE_PERMISSIONS = "website_permissions"
     const val ROUTE_NOTIFICATION_CENTER = "notification_center"
     const val ROUTE_NOTIFICATION_SETTINGS = "notification_settings"
+    const val ROUTE_LOGIN = "login"
+    const val ROUTE_SIGNUP = "signup"
+    const val ROUTE_FORGOT_PASSWORD = "forgot_password"
+    const val ROUTE_ACCOUNT_PROFILE = "account_profile"
 }

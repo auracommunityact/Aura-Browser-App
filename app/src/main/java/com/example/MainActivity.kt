@@ -31,6 +31,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.auth.AuthSessionState
+import com.example.auth.AuthViewModel
+import com.example.auth.FirebaseAuthRepository
 import com.example.browser.WebAuthDetector
 import com.example.navigation.AuraDestination
 import com.example.notifications.WebsiteNotificationManager
@@ -39,6 +42,10 @@ import com.example.permissions.WebsitePermissionType
 import com.example.privacy.PrivacyManager
 import com.example.tabs.PendingFileUploadRequest
 import com.example.ui.BrowserViewModel
+import com.example.ui.auth.AccountProfileScreen
+import com.example.ui.auth.AuthLoginScreen
+import com.example.ui.auth.AuthSignupScreen
+import com.example.ui.auth.ForgotPasswordScreen
 import com.example.ui.browser.BrowserScreen
 import com.example.ui.browser.GeckoPromptDialog
 import com.example.ui.browser.GoogleOAuthPromptDialog
@@ -155,6 +162,14 @@ private fun VeyraBrowserApp(
         }
     )
 
+    val authViewModel: AuthViewModel = viewModel(
+        factory = viewModelFactory {
+            initializer {
+                AuthViewModel(repository = FirebaseAuthRepository(context.applicationContext))
+            }
+        }
+    )
+
     DisposableEffect(viewModel) {
         onBindViewModel(viewModel)
         onDispose { onBindViewModel(null) }
@@ -175,6 +190,15 @@ private fun VeyraBrowserApp(
     val isBookmarked by viewModel.isCurrentUrlBookmarked.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val isFindVisible by viewModel.isFindInPageVisible.collectAsStateWithLifecycle()
+    val isSearchSubmitting by viewModel.isSearchSubmitting.collectAsStateWithLifecycle()
+    val searchError by viewModel.searchError.collectAsStateWithLifecycle()
+
+    val authSessionState by authViewModel.sessionState.collectAsStateWithLifecycle()
+    val isAuthBusy by authViewModel.isBusy.collectAsStateWithLifecycle()
+    val authFormError by authViewModel.formError.collectAsStateWithLifecycle()
+    val authStatusBanner by authViewModel.statusBanner.collectAsStateWithLifecycle()
+    val requiresRecentLogin by authViewModel.requiresRecentLoginForDelete.collectAsStateWithLifecycle()
+    val signedInUser = (authSessionState as? AuthSessionState.Authenticated)?.user
 
     val activePermissionPrompt by viewModel.activePermissionPrompt.collectAsStateWithLifecycle()
     val androidPermissionStatus by viewModel.androidPermissionStatus.collectAsStateWithLifecycle()
@@ -189,6 +213,13 @@ private fun VeyraBrowserApp(
     val pendingGeckoPrompt by viewModel.pendingGeckoPrompt.collectAsStateWithLifecycle()
 
     var splashDone by remember { mutableStateOf(false) }
+
+    // Non-intrusive silent Google auto-login for returning authorized accounts only
+    LaunchedEffect(splashDone, preferences.onboardingCompleted) {
+        if (splashDone && preferences.onboardingCompleted && signedInUser == null) {
+            authViewModel.attemptSilentGoogleSignInIfNeeded(context)
+        }
+    }
 
     LaunchedEffect(pendingNotificationUrl) {
         if (!pendingNotificationUrl.isNullOrBlank()) {
@@ -217,6 +248,14 @@ private fun VeyraBrowserApp(
         if (!msg.isNullOrBlank()) {
             snackbarHostState.showSnackbar(msg)
             viewModel.consumeMessage()
+        }
+    }
+
+    LaunchedEffect(authStatusBanner) {
+        val msg = authStatusBanner
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            authViewModel.consumeStatusBanner()
         }
     }
 
@@ -358,6 +397,14 @@ private fun VeyraBrowserApp(
                     Box(modifier = Modifier.fillMaxSize()) {
                         when (val dest = destination) {
                             AuraDestination.Home -> {
+                                val openAccountDestination = {
+                                    authViewModel.clearFormError()
+                                    if (signedInUser != null) {
+                                        viewModel.navigateTo(AuraDestination.AccountProfile)
+                                    } else {
+                                        viewModel.navigateTo(AuraDestination.Login)
+                                    }
+                                }
                                 HomeScreen(
                                     preferences = preferences,
                                     isPrivate = isPrivateActive,
@@ -365,6 +412,13 @@ private fun VeyraBrowserApp(
                                     recentHistory = recentHistory,
                                     bookmarks = bookmarks,
                                     unreadNotificationCount = unreadNotificationCount,
+                                    isSearchSubmitting = isSearchSubmitting,
+                                    searchError = searchError,
+                                    accountTitle = signedInUser?.displayName?.ifBlank { signedInUser.email },
+                                    accountInitials = signedInUser?.initials,
+                                    onClearSearchError = { viewModel.clearSearchError() },
+                                    onSearchEngineSelected = { viewModel.updateSearchEngine(it) },
+                                    onOpenAccount = openAccountDestination,
                                     onSearchSubmit = { viewModel.submitQueryOrUrl(it) },
                                     onVoiceSearchClick = ::launchVoiceSearch,
                                     onOpenUrl = { viewModel.openUrl(it) },
@@ -389,8 +443,17 @@ private fun VeyraBrowserApp(
                                         isFindInPageVisible = isFindVisible,
                                         toolbarAtBottom = preferences.toolbarAtBottom,
                                         unreadNotificationCount = unreadNotificationCount,
-                                        getOrCreateGeckoSession = viewModel::getOrCreateGeckoSession,
-                                        onRegisterActiveGeckoView = viewModel::registerActiveGeckoView,
+                                        accountTitle = signedInUser?.displayName?.ifBlank { signedInUser.email },
+                                        onOpenAccount = {
+                                            authViewModel.clearFormError()
+                                            if (signedInUser != null) {
+                                                viewModel.navigateTo(AuraDestination.AccountProfile)
+                                            } else {
+                                                viewModel.navigateTo(AuraDestination.Login)
+                                            }
+                                        },
+                                        onAttachGeckoView = viewModel::attachGeckoView,
+                                        onDetachGeckoView = viewModel::detachGeckoView,
                                         onSubmitUrl = { viewModel.submitQueryOrUrl(it) },
                                         onGoBack = { viewModel.goBack() },
                                         onGoForward = { viewModel.goForward() },
@@ -464,6 +527,16 @@ private fun VeyraBrowserApp(
                                     preferences = preferences,
                                     engineInfo = viewModel.getEngineInfo(),
                                     unreadNotificationCount = unreadNotificationCount,
+                                    accountTitle = signedInUser?.displayName?.ifBlank { signedInUser.email },
+                                    accountSubtitle = signedInUser?.let { "${it.email} • ${it.provider.displayLabel}" },
+                                    onOpenAccount = {
+                                        authViewModel.clearFormError()
+                                        if (signedInUser != null) {
+                                            viewModel.navigateTo(AuraDestination.AccountProfile)
+                                        } else {
+                                            viewModel.navigateTo(AuraDestination.Login)
+                                        }
+                                    },
                                     onSearchEngineSelected = { viewModel.updateSearchEngine(it) },
                                     onStartupBehaviorSelected = { viewModel.updateStartupBehavior(it) },
                                     onDefaultHomepageSaved = { viewModel.updateDefaultHomepage(it) },
@@ -556,6 +629,104 @@ private fun VeyraBrowserApp(
                                     onOpenNotificationCenter = { viewModel.navigateTo(AuraDestination.NotificationCenter) },
                                     onBack = { viewModel.navigateTo(AuraDestination.Settings) }
                                 )
+                            }
+
+                            AuraDestination.Login -> {
+                                AuthLoginScreen(
+                                    isBusy = isAuthBusy,
+                                    errorMessage = authFormError,
+                                    onClearError = { authViewModel.clearFormError() },
+                                    onContinueWithGoogle = {
+                                        authViewModel.continueWithGoogle(context) {
+                                            viewModel.navigateTo(AuraDestination.AccountProfile)
+                                        }
+                                    },
+                                    onLoginWithEmail = { email, password ->
+                                        authViewModel.loginWithEmail(email, password) {
+                                            viewModel.navigateTo(AuraDestination.AccountProfile)
+                                        }
+                                    },
+                                    onNavigateToSignup = { viewModel.navigateTo(AuraDestination.Signup) },
+                                    onNavigateToForgotPassword = { viewModel.navigateTo(AuraDestination.ForgotPassword) },
+                                    onContinueAsGuest = { viewModel.returnToMainView() },
+                                    onBack = { viewModel.returnToMainView() }
+                                )
+                            }
+
+                            AuraDestination.Signup -> {
+                                AuthSignupScreen(
+                                    isBusy = isAuthBusy,
+                                    errorMessage = authFormError,
+                                    onClearError = { authViewModel.clearFormError() },
+                                    onContinueWithGoogle = {
+                                        authViewModel.continueWithGoogle(context) {
+                                            viewModel.navigateTo(AuraDestination.AccountProfile)
+                                        }
+                                    },
+                                    onSignUpWithEmail = { fullName, email, password, confirmPassword ->
+                                        authViewModel.signUpWithEmail(fullName, email, password, confirmPassword) {
+                                            viewModel.navigateTo(AuraDestination.AccountProfile)
+                                        }
+                                    },
+                                    onNavigateToLogin = { viewModel.navigateTo(AuraDestination.Login) },
+                                    onContinueAsGuest = { viewModel.returnToMainView() },
+                                    onBack = { viewModel.navigateTo(AuraDestination.Login) }
+                                )
+                            }
+
+                            AuraDestination.ForgotPassword -> {
+                                ForgotPasswordScreen(
+                                    isBusy = isAuthBusy,
+                                    errorMessage = authFormError,
+                                    onClearError = { authViewModel.clearFormError() },
+                                    onSendResetEmail = { email, onSent ->
+                                        authViewModel.sendPasswordReset(email, onSent)
+                                    },
+                                    onBackToLogin = { viewModel.navigateTo(AuraDestination.Login) }
+                                )
+                            }
+
+                            AuraDestination.AccountProfile -> {
+                                val user = signedInUser
+                                if (user != null) {
+                                    AccountProfileScreen(
+                                        user = user,
+                                        isBusy = isAuthBusy,
+                                        errorMessage = authFormError,
+                                        requiresRecentLogin = requiresRecentLogin,
+                                        onLogout = {
+                                            authViewModel.logout {
+                                                viewModel.returnToMainView()
+                                            }
+                                        },
+                                        onDeleteAccount = {
+                                            authViewModel.deleteAccount {
+                                                viewModel.returnToMainView()
+                                            }
+                                        },
+                                        onBack = { viewModel.returnToMainView() }
+                                    )
+                                } else {
+                                    AuthLoginScreen(
+                                        isBusy = isAuthBusy,
+                                        errorMessage = authFormError,
+                                        onClearError = { authViewModel.clearFormError() },
+                                        onContinueWithGoogle = {
+                                            authViewModel.continueWithGoogle(context) {
+                                                viewModel.navigateTo(AuraDestination.AccountProfile)
+                                            }
+                                        },
+                                        onLoginWithEmail = { email, password ->
+                                            authViewModel.loginWithEmail(email, password) {
+                                                viewModel.navigateTo(AuraDestination.AccountProfile)
+                                            }
+                                        },
+                                        onNavigateToSignup = { viewModel.navigateTo(AuraDestination.Signup) },
+                                        onNavigateToForgotPassword = { viewModel.navigateTo(AuraDestination.ForgotPassword) },
+                                        onContinueAsGuest = { viewModel.returnToMainView() },
+                                        onBack = { viewModel.returnToMainView() }
+                                    )
+                                }
                             }
                         }
                     }

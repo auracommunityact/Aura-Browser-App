@@ -34,6 +34,10 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tab
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -42,6 +46,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -51,12 +56,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -73,6 +80,7 @@ import com.example.designsystem.VeyraLogoMark
 import com.example.designsystem.VeyraPrimaryButton
 import com.example.designsystem.VeyraSearchBar
 import com.example.navigation.LibrarySection
+import com.example.search.SearchEngineType
 import com.example.search.SearchUrlResolver
 import com.example.settings.BrowserPreferences
 import com.example.settings.HomeShortcut
@@ -87,7 +95,14 @@ fun HomeScreen(
     recentHistory: List<HistoryEntity>,
     bookmarks: List<BookmarkEntity>,
     unreadNotificationCount: Int,
-    onSearchSubmit: (String) -> Unit,
+    isSearchSubmitting: Boolean = false,
+    searchError: String? = null,
+    accountTitle: String? = null,
+    accountInitials: String? = null,
+    onClearSearchError: () -> Unit = {},
+    onSearchEngineSelected: (SearchEngineType) -> Unit = {},
+    onOpenAccount: () -> Unit = {},
+    onSearchSubmit: (String) -> Boolean,
     onVoiceSearchClick: () -> Unit,
     onOpenUrl: (String) -> Unit,
     onNewTab: (Boolean) -> Unit,
@@ -99,9 +114,11 @@ fun HomeScreen(
     onAddCustomShortcut: (String, String) -> Unit,
     onRemoveCustomShortcut: (HomeShortcut) -> Unit
 ) {
-    var searchQuery by remember { mutableStateOf("") }
+    val focusManager = LocalFocusManager.current
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     var isMenuOpen by remember { mutableStateOf(false) }
     var isAddShortcutOpen by remember { mutableStateOf(false) }
+    var isSearchEnginePickerOpen by remember { mutableStateOf(false) }
     var editShortcutsMode by remember { mutableStateOf(false) }
 
     val bgBrush = when {
@@ -239,6 +256,33 @@ fun HomeScreen(
                                 onClick = { onNewTab(true) },
                                 testTag = "home_private_tab_button"
                             )
+                            if (!accountInitials.isNullOrBlank()) {
+                                Surface(
+                                    onClick = onOpenAccount,
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                                    modifier = Modifier
+                                        .padding(horizontal = 4.dp)
+                                        .size(36.dp)
+                                        .testTag("home_account_button")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = accountInitials,
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            } else {
+                                VeyraIconButton(
+                                    icon = Icons.Default.AccountCircle,
+                                    contentDescription = stringResource(R.string.account_desc),
+                                    onClick = onOpenAccount,
+                                    testTag = "home_account_button"
+                                )
+                            }
                             VeyraIconButton(
                                 icon = Icons.Default.Settings,
                                 contentDescription = stringResource(R.string.settings_desc),
@@ -280,10 +324,14 @@ fun HomeScreen(
 
                         VeyraSearchBar(
                             query = searchQuery,
-                            onQueryChange = { searchQuery = it },
+                            onQueryChange = {
+                                searchQuery = it
+                                if (searchError != null) onClearSearchError()
+                            },
                             onSubmit = {
-                                if (searchQuery.isNotBlank()) {
-                                    onSearchSubmit(searchQuery)
+                                focusManager.clearFocus()
+                                val submitted = onSearchSubmit(searchQuery)
+                                if (submitted) {
                                     searchQuery = ""
                                 }
                             },
@@ -293,8 +341,78 @@ fun HomeScreen(
                             } else {
                                 "Search ${preferences.searchEngine.displayName} or enter URL"
                             },
-                            isPrivate = isPrivate
+                            isPrivate = isPrivate,
+                            isSubmitting = isSearchSubmitting
                         )
+
+                        Spacer(Modifier.height(10.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                onClick = { isSearchEnginePickerOpen = true },
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.testTag("home_search_engine_chip")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Search,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Engine: ${preferences.searchEngine.displayName}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Default.ExpandMore,
+                                        contentDescription = "Change search engine",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+
+                            if (searchQuery.isNotEmpty()) {
+                                TextButton(
+                                    onClick = onVoiceSearchClick,
+                                    modifier = Modifier.testTag("home_voice_search_secondary")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Mic,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Voice", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+
+                        if (!searchError.isNullOrBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = searchError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                textAlign = TextAlign.Start,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp)
+                                    .testTag("home_search_error")
+                            )
+                        }
                     }
                 }
 
@@ -656,6 +774,13 @@ fun HomeScreen(
                     isMenuOpen = false
                     onOpenWebsitePermissions()
                 }
+                HomeMenuRow(
+                    Icons.Default.AccountCircle,
+                    if (!accountTitle.isNullOrBlank()) "Account ($accountTitle)" else "Sign In / VEYRA Account"
+                ) {
+                    isMenuOpen = false
+                    onOpenAccount()
+                }
                 HomeMenuRow(Icons.Default.Settings, "Settings") {
                     isMenuOpen = false
                     onOpenSettings()
@@ -663,6 +788,58 @@ fun HomeScreen(
                 Spacer(Modifier.height(16.dp))
             }
         }
+    }
+
+    // Quick Search Engine Picker Dialog
+    if (isSearchEnginePickerOpen) {
+        AlertDialog(
+            onDismissRequest = { isSearchEnginePickerOpen = false },
+            title = { Text("Choose Search Engine", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Column {
+                    SearchEngineType.entries.forEach { engine ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    onSearchEngineSelected(engine)
+                                    isSearchEnginePickerOpen = false
+                                }
+                                .padding(vertical = 8.dp, horizontal = 4.dp)
+                                .testTag("search_engine_option_${engine.name.lowercase()}"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = engine == preferences.searchEngine,
+                                onClick = {
+                                    onSearchEngineSelected(engine)
+                                    isSearchEnginePickerOpen = false
+                                }
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = engine.displayName,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = engine.config.authority,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { isSearchEnginePickerOpen = false }) {
+                    Text("Close")
+                }
+            }
+        )
     }
 }
 

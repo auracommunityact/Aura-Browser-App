@@ -3,9 +3,13 @@ package com.example.tabs
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 import com.example.browser.AuraGeckoSessionFactory
 import com.example.browser.GeckoRuntimeProvider
 import com.example.browser.GeckoSessionEventCallbacks
+import com.example.browser.WebAuthDiagnostics
 import com.example.permissions.OriginNormalizer
 import com.example.permissions.PermissionState
 import com.example.permissions.WebsitePermissionType
@@ -65,8 +69,10 @@ class TabManager(
     private val onIncognitoSessionEnded: () -> Unit = {}
 ) {
     private val sessions = LinkedHashMap<String, GeckoSession>()
+    private val sessionViewOwners = HashMap<String, WeakReference<GeckoView>>()
     private val lastOriginsByTab = HashMap<String, String>()
     private val popupsAllowedOrigins = HashSet<String>()
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var currentPreferences: BrowserPreferences = BrowserPreferences()
     private var activeGeckoViewRef: WeakReference<GeckoView>? = null
     private var lastFindQuery: String = ""
@@ -298,13 +304,81 @@ class TabManager(
         createTab(isIncognito = false)
     }
 
+    private fun runOnMainThread(action: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action()
+        } else {
+            mainHandler.post(action)
+        }
+    }
+
     fun registerActiveGeckoView(geckoView: GeckoView?) {
         activeGeckoViewRef = geckoView?.let { WeakReference(it) }
     }
 
+    fun attachSessionToView(tabId: String, geckoView: GeckoView): Boolean {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            runOnMainThread { attachSessionToView(tabId, geckoView) }
+            return true
+        }
+        registerActiveGeckoView(geckoView)
+        val session = getOrCreateSession(tabId) ?: return false
+        return try {
+            val previousOwner = sessionViewOwners[tabId]?.get()
+            if (previousOwner != null && previousOwner !== geckoView && previousOwner.session === session) {
+                previousOwner.releaseSession()
+            }
+            if (geckoView.session !== session) {
+                if (geckoView.session != null) {
+                    geckoView.releaseSession()
+                }
+                geckoView.setSession(session)
+            }
+            sessionViewOwners[tabId] = WeakReference(geckoView)
+            session.setActive(true)
+            true
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to attach GeckoSession to GeckoView for tab $tabId", t)
+            WebAuthDiagnostics.logAuthError("GeckoView", "Session attach failed: ${t.javaClass.simpleName}")
+            updateTab(tabId) {
+                it.copy(
+                    isLoading = false,
+                    progress = 0,
+                    errorState = WebErrorState(
+                        errorCode = -1002,
+                        description = "Browser rendering surface could not be attached. Tap Reload Page to retry.",
+                        failingUrl = it.url
+                    )
+                )
+            }
+            false
+        }
+    }
+
+    fun detachGeckoView(geckoView: GeckoView) {
+        runOnMainThread {
+            try {
+                if (geckoView.session != null) {
+                    geckoView.releaseSession()
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Error releasing GeckoView session: ${e.message}")
+            }
+            val keysToRemove = sessionViewOwners.entries
+                .filter { it.value.get() === geckoView || it.value.get() == null }
+                .map { it.key }
+            keysToRemove.forEach { sessionViewOwners.remove(it) }
+            if (activeGeckoViewRef?.get() === geckoView) {
+                activeGeckoViewRef = null
+            }
+        }
+    }
+
     fun updatePreferences(preferences: BrowserPreferences) {
         currentPreferences = preferences
-        GeckoRuntimeProvider.applyPreferences(preferences)
+        runOnMainThread {
+            GeckoRuntimeProvider.applyPreferences(preferences)
+        }
     }
 
     fun getActiveTab(): BrowserTab? {
@@ -321,22 +395,53 @@ class TabManager(
         if (existing != null) {
             sessions.remove(tabId)
         }
-        val runtime = GeckoRuntimeProvider.getRuntime(context, currentPreferences)
-        val created = AuraGeckoSessionFactory.createTabSession(
-            context = context,
-            runtime = runtime,
-            tabId = tab.id,
-            isIncognito = tab.isIncognito,
-            isDesktopMode = tab.isDesktopMode,
-            preferencesProvider = { currentPreferences },
-            isPopupsAllowedForOrigin = { rawUrl ->
-                val origin = OriginNormalizer.normalizeOrigin(rawUrl)
-                origin != null && origin in popupsAllowedOrigins
-            },
-            callbacks = callbacks
-        )
-        sessions[tabId] = created
-        return created
+        val runtimeResult = GeckoRuntimeProvider.getRuntimeSafely(context, currentPreferences)
+        val runtime = runtimeResult.getOrElse { error ->
+            updateTab(tabId) {
+                it.copy(
+                    isLoading = false,
+                    progress = 0,
+                    errorState = WebErrorState(
+                        errorCode = -1001,
+                        description = "Browser engine could not start (${error.javaClass.simpleName}). Tap Reload Page to retry.",
+                        failingUrl = it.url
+                    )
+                )
+            }
+            return null
+        }
+        return try {
+            val created = AuraGeckoSessionFactory.createTabSession(
+                context = context,
+                runtime = runtime,
+                tabId = tab.id,
+                isIncognito = tab.isIncognito,
+                isDesktopMode = tab.isDesktopMode,
+                preferencesProvider = { currentPreferences },
+                isPopupsAllowedForOrigin = { rawUrl ->
+                    val origin = OriginNormalizer.normalizeOrigin(rawUrl)
+                    origin != null && origin in popupsAllowedOrigins
+                },
+                callbacks = callbacks
+            )
+            sessions[tabId] = created
+            created
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to create GeckoSession for tab $tabId", t)
+            WebAuthDiagnostics.logAuthError("GeckoSession", "Session creation failed: ${t.javaClass.simpleName}")
+            updateTab(tabId) {
+                it.copy(
+                    isLoading = false,
+                    progress = 0,
+                    errorState = WebErrorState(
+                        errorCode = -1001,
+                        description = "Could not open a browser session right now. Tap Reload Page to retry.",
+                        failingUrl = it.url
+                    )
+                )
+            }
+            null
+        }
     }
 
     fun closeActivePopup() {
@@ -345,7 +450,8 @@ class TabManager(
         try {
             popup.session.stop()
             popup.session.close()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed closing popup session: ${e.message}")
         }
     }
 
@@ -408,6 +514,7 @@ class TabManager(
     }
 
     fun loadUrlInTab(tabId: String, url: String) {
+        if (url.isBlank()) return
         if (_activePopupWindow.value?.parentTabId == tabId) {
             closeActivePopup()
         }
@@ -429,9 +536,27 @@ class TabManager(
                 progress = 12
             )
         }
-        val session = getOrCreateSession(tabId)
-        session?.setActive(true)
-        session?.loadUri(url)
+        runOnMainThread {
+            val session = getOrCreateSession(tabId) ?: return@runOnMainThread
+            try {
+                session.setActive(true)
+                session.loadUri(url)
+            } catch (t: Throwable) {
+                Log.e(TAG, "GeckoSession.loadUri failed for tab $tabId", t)
+                WebAuthDiagnostics.logAuthError("GeckoNavigation", "loadUri failed: ${t.javaClass.simpleName}", url)
+                updateTab(tabId) {
+                    it.copy(
+                        isLoading = false,
+                        progress = 0,
+                        errorState = WebErrorState(
+                            errorCode = -1003,
+                            description = "Unable to navigate to this address right now. Tap Reload Page to try again.",
+                            failingUrl = url
+                        )
+                    )
+                }
+            }
+        }
     }
 
     fun setTabHomePage(tabId: String) {
@@ -722,14 +847,19 @@ class TabManager(
     }
 
     private fun closeSession(tabId: String) {
+        val ownerView = sessionViewOwners.remove(tabId)?.get()
         sessions.remove(tabId)?.let { session ->
             try {
+                if (ownerView?.session === session) {
+                    ownerView.releaseSession()
+                }
                 if (activeGeckoViewRef?.get()?.session === session) {
                     activeGeckoViewRef?.get()?.releaseSession()
                 }
                 session.stop()
                 session.close()
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w(TAG, "Error closing GeckoSession for tab $tabId: ${e.message}")
             }
         }
     }
@@ -745,5 +875,9 @@ class TabManager(
             .filter { !it.isIncognito && !it.isHomePage && it.url.isNotBlank() }
             .map { it.url }
         onSessionChanged(urls)
+    }
+
+    companion object {
+        private const val TAG = "VeyraTabManager"
     }
 }

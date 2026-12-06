@@ -59,4 +59,24 @@
     <string name="onboarding_next">Next</string>
     <string name="onboarding_get_started">Start Exploring</string>
     <string name="private_mode_honest_notice">Private tabs do not save browsing history or new bookmarks on this device, and private cookies are cleared when closed. Your ISP, network administrator, or visited websites can still see your traffic.</string>
+    <string name="search_submit_desc">Submit search</string>
+    <string name="search_clear_desc">Clear search query</string>
+    <string name="search_empty_error">Enter a search term or website address</string>
+    <string name="search_offline_notice">You appear to be offline. Check your internet connection and try again.</string>
+    <string name="auth_login_title">Sign in to VEYRA</string>
+    <string name="auth_login_subtitle">Access your VEYRA account across sessions without interrupting your browsing.</string>
+    <string name="auth_signup_title">Create VEYRA Account</string>
+    <string name="auth_signup_subtitle">Join VEYRA Browser by Aura Community ACT.</string>
+    <string name="auth_forgot_title">Reset Password</string>
+    <string name="auth_forgot_subtitle">Enter your email address and we will send password reset instructions if an account exists.</string>
+    <string name="auth_continue_google">Continue with Google</string>
+    <string name="auth_login_button">Log In</string>
+    <string name="auth_signup_button">Create Account</string>
+    <string name="auth_reset_button">Send Reset Email</string>
+    <string name="auth_forgot_password_link">Forgot password?</string>
+    <string name="auth_continue_guest">Continue as Guest</string>
+    <string name="auth_profile_title">VEYRA Account</string>
+    <string name="auth_logout_button">Log Out</string>
+    <string name="auth_delete_account_button">Delete Account</string>
+    <string name="account_desc">Account and profile</string>
 </resources>
