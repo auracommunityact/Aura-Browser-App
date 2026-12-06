@@ -62,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
+import com.example.browser.GeckoViewAuthConfigurator
 import com.example.search.SearchUrlResolver
 import com.example.tabs.ActivePopupWindow
 import com.example.tabs.PendingGeckoPrompt
@@ -333,9 +334,11 @@ fun PopupGeckoOverlay(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
+                        GeckoViewAuthConfigurator.configureForAuthAndAutofill(this, ctx)
                     }
                 },
                 update = { geckoView ->
+                    GeckoViewAuthConfigurator.configureForAuthAndAutofill(geckoView, geckoView.context)
                     if (geckoView.session !== popup.session) {
                         if (geckoView.session != null) {
                             geckoView.releaseSession()
@@ -344,6 +347,7 @@ fun PopupGeckoOverlay(
                     }
                 },
                 onRelease = { geckoView ->
+                    GeckoViewAuthConfigurator.clearActivityContextDelegate(geckoView)
                     if (geckoView.session != null) {
                         geckoView.releaseSession()
                     }
@@ -697,6 +701,229 @@ fun GeckoPromptDialog(
                     TextButton(
                         onClick = {
                             prompt.dismiss()
+                            onPromptResolved(prompt.id)
+                        },
+                        modifier = Modifier.testTag("gecko_prompt_cancel_button")
+                    ) {
+                        Text(stringResource(R.string.js_dialog_cancel))
+                    }
+                }
+            )
+        }
+
+        is PendingGeckoPrompt.FedCmProviderSelector -> {
+            AlertDialog(
+                onDismissRequest = {
+                    prompt.dismiss()
+                    onPromptResolved(prompt.id)
+                },
+                containerColor = MaterialTheme.colorScheme.surface,
+                title = {
+                    Text(
+                        text = prompt.title.ifBlank { stringResource(R.string.fedcm_provider_title) },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = prompt.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 260.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(prompt.providers, key = { it.id }) { provider ->
+                                Surface(
+                                    onClick = {
+                                        prompt.onSelectProvider(provider.id)
+                                        onPromptResolved(prompt.id)
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("fedcm_provider_${provider.id}")
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                        Text(
+                                            text = provider.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (provider.domain.isNotBlank()) {
+                                            Text(
+                                                text = provider.domain,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            prompt.dismiss()
+                            onPromptResolved(prompt.id)
+                        },
+                        modifier = Modifier.testTag("gecko_prompt_cancel_button")
+                    ) {
+                        Text(stringResource(R.string.js_dialog_cancel))
+                    }
+                }
+            )
+        }
+
+        is PendingGeckoPrompt.FedCmAccountSelector -> {
+            AlertDialog(
+                onDismissRequest = {
+                    prompt.dismiss()
+                    onPromptResolved(prompt.id)
+                },
+                containerColor = MaterialTheme.colorScheme.surface,
+                title = {
+                    Text(
+                        text = prompt.title.ifBlank { stringResource(R.string.fedcm_account_title) },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = prompt.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 260.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(prompt.accounts, key = { it.id }) { acct ->
+                                Surface(
+                                    onClick = {
+                                        prompt.onSelectAccount(acct.id)
+                                        onPromptResolved(prompt.id)
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("fedcm_account_${acct.id}")
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                        Text(
+                                            text = acct.name.ifBlank { acct.email },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (acct.email.isNotBlank() && acct.name.isNotBlank()) {
+                                            Text(
+                                                text = acct.email,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            prompt.dismiss()
+                            onPromptResolved(prompt.id)
+                        },
+                        modifier = Modifier.testTag("gecko_prompt_cancel_button")
+                    ) {
+                        Text(stringResource(R.string.js_dialog_cancel))
+                    }
+                }
+            )
+        }
+
+        is PendingGeckoPrompt.FedCmPrivacyPolicy -> {
+            AlertDialog(
+                onDismissRequest = {
+                    prompt.onDecision(false)
+                    onPromptResolved(prompt.id)
+                },
+                containerColor = MaterialTheme.colorScheme.surface,
+                title = {
+                    Text(
+                        text = prompt.title.ifBlank { stringResource(R.string.fedcm_privacy_title) },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = prompt.message,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (!prompt.privacyPolicyUrl.isNullOrBlank()) {
+                            Text(
+                                text = "Privacy Policy: ${prompt.privacyPolicyUrl}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (!prompt.termsOfServiceUrl.isNullOrBlank()) {
+                            Text(
+                                text = "Terms of Service: ${prompt.termsOfServiceUrl}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            prompt.onDecision(true)
+                            onPromptResolved(prompt.id)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AuraPrimaryBlue),
+                        modifier = Modifier.testTag("gecko_prompt_ok_button")
+                    ) {
+                        Text("Continue")
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            prompt.onDecision(false)
                             onPromptResolved(prompt.id)
                         },
                         modifier = Modifier.testTag("gecko_prompt_cancel_button")

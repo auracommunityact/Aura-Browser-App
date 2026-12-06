@@ -45,10 +45,35 @@ object WebAuthDetector {
         "/connect/authorize",
         "/dialog/oauth",
         "/otp",
+        "/totp",
         "/verify",
         "/2fa",
+        "/2sv",
         "/mfa",
-        "/challenge"
+        "/challenge",
+        "/webauthn",
+        "/passkey",
+        "/fido",
+        "/fedcm"
+    )
+
+    private val googleTwoStepPathMarkers = listOf(
+        "/challenge/",
+        "/signin/v2/challenge",
+        "/v3/signin/challenge",
+        "/signinoptions/two-step-verification",
+        "/signinoptions/passkeys",
+        "/signin/challenge",
+        "/speedbump/"
+    )
+
+    private val passkeyPathMarkers = listOf(
+        "/webauthn",
+        "/passkey",
+        "/fido",
+        "/challenge/pk",
+        "/challenge/sk",
+        "/signinoptions/passkeys"
     )
 
     private val popupAuthQueryParams = setOf(
@@ -64,8 +89,7 @@ object WebAuthDetector {
     private val loopbackHosts = setOf("localhost", "127.0.0.1", "10.0.2.2", "::1", "[::1]")
 
     /**
-     * Returns true when the URL targets a Google OAuth or Google Accounts interactive sign-in flow
-     * that Google blocks inside embedded Android WebViews (403 disallowed_useragent).
+     * Returns true when the URL targets a Google OAuth or Google Accounts interactive sign-in flow.
      *
      * Intentionally ignores passive background endpoints like CheckConnection or non-login Google pages.
      */
@@ -96,6 +120,32 @@ object WebAuthDetector {
         }
 
         return false
+    }
+
+    /**
+     * Returns true when the URL belongs to a Google Two-Step Verification (2SV) flow
+     * (Google Passkeys, Authenticator TOTP, Google Prompt, FIDO2 security key, SMS, or backup codes).
+     */
+    fun isGoogleTwoStepVerificationUrl(rawUrl: String?): Boolean {
+        if (rawUrl.isNullOrBlank()) return false
+        val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase() ?: return false
+        val isGoogleHost = host in googleAccountHosts ||
+            host == "myaccount.google.com" ||
+            host.endsWith(".accounts.google.com")
+        if (!isGoogleHost) return false
+        val path = uri.path?.lowercase().orEmpty()
+        return googleTwoStepPathMarkers.any { path.contains(it) }
+    }
+
+    /**
+     * Returns true when the URL appears to belong to a WebAuthn / FIDO2 / Passkey authentication step.
+     */
+    fun isWebAuthnOrPasskeyFlowUrl(rawUrl: String?): Boolean {
+        if (rawUrl.isNullOrBlank()) return false
+        val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return false
+        val path = uri.path?.lowercase().orEmpty()
+        return passkeyPathMarkers.any { path.contains(it) }
     }
 
     /**
@@ -131,11 +181,13 @@ object WebAuthDetector {
     }
 
     /**
-     * Returns true if the URL appears to be an authentication, OAuth, SSO, or OTP popup flow.
+     * Returns true if the URL appears to be an authentication, OAuth, SSO, 2SV, passkey, or OTP popup flow.
      */
     fun isLikelyAuthFlowUrl(rawUrl: String?): Boolean {
         if (rawUrl.isNullOrBlank()) return false
-        if (isGoogleOAuthOrSignInUrl(rawUrl)) return true
+        if (isGoogleOAuthOrSignInUrl(rawUrl) || isGoogleTwoStepVerificationUrl(rawUrl) || isWebAuthnOrPasskeyFlowUrl(rawUrl)) {
+            return true
+        }
         val uri = try { Uri.parse(rawUrl) } catch (_: Exception) { return false }
         val path = uri.path?.lowercase().orEmpty()
         if (popupAuthPathKeywords.any { path.contains(it) }) return true
@@ -145,7 +197,7 @@ object WebAuthDetector {
     }
 
     /**
-     * Returns true if the URI is Aura Browser's registered OAuth callback redirect URI.
+     * Returns true if the URI is VEYRA Browser's registered OAuth callback redirect URI.
      */
     fun isAppOAuthCallbackUri(uri: Uri?): Boolean {
         if (uri == null) return false

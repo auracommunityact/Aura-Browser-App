@@ -12,6 +12,8 @@ import com.example.browser.GeckoEngineInfo
 import com.example.browser.GeckoRuntimeProvider
 import com.example.browser.OAuthCallbackResult
 import com.example.browser.OAuthPkceManager
+import com.example.browser.PasskeyCapabilityReport
+import com.example.browser.WebAuthnSecurityPolicy
 import com.example.database.AuraDatabase
 import com.example.database.BookmarkEntity
 import com.example.database.ClosedTabEntity
@@ -404,6 +406,20 @@ class BrowserViewModel(
     }
 
     fun getEngineInfo(): GeckoEngineInfo = GeckoRuntimeProvider.getEngineInfo(preferences.value)
+
+    fun getPasskeyCapabilities(): PasskeyCapabilityReport {
+        return WebAuthnSecurityPolicy.inspectCapabilities(
+            context = appContext,
+            httpsOnlyEnabled = preferences.value.httpsOnly,
+            activityDelegateBound = GeckoRuntimeProvider.webAuthnActivityDelegate.isBoundToActivity
+        )
+    }
+
+    fun openSystemAutofillSettings() {
+        if (!WebAuthnSecurityPolicy.openSystemAutofillAndPasskeySettings(appContext)) {
+            showMessage("Open Android Settings → Passwords & accounts to manage passkey providers")
+        }
+    }
 
     fun completeOnboarding() {
         viewModelScope.launch {

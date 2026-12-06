@@ -19,7 +19,10 @@ data class GeckoEngineInfo(
     val trackingProtectionActive: Boolean = true,
     val httpsOnlyActive: Boolean = true,
     val cookiePolicyLabel: String = "Block Cross-Site Trackers",
-    val pageZoomPercent: Int = 100
+    val pageZoomPercent: Int = 100,
+    val webAuthnDelegateBound: Boolean = false,
+    val loginAutofillEnabled: Boolean = true,
+    val webManifestEnabled: Boolean = true
 )
 
 /**
@@ -27,8 +30,9 @@ data class GeckoEngineInfo(
  *
  * GeckoView strictly permits only one [GeckoRuntime] instance per Android process and
  * forbids calling `fontSizeFactor(...)` while `automaticFontSizeAdjustment` is enabled.
- * This provider initializes the runtime safely once on the main thread and keeps settings
- * synchronized with [BrowserPreferences] without triggering IllegalStateException crashes.
+ * This provider initializes the runtime safely once on the main thread, binds the
+ * WebAuthn/FIDO2 [GeckoWebAuthnActivityDelegate], enables login autofill + web manifest support,
+ * and keeps settings synchronized with [BrowserPreferences] without triggering IllegalStateException crashes.
  */
 object GeckoRuntimeProvider {
 
@@ -38,11 +42,22 @@ object GeckoRuntimeProvider {
     @Volatile
     private var runtime: GeckoRuntime? = null
 
+    /**
+     * Process-wide WebAuthn / FIDO2 [GeckoRuntime.ActivityDelegate] attached to [GeckoRuntime].
+     * MainActivity binds its `StartIntentSenderForResult` launcher to this delegate on creation.
+     */
+    val webAuthnActivityDelegate: GeckoWebAuthnActivityDelegate = GeckoWebAuthnActivityDelegate()
+
     fun getRuntime(
         context: Context,
         initialPreferences: BrowserPreferences = BrowserPreferences()
     ): GeckoRuntime {
-        runtime?.let { return it }
+        runtime?.let { existing ->
+            if (existing.activityDelegate == null) {
+                existing.activityDelegate = webAuthnActivityDelegate
+            }
+            return existing
+        }
         check(Looper.myLooper() == Looper.getMainLooper()) {
             "GeckoRuntime must be initialized on the Android main thread."
         }
@@ -71,6 +86,16 @@ object GeckoRuntimeProvider {
 
     fun getRuntimeOrNull(): GeckoRuntime? = runtime
 
+    /**
+     * Ensures [webAuthnActivityDelegate] is attached whenever [GeckoRuntime] is already active.
+     */
+    fun ensureActivityDelegateAttached() {
+        val rt = runtime ?: return
+        if (rt.activityDelegate !== webAuthnActivityDelegate) {
+            rt.activityDelegate = webAuthnActivityDelegate
+        }
+    }
+
     fun getEngineInfo(preferences: BrowserPreferences): GeckoEngineInfo {
         val cookieLabel = when {
             !preferences.acceptCookies -> "All Cookies Blocked"
@@ -84,7 +109,10 @@ object GeckoRuntimeProvider {
             trackingProtectionActive = preferences.trackingProtectionEnabled,
             httpsOnlyActive = preferences.httpsOnly,
             cookiePolicyLabel = cookieLabel,
-            pageZoomPercent = preferences.pageZoomPercent
+            pageZoomPercent = preferences.pageZoomPercent,
+            webAuthnDelegateBound = webAuthnActivityDelegate.isBoundToActivity,
+            loginAutofillEnabled = true,
+            webManifestEnabled = true
         )
     }
 
@@ -109,6 +137,8 @@ object GeckoRuntimeProvider {
             .javaScriptEnabled(true)
             .consoleOutput(false)
             .doubleTapZoomingEnabled(true)
+            .loginAutofillEnabled(true)
+            .webManifest(true)
             .preferredColorScheme(resolveColorScheme(preferences.themeMode))
             .allowInsecureConnections(
                 if (preferences.httpsOnly) {
@@ -139,13 +169,16 @@ object GeckoRuntimeProvider {
         preferences: BrowserPreferences
     ): GeckoRuntime {
         val settings = buildRuntimeSettings(preferences)
-        return GeckoRuntime.create(appContext, settings)
+        return GeckoRuntime.create(appContext, settings).also { created ->
+            created.activityDelegate = webAuthnActivityDelegate
+        }
     }
 
     fun applyPreferences(preferences: BrowserPreferences) {
         val rt = runtime ?: return
         try {
             rt.settings.javaScriptEnabled = true
+            rt.settings.loginAutofillEnabled = true
             rt.settings.preferredColorScheme = resolveColorScheme(preferences.themeMode)
             rt.settings.allowInsecureConnections = if (preferences.httpsOnly) {
                 GeckoRuntimeSettings.HTTPS_ONLY
@@ -160,6 +193,7 @@ object GeckoRuntimeProvider {
             }
             rt.settings.contentBlocking.setAntiTracking(resolveAntiTracking(preferences))
             rt.settings.contentBlocking.setCookieBehavior(resolveCookieBehavior(preferences))
+            ensureActivityDelegateAttached()
         } catch (e: Exception) {
             Log.w(TAG, "Unable to apply GeckoRuntime preferences: ${e.message}")
             WebAuthDiagnostics.logAuthError("GeckoRuntime", "Preference sync failed: ${e.javaClass.simpleName}")

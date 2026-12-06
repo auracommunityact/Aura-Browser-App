@@ -9,6 +9,8 @@ import com.example.permissions.OriginNormalizer
 import com.example.search.SearchUrlResolver
 import com.example.settings.BrowserPreferences
 import com.example.tabs.ActivePopupWindow
+import com.example.tabs.FedCmAccountOption
+import com.example.tabs.FedCmProviderOption
 import com.example.tabs.GeckoChoiceOption
 import com.example.tabs.PendingFileUploadRequest
 import com.example.tabs.PendingGeckoPrompt
@@ -274,11 +276,12 @@ object AuraGeckoSessionFactory {
 
                 // Allow standard web & browser internal schemes directly in GeckoView
                 if (scheme in setOf("http", "https", "about", "blob", "data", "javascript")) {
-                    // Respect HTTPS-Only preference for top-level non-local http:// navigations
+                    // Enforce HTTPS-Only for global HTTPS-Only preference AND for sensitive auth/2SV/passkey URLs
                     val prefs = preferencesProvider()
+                    val isSensitiveAuthFlow = WebAuthDetector.isLikelyAuthFlowUrl(targetUri)
                     if (
                         scheme == "http" &&
-                        prefs.httpsOnly &&
+                        (prefs.httpsOnly || isSensitiveAuthFlow) &&
                         !request.isDirectNavigation &&
                         request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_CURRENT &&
                         !WebAuthDetector.isLocalOrLoopbackHost(parsed?.host)
@@ -787,6 +790,113 @@ object AuraGeckoSessionFactory {
                         onDismissCallback = {
                             if (resolved.compareAndSet(false, true)) {
                                 result.complete(prompt.dismiss())
+                            }
+                        }
+                    )
+                )
+                return result
+            }
+
+            override fun onSelectIdentityCredentialProvider(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.IdentityCredential.ProviderSelectorPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                val resolved = AtomicBoolean(false)
+                val providers = prompt.providers.map { p ->
+                    FedCmProviderOption(
+                        id = p.id,
+                        name = p.name.orEmpty().ifBlank { p.domain.orEmpty() },
+                        domain = p.domain.orEmpty()
+                    )
+                }
+                if (providers.isEmpty()) {
+                    return GeckoResult.fromValue(prompt.dismiss())
+                }
+                WebAuthDiagnostics.logAuthEvent("FedCM", "Identity provider selector requested", currentUrlProvider())
+                callbacks.onPromptRequested(
+                    PendingGeckoPrompt.FedCmProviderSelector(
+                        originHost = hostLabel(),
+                        title = "Sign in to ${hostLabel()}",
+                        message = "Choose an identity provider to continue signing in.",
+                        providers = providers,
+                        onSelectProvider = { providerId ->
+                            if (resolved.compareAndSet(false, true)) {
+                                result.complete(prompt.confirm(providerId))
+                            }
+                        },
+                        onDismissCallback = {
+                            if (resolved.compareAndSet(false, true)) {
+                                result.complete(prompt.dismiss())
+                            }
+                        }
+                    )
+                )
+                return result
+            }
+
+            override fun onSelectIdentityCredentialAccount(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.IdentityCredential.AccountSelectorPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                val resolved = AtomicBoolean(false)
+                val accounts = prompt.accounts.map { acct ->
+                    FedCmAccountOption(
+                        id = acct.id,
+                        name = acct.name.orEmpty(),
+                        email = acct.email.orEmpty()
+                    )
+                }
+                if (accounts.isEmpty()) {
+                    return GeckoResult.fromValue(prompt.dismiss())
+                }
+                val providerDomain = prompt.provider?.domain.orEmpty()
+                val providerName = prompt.provider?.name.orEmpty().ifBlank { providerDomain.ifBlank { "Identity Provider" } }
+                WebAuthDiagnostics.logAuthEvent("FedCM", "Identity account selector requested", currentUrlProvider())
+                callbacks.onPromptRequested(
+                    PendingGeckoPrompt.FedCmAccountSelector(
+                        originHost = hostLabel(),
+                        title = "Choose an account",
+                        message = "Sign in to ${hostLabel()} using $providerName",
+                        providerName = providerName,
+                        providerDomain = providerDomain,
+                        accounts = accounts,
+                        onSelectAccount = { accountId ->
+                            if (resolved.compareAndSet(false, true)) {
+                                result.complete(prompt.confirm(accountId))
+                            }
+                        },
+                        onDismissCallback = {
+                            if (resolved.compareAndSet(false, true)) {
+                                result.complete(prompt.dismiss())
+                            }
+                        }
+                    )
+                )
+                return result
+            }
+
+            override fun onShowPrivacyPolicyIdentityCredential(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.IdentityCredential.PrivacyPolicyPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                val resolved = AtomicBoolean(false)
+                val targetHost = prompt.host?.takeIf { it.isNotBlank() } ?: hostLabel()
+                val providerDomain = prompt.providerDomain.orEmpty()
+                WebAuthDiagnostics.logAuthEvent("FedCM", "Identity privacy confirmation requested", currentUrlProvider())
+                callbacks.onPromptRequested(
+                    PendingGeckoPrompt.FedCmPrivacyPolicy(
+                        originHost = targetHost,
+                        title = "Continue to $targetHost",
+                        message = "By continuing, $providerDomain will share your account identifier with $targetHost to sign you in.",
+                        providerDomain = providerDomain,
+                        privacyPolicyUrl = prompt.privacyPolicyUrl?.takeIf { WebAuthnSecurityPolicy.isSecureWebAuthnOrigin(it) },
+                        termsOfServiceUrl = prompt.termsOfServiceUrl?.takeIf { WebAuthnSecurityPolicy.isSecureWebAuthnOrigin(it) },
+                        onDecision = { accepted ->
+                            if (resolved.compareAndSet(false, true)) {
+                                result.complete(prompt.confirm(accepted))
                             }
                         }
                     )

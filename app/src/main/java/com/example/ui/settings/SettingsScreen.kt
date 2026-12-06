@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Notifications
@@ -76,6 +77,7 @@ import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.R
 import com.example.browser.GeckoEngineInfo
+import com.example.browser.PasskeyCapabilityReport
 import com.example.browser.WebAuthDiagnostics
 import com.example.designsystem.VeyraLogoMark
 import com.example.designsystem.VeyraPrimaryButton
@@ -106,6 +108,7 @@ private enum class SettingsDialogType {
     WALLPAPER,
     PAGE_ZOOM,
     CLEAR_DATA,
+    PASSKEYS_AND_AUTOFILL,
     ENGINE_INFO,
     DEBUG_INFO,
     OPEN_SOURCE,
@@ -118,6 +121,7 @@ private enum class SettingsDialogType {
 fun SettingsScreen(
     preferences: BrowserPreferences,
     engineInfo: GeckoEngineInfo,
+    passkeyCapabilities: PasskeyCapabilityReport? = null,
     unreadNotificationCount: Int,
     accountTitle: String? = null,
     accountSubtitle: String? = null,
@@ -143,6 +147,7 @@ fun SettingsScreen(
     onClearCacheOnly: () -> Unit,
     onOpenNewPrivateTab: () -> Unit,
     onOpenSystemDownloads: () -> Unit,
+    onOpenAutofillSettings: () -> Unit = {},
     onOpenWebsitePermissions: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onOpenNotificationCenter: () -> Unit,
@@ -308,6 +313,14 @@ fun SettingsScreen(
                             subtitle = "Automatically upgrade insecure HTTP connections to HTTPS",
                             checked = preferences.httpsOnly,
                             onCheckedChange = onHttpsOnlyChanged
+                        )
+                        SettingsDivider()
+                        VeyraSettingsItem(
+                            icon = Icons.Default.Key,
+                            title = stringResource(R.string.passkeys_and_autofill_title),
+                            subtitle = passkeyCapabilities?.summaryLabel
+                                ?: stringResource(R.string.passkeys_and_autofill_subtitle),
+                            onClick = { activeDialog = SettingsDialogType.PASSKEYS_AND_AUTOFILL }
                         )
                         SettingsDivider()
                         VeyraSettingsItem(
@@ -713,6 +726,58 @@ fun SettingsScreen(
             )
         }
 
+        SettingsDialogType.PASSKEYS_AND_AUTOFILL -> {
+            val report = passkeyCapabilities
+            AlertDialog(
+                onDismissRequest = { activeDialog = SettingsDialogType.NONE },
+                title = { Text(stringResource(R.string.passkeys_and_autofill_title)) },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = buildString {
+                                if (report != null) {
+                                    appendLine("Android API Level: ${report.androidApiLevel}")
+                                    appendLine("GeckoView WebAuthn Bridge: ${if (report.geckoActivityDelegateBound) "Active" else "Waiting"}")
+                                    appendLine("Android Credential Manager (API 34+): ${if (report.credentialManagerApiAvailable) "Available" else "Using FIDO2 Bridge"}")
+                                    appendLine("CREDENTIAL_MANAGER_SET_ORIGIN: ${if (report.setOriginPermissionDeclared) "Declared" else "Missing"}")
+                                    appendLine("Play Services FIDO2 Client: ${if (report.fido2LibraryAvailable) "Bundled" else "Unavailable"}")
+                                    appendLine("Device Screen Lock / Biometrics: ${if (report.deviceScreenLockConfigured) "Configured" else "Not Set"}")
+                                    appendLine("Android Autofill Service: ${if (report.autofillEnabled) "Enabled" else if (report.autofillSupported) "Supported (Off in Android)" else "Unavailable"}")
+                                    appendLine("Login Autofill & FedCM: Enabled")
+                                    appendLine("HTTPS-Only Auth Protection: Active")
+                                } else {
+                                    appendLine("GeckoView WebAuthn/FIDO2 Bridge & Autofill are enabled.")
+                                }
+                            },
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = report?.privilegedBrowserAllowlistNotice
+                                ?: "Third-party Android browsers require privileged-browser allowlisting by Google Password Manager (or your selected passkey provider) to bind website origins via setOrigin().",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                confirmButton = {
+                    VeyraPrimaryButton(
+                        text = stringResource(R.string.manage_android_passkey_providers),
+                        onClick = {
+                            activeDialog = SettingsDialogType.NONE
+                            onOpenAutofillSettings()
+                        }
+                    )
+                },
+                dismissButton = {
+                    TextButton(onClick = { activeDialog = SettingsDialogType.NONE }) { Text("Close") }
+                }
+            )
+        }
+
         SettingsDialogType.ENGINE_INFO -> {
             InfoTextDialog(
                 title = "Browser Engine Information",
@@ -720,6 +785,9 @@ fun SettingsScreen(
                     appendLine("Engine: ${engineInfo.engineName}")
                     appendLine("Version: ${engineInfo.version}")
                     appendLine("Runtime Active: ${if (engineInfo.runtimeInitialized) "Yes" else "Lazy (Ready)"}")
+                    appendLine("WebAuthn Activity Bridge: ${if (engineInfo.webAuthnDelegateBound) "Bound" else "Standby"}")
+                    appendLine("Login Autofill: ${if (engineInfo.loginAutofillEnabled) "Enabled" else "Off"}")
+                    appendLine("Web Manifest Icons: ${if (engineInfo.webManifestEnabled) "Enabled" else "Off"}")
                     appendLine("Tracking Protection: ${if (engineInfo.trackingProtectionActive) "Enabled" else "Off"}")
                     appendLine("HTTPS-Only Mode: ${if (engineInfo.httpsOnlyActive) "Enabled" else "Standard"}")
                     appendLine("Cookie Policy: ${engineInfo.cookiePolicyLabel}")

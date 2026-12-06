@@ -76,6 +76,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
+import com.example.browser.GeckoViewAuthConfigurator
 import com.example.designsystem.VeyraAddressBar
 import com.example.designsystem.VeyraErrorState
 import com.example.designsystem.VeyraIconButton
@@ -288,13 +289,16 @@ fun BrowserScreen(
                     .testTag("veyra_geckoview_surface"),
                 factory = { ctx ->
                     GeckoView(ctx).also { gv ->
+                        GeckoViewAuthConfigurator.configureForAuthAndAutofill(gv, ctx)
                         onAttachGeckoView(tab.id, gv)
                     }
                 },
                 update = { gv ->
+                    GeckoViewAuthConfigurator.configureForAuthAndAutofill(gv, context)
                     onAttachGeckoView(tab.id, gv)
                 },
                 onRelease = { gv ->
+                    GeckoViewAuthConfigurator.clearActivityContextDelegate(gv)
                     onDetachGeckoView(gv)
                 }
             )

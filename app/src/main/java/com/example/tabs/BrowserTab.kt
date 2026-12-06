@@ -63,6 +63,18 @@ data class GeckoChoiceOption(
     val isSeparator: Boolean = false
 )
 
+data class FedCmProviderOption(
+    val id: Int,
+    val name: String,
+    val domain: String
+)
+
+data class FedCmAccountOption(
+    val id: Int,
+    val name: String,
+    val email: String
+)
+
 /**
  * Unified model for GeckoView `PromptDelegate` dialogs (alerts, confirmations, JS prompts,
  * HTML `<select>` dropdowns, before-unload/repost confirmations, and HTTP basic auth).
@@ -132,6 +144,45 @@ sealed class PendingGeckoPrompt {
         val onDismissCallback: () -> Unit
     ) : PendingGeckoPrompt() {
         override fun dismiss() = onDismissCallback()
+    }
+
+    data class FedCmProviderSelector(
+        override val id: String = UUID.randomUUID().toString(),
+        override val originHost: String,
+        override val title: String,
+        override val message: String,
+        val providers: List<FedCmProviderOption>,
+        val onSelectProvider: (Int) -> Unit,
+        val onDismissCallback: () -> Unit
+    ) : PendingGeckoPrompt() {
+        override fun dismiss() = onDismissCallback()
+    }
+
+    data class FedCmAccountSelector(
+        override val id: String = UUID.randomUUID().toString(),
+        override val originHost: String,
+        override val title: String,
+        override val message: String,
+        val providerName: String,
+        val providerDomain: String,
+        val accounts: List<FedCmAccountOption>,
+        val onSelectAccount: (Int) -> Unit,
+        val onDismissCallback: () -> Unit
+    ) : PendingGeckoPrompt() {
+        override fun dismiss() = onDismissCallback()
+    }
+
+    data class FedCmPrivacyPolicy(
+        override val id: String = UUID.randomUUID().toString(),
+        override val originHost: String,
+        override val title: String,
+        override val message: String,
+        val providerDomain: String,
+        val privacyPolicyUrl: String?,
+        val termsOfServiceUrl: String?,
+        val onDecision: (Boolean) -> Unit
+    ) : PendingGeckoPrompt() {
+        override fun dismiss() = onDecision(false)
     }
 }
 

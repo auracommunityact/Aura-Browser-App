@@ -14,6 +14,8 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -39,6 +41,8 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.auth.AuthSessionState
 import com.example.auth.AuthViewModel
 import com.example.auth.FirebaseAuthRepository
+import com.example.browser.GeckoRuntimeProvider
+import com.example.browser.GeckoWebAuthnActivityDelegate
 import com.example.browser.WebAuthDetector
 import com.example.navigation.AuraDestination
 import com.example.notifications.WebsiteNotificationManager
@@ -77,8 +81,24 @@ class MainActivity : ComponentActivity() {
     private val pendingOAuthCallbackUri = MutableStateFlow<Uri?>(null)
     private val pendingExternalWebUrl = MutableStateFlow<String?>(null)
 
+    private lateinit var webAuthnIntentSenderLauncher: ActivityResultLauncher<IntentSenderRequest>
+    private var webAuthnBridgeLauncher: GeckoWebAuthnActivityDelegate.IntentSenderLauncher? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Bind Mozilla GeckoView WebAuthn / FIDO2 ActivityDelegate before content loads
+        webAuthnIntentSenderLauncher = registerForActivityResult(
+            ActivityResultContracts.StartIntentSenderForResult()
+        ) { result ->
+            GeckoRuntimeProvider.webAuthnActivityDelegate.onActivityResult(result)
+        }
+        val bridgeLauncher = GeckoWebAuthnActivityDelegate.IntentSenderLauncher { request ->
+            webAuthnIntentSenderLauncher.launch(request)
+        }
+        webAuthnBridgeLauncher = bridgeLauncher
+        GeckoRuntimeProvider.webAuthnActivityDelegate.bindLauncher(bridgeLauncher)
+        GeckoRuntimeProvider.ensureActivityDelegateAttached()
 
         handleIncomingIntent(intent)
         enableEdgeToEdge(
@@ -136,8 +156,21 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        webAuthnBridgeLauncher?.let {
+            GeckoRuntimeProvider.webAuthnActivityDelegate.bindLauncher(it)
+        }
+        GeckoRuntimeProvider.ensureActivityDelegateAttached()
         activeViewModel?.tabManager?.onResume()
         activeViewModel?.refreshAndroidPermissionStatus()
+    }
+
+    override fun onDestroy() {
+        GeckoRuntimeProvider.webAuthnActivityDelegate.unbindLauncher(
+            launcher = webAuthnBridgeLauncher,
+            cancelInFlight = !isChangingConfigurations
+        )
+        webAuthnBridgeLauncher = null
+        super.onDestroy()
     }
 
     private fun extractSafeNotificationUrl(intent: Intent?): String? {
@@ -547,6 +580,7 @@ private fun VeyraBrowserApp(
                                 SettingsScreen(
                                     preferences = preferences,
                                     engineInfo = viewModel.getEngineInfo(),
+                                    passkeyCapabilities = viewModel.getPasskeyCapabilities(),
                                     unreadNotificationCount = unreadNotificationCount,
                                     accountTitle = signedInUser?.displayName?.ifBlank { signedInUser.email },
                                     accountSubtitle = signedInUser?.let { "${it.email} • ${it.provider.displayLabel}" },
@@ -579,6 +613,7 @@ private fun VeyraBrowserApp(
                                     onClearCacheOnly = { viewModel.clearCacheOnly() },
                                     onOpenNewPrivateTab = { viewModel.openNewTab(isIncognito = true) },
                                     onOpenSystemDownloads = { viewModel.openSystemDownloads() },
+                                    onOpenAutofillSettings = { viewModel.openSystemAutofillSettings() },
                                     onOpenWebsitePermissions = { viewModel.navigateTo(AuraDestination.WebsitePermissions) },
                                     onOpenNotificationSettings = { viewModel.navigateTo(AuraDestination.NotificationSettings) },
                                     onOpenNotificationCenter = { viewModel.navigateTo(AuraDestination.NotificationCenter) },

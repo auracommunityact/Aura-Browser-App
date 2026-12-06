@@ -79,4 +79,10 @@
     <string name="auth_logout_button">Log Out</string>
     <string name="auth_delete_account_button">Delete Account</string>
     <string name="account_desc">Account and profile</string>
+    <string name="passkeys_and_autofill_title">Passkeys, WebAuthn &amp; Autofill</string>
+    <string name="passkeys_and_autofill_subtitle">WebAuthn/FIDO2 bridge, Credential Manager &amp; password managers</string>
+    <string name="manage_android_passkey_providers">Android Passkey &amp; Autofill Settings</string>
+    <string name="fedcm_provider_title">Choose Sign-In Provider</string>
+    <string name="fedcm_account_title">Choose an Account</string>
+    <string name="fedcm_privacy_title">Continue Sign-In</string>
 </resources>

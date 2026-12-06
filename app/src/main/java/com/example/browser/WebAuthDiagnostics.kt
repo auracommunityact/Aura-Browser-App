@@ -24,7 +24,7 @@ object WebAuthDiagnostics {
     private val recentEvents = ArrayDeque<DiagnosticEvent>(MAX_EVENTS)
 
     private val sensitivePattern = Regex(
-        pattern = "(?i)(access_token|id_token|refresh_token|authorization|bearer|password|passwd|pwd|secret|code|state|cookie|set-cookie|session|token|otp|apikey|api_key|jwt)\\s*([=:]\\s*)?[^\\s&,;\"']+",
+        pattern = "(?i)(access_token|id_token|refresh_token|authorization|bearer|password|passwd|pwd|secret|code|state|cookie|set-cookie|session|token|otp|totp|verification_code|backup_code|recovery_code|passcode|pin|challenge|clientdatajson|attestationobject|authenticatordata|credential|passkey|assertion|signature|private_key|fido2_credential_extra|apikey|api_key|jwt)\\s*([=:]\\s*)?[^\\s&,;\"']+",
         options = setOf(RegexOption.IGNORE_CASE)
     )
 
