@@ -1,9 +1,15 @@
 package com.example
 
 import android.content.Context
+import androidx.compose.ui.geometry.Offset
 import androidx.test.core.app.ApplicationProvider
 import com.example.settings.PcModeStore
 import com.example.settings.PcPointerMode
+import com.example.ui.pcmode.CursorEngineController
+import com.example.ui.pcmode.GestureScheduler
+import com.example.ui.pcmode.TouchPointSample
+import com.example.ui.pcmode.TouchpadGestureCallbacks
+import com.example.ui.pcmode.TouchpadGestureRecognizer
 import com.example.ui.settings.SettingsSearchEntry
 import com.example.ui.settings.SettingsSearchMatcher
 import org.junit.Assert.assertEquals
@@ -17,6 +23,31 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class VeyraPcModeAndSettingsSearchTest {
+
+    private class FakeGestureScheduler : GestureScheduler {
+        private data class ScheduledTask(val runAtMs: Long, val task: Runnable)
+        private val tasks = mutableListOf<ScheduledTask>()
+        var nowMs: Long = 0L
+
+        override fun schedule(delayMs: Long, task: Runnable): Any {
+            val item = ScheduledTask(nowMs + delayMs, task)
+            tasks.add(item)
+            return item
+        }
+
+        override fun cancel(token: Any) {
+            tasks.remove(token)
+        }
+
+        fun advanceTo(targetMs: Long) {
+            nowMs = targetMs
+            while (true) {
+                val due = tasks.filter { it.runAtMs <= nowMs }.minByOrNull { it.runAtMs } ?: break
+                tasks.remove(due)
+                due.task.run()
+            }
+        }
+    }
 
     private val sampleEntries = listOf(
         SettingsSearchEntry(
@@ -111,6 +142,120 @@ class VeyraPcModeAndSettingsSearchTest {
 
         PcModeStore.setCursorSensitivity(context, 2.25f)
         assertEquals(2.25f, PcModeStore.getCursorSensitivity(context), 0.001f)
+    }
+
+    @Test
+    fun `cursor engine clamps strictly to viewport minus 4px and accelerates fast swipes`() {
+        val clampedMin = CursorEngineController.clampPosition(Offset(-50f, -20f), 1280f, 720f)
+        assertEquals(0f, clampedMin.x, 0.001f)
+        assertEquals(0f, clampedMin.y, 0.001f)
+
+        val clampedMax = CursorEngineController.clampPosition(Offset(1400f, 900f), 1280f, 720f)
+        assertEquals(1276f, clampedMax.x, 0.001f)
+        assertEquals(716f, clampedMax.y, 0.001f)
+
+        val slowDelta = CursorEngineController.computeAcceleratedDelta(Offset(1f, 0f), 16L, 1.6f)
+        val fastDelta = CursorEngineController.computeAcceleratedDelta(Offset(20f, 0f), 16L, 1.6f)
+        // Fast swipe per-pixel gain must strictly exceed slow micro-adjustment gain
+        assertTrue((fastDelta.x / 20f) > (slowDelta.x / 1f))
+    }
+
+    @Test
+    fun `touchpad gesture state machine recognizes all 6 pointer gestures accurately`() {
+        val scheduler = FakeGestureScheduler()
+        var moves = 0
+        var leftClicks = 0
+        var doubleClicks = 0
+        var rightClicks = 0
+        var dragStarts = 0
+        var dragEnds = 0
+        var scrollFrames = 0
+        var scrollEnds = 0
+
+        val recognizer = TouchpadGestureRecognizer(
+            scheduler = scheduler,
+            callbacks = object : TouchpadGestureCallbacks {
+                override fun onMoveCursor(rawDelta: Offset, dtMs: Long) { moves++ }
+                override fun onLeftClick() { leftClicks++ }
+                override fun onDoubleClick() { doubleClicks++ }
+                override fun onRightClick() { rightClicks++ }
+                override fun onDragStart() { dragStarts++ }
+                override fun onDragEnd() { dragEnds++ }
+                override fun onTwoFingerScroll(deltaX: Float, deltaY: Float) { scrollFrames++ }
+                override fun onTwoFingerScrollEnd() { scrollEnds++ }
+            }
+        )
+
+        // 1. Quick Single Tap -> Left Click after 250ms disambiguation window
+        scheduler.nowMs = 100L
+        recognizer.onFrame(listOf(TouchPointSample(1L, Offset(100f, 100f))), 100L)
+        scheduler.advanceTo(160L)
+        recognizer.onFrame(emptyList(), 160L)
+        assertEquals(0, leftClicks)
+        scheduler.advanceTo(420L)
+        assertEquals(1, leftClicks)
+
+        // 2. Double Tap within 300ms -> Double Click (no extra single click)
+        scheduler.advanceTo(1000L)
+        recognizer.onFrame(listOf(TouchPointSample(1L, Offset(100f, 100f))), 1000L)
+        scheduler.advanceTo(1050L)
+        recognizer.onFrame(emptyList(), 1050L)
+        scheduler.advanceTo(1160L)
+        recognizer.onFrame(listOf(TouchPointSample(2L, Offset(101f, 101f))), 1160L)
+        scheduler.advanceTo(1210L)
+        recognizer.onFrame(emptyList(), 1210L)
+        scheduler.advanceTo(1600L)
+        assertEquals(1, leftClicks)
+        assertEquals(1, doubleClicks)
+
+        // 3. Tap-and-Hold Drag -> Drag Start + Move + Drag End
+        scheduler.advanceTo(2000L)
+        recognizer.onFrame(listOf(TouchPointSample(1L, Offset(50f, 50f))), 2000L)
+        scheduler.advanceTo(2050L)
+        recognizer.onFrame(emptyList(), 2050L)
+        scheduler.advanceTo(2160L)
+        recognizer.onFrame(listOf(TouchPointSample(2L, Offset(50f, 50f))), 2160L)
+        scheduler.advanceTo(2200L)
+        recognizer.onFrame(listOf(TouchPointSample(2L, Offset(80f, 55f))), 2200L)
+        assertEquals(1, dragStarts)
+        assertTrue(moves >= 1)
+        scheduler.advanceTo(2280L)
+        recognizer.onFrame(emptyList(), 2280L)
+        assertEquals(1, dragEnds)
+
+        // 4. 2-Finger Drag -> Continuous Scroll + Scroll End
+        scheduler.advanceTo(3000L)
+        recognizer.onFrame(
+            listOf(TouchPointSample(1L, Offset(100f, 100f)), TouchPointSample(2L, Offset(140f, 100f))),
+            3000L
+        )
+        scheduler.advanceTo(3020L)
+        recognizer.onFrame(
+            listOf(TouchPointSample(1L, Offset(100f, 125f)), TouchPointSample(2L, Offset(140f, 125f))),
+            3020L
+        )
+        scheduler.advanceTo(3050L)
+        recognizer.onFrame(emptyList(), 3050L)
+        assertEquals(1, scrollFrames)
+        assertEquals(1, scrollEnds)
+        assertEquals(0, rightClicks)
+
+        // 5. 2-Finger Tap -> Right Click
+        scheduler.advanceTo(4000L)
+        recognizer.onFrame(
+            listOf(TouchPointSample(1L, Offset(200f, 200f)), TouchPointSample(2L, Offset(240f, 200f))),
+            4000L
+        )
+        scheduler.advanceTo(4080L)
+        recognizer.onFrame(emptyList(), 4080L)
+        assertEquals(1, rightClicks)
+
+        // 6. 1-Finger Long Press (>= 550ms without moving) -> Right Click
+        scheduler.advanceTo(5000L)
+        recognizer.onFrame(listOf(TouchPointSample(1L, Offset(300f, 300f))), 5000L)
+        scheduler.advanceTo(5560L)
+        assertEquals(2, rightClicks)
+        recognizer.onFrame(emptyList(), 5600L)
     }
 
     @Test

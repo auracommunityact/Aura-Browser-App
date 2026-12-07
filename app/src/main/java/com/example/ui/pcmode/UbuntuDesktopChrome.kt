@@ -999,7 +999,7 @@ fun DockSensitivityPopover(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    listOf(0.8f, 1.2f, 1.45f, 2.0f, 2.6f).forEach { preset ->
+                    listOf(0.8f, 1.2f, 1.6f, 2.2f, 2.8f).forEach { preset ->
                         val selected = kotlin.math.abs(cursorSensitivity - preset) < 0.08f
                         Box(
                             modifier = Modifier

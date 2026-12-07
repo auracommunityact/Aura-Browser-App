@@ -1,11 +1,16 @@
 package com.example.ui.pcmode
 
 import android.annotation.SuppressLint
+import android.content.ClipboardManager
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import android.view.KeyEvent
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -47,7 +52,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -102,17 +110,12 @@ import org.mozilla.geckoview.GeckoView
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.math.hypot
 
 /**
  * Full Ubuntu / Xfce Desktop Environment Shell for VEYRA PC Mode:
- * - 30dp Top System Panel (`UbuntuTopSystemPanel`) with Applications launcher, window title,
- *   3-tier Pointer Mode Quick-Switcher (`Normal | Classic | Advance`), Wi-Fi, Battery, Clock, and Exit icon.
- * - 52dp Left Vertical Dock (`UbuntuLeftDock`) with New Tab, running tab favicons, Bookmarks,
- *   Downloads, History, Split-Screen toggle, Settings, and Cursor Sensitivity slider.
- * - Browser Window Frame (`UbuntuBrowserWindowChrome`) with desktop tabs strip, Minimize/Maximize/Close,
- *   Back/Forward/Reload/Home navigation, 1280px desktop GeckoView viewport, and Xfce Terminal DevTools.
- * - 3-Tier Global Pointer System driven by [PcModeInputEngine].
+ * - Powered by [CursorEngineController] (`LocalCursorEngine`), [TouchpadGestureRecognizer],
+ *   and [PcModeInputEngine] for zero-leak touch interception and 60fps cursor control across
+ *   the Top System Panel, Left Dock, Desktop Tabs, Address Bar, Modals/Menus, AND [GeckoView].
  */
 @SuppressLint("ClickableViewAccessibility")
 @Composable
@@ -151,6 +154,7 @@ fun UbuntuDesktopShell(
     val density = LocalDensity.current
     val rootView = LocalView.current
     val haptic = LocalHapticFeedback.current
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     var isWindowMinimized by remember { mutableStateOf(false) }
     var isWindowMaximized by remember { mutableStateOf(true) }
@@ -164,15 +168,96 @@ fun UbuntuDesktopShell(
 
     var attachedGeckoView by remember { mutableStateOf<GeckoView?>(null) }
     var rootWindowPos by remember { mutableStateOf(Offset.Zero) }
-    var cursorPosPx by remember { mutableStateOf(Offset(260f, 180f)) }
-    var cursorInitialized by remember { mutableStateOf(false) }
-    var clickPulseTrigger by remember { mutableIntStateOf(0) }
 
-    val latestPointerMode by rememberUpdatedState(pointerMode)
-    val latestSensitivity by rememberUpdatedState(cursorSensitivity)
-    val latestRootWindowPos by rememberUpdatedState(rootWindowPos)
-    val latestGeckoView by rememberUpdatedState(attachedGeckoView)
-    val latestRootView by rememberUpdatedState(rootView)
+    val cursorEngine = remember {
+        CursorEngineController(
+            initialMode = pointerMode,
+            initialSensitivity = cursorSensitivity
+        )
+    }
+
+    val currentTab = activeTab
+    val showWebContent = currentTab != null && !currentTab.isHomePage && !isWindowMinimized
+    val isViewportOccluded = isApplicationsOpen ||
+        isSensitivityOpen ||
+        isContextMenuOpen ||
+        isSearchOverlayOpen ||
+        isUrlLongPressSheetOpen
+
+    SideEffect {
+        cursorEngine.syncConfig(newMode = pointerMode, newSensitivity = cursorSensitivity)
+        cursorEngine.syncHostTargets(
+            rootView = rootView,
+            geckoView = if (showWebContent) attachedGeckoView else null,
+            rootWindowPos = rootWindowPos,
+            isViewportOccluded = isViewportOccluded
+        )
+    }
+
+    val latestSearchOverlayOpen by rememberUpdatedState(isSearchOverlayOpen)
+    val latestLongPressSheetOpen by rememberUpdatedState(isUrlLongPressSheetOpen)
+
+    val advanceRecognizer = remember(cursorEngine) {
+        TouchpadGestureRecognizer(
+            callbacks = object : TouchpadGestureCallbacks {
+                override fun onMoveCursor(rawDelta: Offset, dtMs: Long) {
+                    cursorEngine.moveByRawDelta(rawDelta, dtMs)
+                }
+
+                override fun onLeftClick() {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    cursorEngine.triggerLeftClick()
+                }
+
+                override fun onDoubleClick() {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    cursorEngine.triggerDoubleClick()
+                }
+
+                override fun onRightClick() {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    cursorEngine.triggerRightClick {
+                        isApplicationsOpen = false
+                        isSensitivityOpen = false
+                        isContextMenuOpen = true
+                    }
+                }
+
+                override fun onDragStart() {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    cursorEngine.beginDrag()
+                }
+
+                override fun onDragEnd() {
+                    cursorEngine.endDrag()
+                }
+
+                override fun onTwoFingerScroll(deltaX: Float, deltaY: Float) {
+                    cursorEngine.scrollContinuous(deltaX, deltaY)
+                }
+
+                override fun onTwoFingerScrollEnd() {
+                    cursorEngine.endContinuousScroll()
+                }
+            }
+        )
+    }
+
+    LaunchedEffect(pointerMode, isSearchOverlayOpen, isUrlLongPressSheetOpen) {
+        if (pointerMode != PcPointerMode.ADVANCE || isSearchOverlayOpen || isUrlLongPressSheetOpen) {
+            advanceRecognizer.reset()
+            cursorEngine.cancelDrag()
+            cursorEngine.endContinuousScroll()
+        }
+    }
+
+    DisposableEffect(advanceRecognizer, cursorEngine) {
+        onDispose {
+            advanceRecognizer.reset()
+            cursorEngine.cancelDrag()
+            cursorEngine.endContinuousScroll()
+        }
+    }
 
     // Live system Wi-Fi, battery & clock polling
     var currentTimeLabel by remember { mutableStateOf(formatCurrentTime()) }
@@ -187,11 +272,9 @@ fun UbuntuDesktopShell(
         }
     }
 
-    val currentTab = activeTab
-    val showWebContent = currentTab != null && !currentTab.isHomePage && !isWindowMinimized
-
     BackHandler {
         when {
+            cursorEngine.isDragging -> cursorEngine.cancelDrag()
             isContextMenuOpen -> isContextMenuOpen = false
             isApplicationsOpen -> isApplicationsOpen = false
             isSensitivityOpen -> isSensitivityOpen = false
@@ -204,517 +287,465 @@ fun UbuntuDesktopShell(
         }
     }
 
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(Color(0xFF2C001E), Color(0xFF4A153B), Color(0xFF1D0D1A))
-                )
-            )
-            .onGloballyPositioned { coords ->
-                rootWindowPos = coords.positionInWindow()
-            }
-            .testTag("pc_mode_ubuntu_desktop")
-    ) {
-        val containerWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
-        val containerHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
-
-        LaunchedEffect(containerWidthPx, containerHeightPx) {
-            if (!cursorInitialized) {
-                cursorPosPx = Offset(containerWidthPx * 0.48f, containerHeightPx * 0.44f)
-                cursorInitialized = true
-            }
-        }
-
-        fun moveCursorBy(delta: Offset) {
-            val next = Offset(
-                x = (cursorPosPx.x + delta.x).coerceIn(4f, containerWidthPx - 6f),
-                y = (cursorPosPx.y + delta.y).coerceIn(4f, containerHeightPx - 6f)
-            )
-            cursorPosPx = next
-            PcModeInputEngine.dispatchHoverAt(
-                rootView = latestRootView,
-                geckoView = if (showWebContent) latestGeckoView else null,
-                rootWindowPos = latestRootWindowPos,
-                cursorRootPx = next
-            )
-        }
-
-        // Parent Desktop Container with Mode 3 (Advance) Full-Screen Invisible Touchpad Interceptor
-        // running on PointerEventPass.Initial. Synthetic clicks/scrolls bypass cleanly via
-        // SyntheticPointerDispatch.isActive so cursor clicks activate every menu, panel, dock & webpage element.
-        Box(
+    CompositionLocalProvider(LocalCursorEngine provides cursorEngine) {
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(pointerMode, isSearchOverlayOpen, isUrlLongPressSheetOpen) {
-                    if (pointerMode != PcPointerMode.ADVANCE || isSearchOverlayOpen || isUrlLongPressSheetOpen) {
-                        return@pointerInput
-                    }
-                    awaitEachGesture {
-                        val firstEvent = awaitPointerEvent(PointerEventPass.Initial)
-                        val firstDown = firstEvent.changes.firstOrNull { it.pressed } ?: return@awaitEachGesture
-                        if (SyntheticPointerDispatch.isActive || firstDown.type != PointerType.Touch) {
-                            return@awaitEachGesture
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(Color(0xFF2C001E), Color(0xFF4A153B), Color(0xFF1D0D1A))
+                    )
+                )
+                .onGloballyPositioned { coords ->
+                    rootWindowPos = coords.positionInWindow()
+                }
+                .testTag("pc_mode_ubuntu_desktop")
+        ) {
+            val containerWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(8f)
+            val containerHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(8f)
+
+            SideEffect {
+                cursorEngine.updateViewportBounds(containerWidthPx, containerHeightPx)
+            }
+
+            // Full-Screen Advance Gesture Capture Layer on PointerEventPass.Initial:
+            // - Consumes ALL raw finger touches so zero native taps or scrolls leak to Compose UI.
+            // - Passes through ALL synthetic clicks, double-clicks, drags & scrolls cleanly via
+            //   SyntheticPointerDispatch.isActive.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(pointerMode, isSearchOverlayOpen, isUrlLongPressSheetOpen, advanceRecognizer) {
+                        if (pointerMode != PcPointerMode.ADVANCE || isSearchOverlayOpen || isUrlLongPressSheetOpen) {
+                            return@pointerInput
                         }
+                        awaitEachGesture {
+                            val firstEvent = awaitPointerEvent(PointerEventPass.Initial)
+                            if (SyntheticPointerDispatch.isActive) return@awaitEachGesture
 
-                        firstEvent.changes.forEach { if (it.type == PointerType.Touch) it.consume() }
+                            val firstTouchChanges = firstEvent.changes.filter { it.type == PointerType.Touch }
+                            if (firstTouchChanges.none { it.pressed }) return@awaitEachGesture
 
-                        val startTimeMs = SystemClock.uptimeMillis()
-                        var maxFingerCount = firstEvent.changes.count { it.pressed }.coerceAtLeast(1)
-                        var singleMovePx = 0f
-                        var multiMovePx = 0f
-                        var longPressFired = false
-                        var previousPositions = firstEvent.changes
-                            .filter { it.pressed }
-                            .associate { it.id to it.position }
+                            firstTouchChanges.forEach { it.consume() }
+                            val firstPressed = firstTouchChanges
+                                .filter { it.pressed }
+                                .map { TouchPointSample(it.id.value, it.position) }
+                            advanceRecognizer.onFrame(firstPressed, SystemClock.uptimeMillis())
 
-                        while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                            if (SyntheticPointerDispatch.isActive) continue
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                if (SyntheticPointerDispatch.isActive) continue
 
-                            val touchChanges = event.changes.filter { it.type == PointerType.Touch }
-                            if (touchChanges.isEmpty()) break
-                            touchChanges.forEach { it.consume() }
+                                val touchChanges = event.changes.filter { it.type == PointerType.Touch }
+                                if (touchChanges.isEmpty()) break
+                                touchChanges.forEach { it.consume() }
 
-                            val pressedNow = touchChanges.filter { it.pressed }
-                            if (pressedNow.isEmpty()) break
-
-                            maxFingerCount = maxOf(maxFingerCount, pressedNow.size)
-                            val elapsed = SystemClock.uptimeMillis() - startTimeMs
-
-                            if (pressedNow.size == 1 && maxFingerCount == 1) {
-                                val p = pressedNow.first()
-                                val prev = previousPositions[p.id] ?: p.previousPosition
-                                val delta = p.position - prev
-                                if (delta != Offset.Zero) {
-                                    val dist = hypot(delta.x, delta.y)
-                                    singleMovePx += dist
-                                    val accel = (1f + (dist / 22f).coerceAtMost(1.35f))
-                                    moveCursorBy(delta * latestSensitivity * accel)
-                                }
-                                if (!longPressFired && singleMovePx < 12f && elapsed >= 500L) {
-                                    longPressFired = true
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    isContextMenuOpen = true
-                                }
-                            } else if (pressedNow.size >= 2) {
-                                val deltas = pressedNow.map { p ->
-                                    val prev = previousPositions[p.id] ?: p.previousPosition
-                                    p.position - prev
-                                }
-                                val avgDelta = Offset(
-                                    x = deltas.map { it.x }.average().toFloat(),
-                                    y = deltas.map { it.y }.average().toFloat()
-                                )
-                                val dist = hypot(avgDelta.x, avgDelta.y)
-                                multiMovePx += dist
-                                if (dist > 0.4f) {
-                                    PcModeInputEngine.dispatchDirectTouchScrollAt(
-                                        rootView = latestRootView,
-                                        geckoView = if (showWebContent) latestGeckoView else null,
-                                        rootWindowPos = latestRootWindowPos,
-                                        cursorRootPx = cursorPosPx,
-                                        deltaX = avgDelta.x,
-                                        deltaY = avgDelta.y
-                                    )
-                                }
+                                val pressedNow = touchChanges
+                                    .filter { it.pressed }
+                                    .map { TouchPointSample(it.id.value, it.position) }
+                                advanceRecognizer.onFrame(pressedNow, SystemClock.uptimeMillis())
+                                if (pressedNow.isEmpty()) break
                             }
-
-                            previousPositions = pressedNow.associate { it.id to it.position }
                         }
+                    }
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // 1. TOP SYSTEM PANEL (30dp height)
+                    UbuntuTopSystemPanel(
+                        windowTitle = if (showWebContent) {
+                            currentTab?.title?.ifBlank { "VEYRA Desktop" } ?: "VEYRA Desktop"
+                        } else {
+                            "Xfce4 Desktop • VEYRA"
+                        },
+                        isPrivate = currentTab?.isIncognito == true,
+                        pointerMode = pointerMode,
+                        isApplicationsOpen = isApplicationsOpen,
+                        isNetworkOnline = isNetworkOnline,
+                        batteryPercent = batteryPercent,
+                        timeLabel = currentTimeLabel,
+                        onToggleApplicationsMenu = {
+                            isSensitivityOpen = false
+                            isContextMenuOpen = false
+                            isApplicationsOpen = !isApplicationsOpen
+                        },
+                        onSelectPointerMode = { mode ->
+                            isContextMenuOpen = false
+                            onSelectPointerMode(mode)
+                        },
+                        onExitPcMode = onRequestExitPcMode
+                    )
 
-                        val totalElapsed = SystemClock.uptimeMillis() - startTimeMs
-                        if (!longPressFired) {
-                            when {
-                                maxFingerCount >= 2 && multiMovePx < 24f && totalElapsed < 420L -> {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    isContextMenuOpen = !isContextMenuOpen
+                    // 2. BODY: LEFT VERTICAL DOCK (52dp) + DESKTOP WORKSPACE
+                    Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        UbuntuLeftDock(
+                            tabs = tabs,
+                            activeTabId = currentTab?.id,
+                            faviconStates = faviconStates,
+                            isSplitScreen = isSplitScreen,
+                            isSensitivityOpen = isSensitivityOpen,
+                            cursorSensitivity = cursorSensitivity,
+                            onNewTab = {
+                                isWindowMinimized = false
+                                onNewTab(false)
+                            },
+                            onSelectTab = { tabId ->
+                                isWindowMinimized = false
+                                onSelectTab(tabId)
+                            },
+                            onOpenBookmarks = { onOpenLibrary(LibrarySection.BOOKMARKS) },
+                            onOpenDownloads = { onOpenLibrary(LibrarySection.DOWNLOADS) },
+                            onOpenHistory = { onOpenLibrary(LibrarySection.HISTORY) },
+                            onToggleSplitScreen = { isSplitScreen = !isSplitScreen },
+                            onOpenSettings = onOpenSettings,
+                            onToggleSensitivityPanel = {
+                                isApplicationsOpen = false
+                                isSensitivityOpen = !isSensitivityOpen
+                            }
+                        )
+
+                        // DESKTOP WINDOW AREA
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .padding(if (isWindowMaximized || !showWebContent) 0.dp else 10.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(RoundedCornerShape(if (isWindowMaximized) 0.dp else 10.dp))
+                                    .border(
+                                        width = if (isWindowMaximized) 0.dp else 1.dp,
+                                        color = if (isWindowMaximized) Color.Transparent else Color.White.copy(alpha = 0.16f),
+                                        shape = RoundedCornerShape(if (isWindowMaximized) 0.dp else 10.dp)
+                                    )
+                            ) {
+                                // Desktop Browser Window Frame
+                                UbuntuBrowserWindowChrome(
+                                    tabs = tabs,
+                                    activeTab = currentTab,
+                                    faviconStates = faviconStates,
+                                    isMaximized = isWindowMaximized,
+                                    isTerminalOpen = isTerminalOpen,
+                                    onSelectTab = { tabId ->
+                                        isWindowMinimized = false
+                                        onSelectTab(tabId)
+                                    },
+                                    onCloseTab = onCloseTab,
+                                    onNewTab = {
+                                        isWindowMinimized = false
+                                        onNewTab(false)
+                                    },
+                                    onMinimizeWindow = { isWindowMinimized = !isWindowMinimized },
+                                    onMaximizeWindow = {
+                                        isWindowMinimized = false
+                                        isWindowMaximized = !isWindowMaximized
+                                    },
+                                    onCloseWindow = {
+                                        if (currentTab != null && tabs.size > 1) {
+                                            onCloseTab(currentTab.id)
+                                        } else {
+                                            isWindowMinimized = true
+                                        }
+                                    },
+                                    onGoBack = { onGoBack() },
+                                    onGoForward = { onGoForward() },
+                                    onReloadOrStop = onReloadOrStop,
+                                    onGoHome = {
+                                        isWindowMinimized = false
+                                        onGoHome()
+                                    },
+                                    onAddressClick = {
+                                        isContextMenuOpen = false
+                                        isApplicationsOpen = false
+                                        isSensitivityOpen = false
+                                        isSearchOverlayOpen = true
+                                    },
+                                    onAddressLongPress = {
+                                        if (!currentTab?.url.isNullOrBlank()) {
+                                            isUrlLongPressSheetOpen = true
+                                        }
+                                    },
+                                    onToggleTerminal = { isTerminalOpen = !isTerminalOpen }
+                                )
+
+                                // Main Content + Optional Split-Screen Side Workspace
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxHeight()
+                                    ) {
+                                        if (showWebContent && currentTab != null) {
+                                            Box(modifier = Modifier.fillMaxSize()) {
+                                                AndroidView(
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .testTag("pc_mode_geckoview_surface"),
+                                                    factory = { ctx ->
+                                                        GeckoView(ctx).also { gv ->
+                                                            attachedGeckoView = gv
+                                                            gv.setOnTouchListener { _, ev ->
+                                                                if (SyntheticPointerDispatch.isActive) {
+                                                                    false
+                                                                } else if (cursorEngine.mode == PcPointerMode.ADVANCE &&
+                                                                    !latestSearchOverlayOpen &&
+                                                                    !latestLongPressSheetOpen
+                                                                ) {
+                                                                    advanceRecognizer.onAndroidMotionEvent(ev)
+                                                                    true
+                                                                } else {
+                                                                    false
+                                                                }
+                                                            }
+                                                            GeckoViewAuthConfigurator.configureForAuthAndAutofill(gv, ctx)
+                                                            onAttachGeckoView(currentTab.id, gv)
+                                                        }
+                                                    },
+                                                    update = { gv ->
+                                                        attachedGeckoView = gv
+                                                        gv.setOnTouchListener { _, ev ->
+                                                            if (SyntheticPointerDispatch.isActive) {
+                                                                false
+                                                            } else if (cursorEngine.mode == PcPointerMode.ADVANCE &&
+                                                                !latestSearchOverlayOpen &&
+                                                                !latestLongPressSheetOpen
+                                                            ) {
+                                                                advanceRecognizer.onAndroidMotionEvent(ev)
+                                                                true
+                                                            } else {
+                                                                false
+                                                            }
+                                                        }
+                                                        GeckoViewAuthConfigurator.configureForAuthAndAutofill(gv, context)
+                                                        onAttachGeckoView(currentTab.id, gv)
+                                                    },
+                                                    onRelease = { gv ->
+                                                        gv.setOnTouchListener(null)
+                                                        if (attachedGeckoView === gv) attachedGeckoView = null
+                                                        GeckoViewAuthConfigurator.clearActivityContextDelegate(gv)
+                                                        onDetachGeckoView(gv)
+                                                    }
+                                                )
+
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopCenter)
+                                                        .fillMaxWidth()
+                                                ) {
+                                                    VeyraLoadingIndicator(
+                                                        progress = currentTab.progress,
+                                                        visible = currentTab.isLoading
+                                                    )
+                                                }
+
+                                                currentTab.errorState?.let { err ->
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.96f)),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        VeyraErrorState(
+                                                            title = "Page Could Not Be Loaded",
+                                                            message = "${err.description}\n${err.failingUrl}",
+                                                            retryLabel = "Reload Page",
+                                                            onRetry = onReloadOrStop
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            UbuntuDesktopHomeSurface(
+                                                preferences = preferences,
+                                                faviconStates = faviconStates,
+                                                isMinimizedNotice = isWindowMinimized,
+                                                onOpenUrl = { url ->
+                                                    isWindowMinimized = false
+                                                    onOpenUrl(url)
+                                                },
+                                                onOpenSearchBar = { isSearchOverlayOpen = true }
+                                            )
+                                        }
+                                    }
+
+                                    if (isSplitScreen) {
+                                        UbuntuSplitWorkspacePane(
+                                            tabs = tabs,
+                                            activeTabId = currentTab?.id,
+                                            bookmarks = bookmarks,
+                                            faviconStates = faviconStates,
+                                            onSelectTab = {
+                                                isWindowMinimized = false
+                                                onSelectTab(it)
+                                            },
+                                            onOpenUrl = {
+                                                isWindowMinimized = false
+                                                onOpenUrl(it)
+                                            },
+                                            onCloseSplit = { isSplitScreen = false }
+                                        )
+                                    }
                                 }
-                                maxFingerCount == 1 && singleMovePx < 14f && totalElapsed < 360L -> {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    clickPulseTrigger++
-                                    PcModeInputEngine.dispatchLeftClickAt(
-                                        rootView = latestRootView,
-                                        geckoView = if (showWebContent) latestGeckoView else null,
-                                        rootWindowPos = latestRootWindowPos,
-                                        cursorRootPx = cursorPosPx
+
+                                // Collapsible Xfce4 Terminal / DevTools Drawer
+                                AnimatedVisibility(visible = isTerminalOpen) {
+                                    XfceTerminalDevToolsPanel(
+                                        currentUrl = currentTab?.url.orEmpty(),
+                                        currentTitle = currentTab?.title.orEmpty(),
+                                        adBlockerSummary = adBlockerSummary,
+                                        viewportInfo = "1280px Desktop (${pointerMode.label} Pointer)",
+                                        onReload = onReloadOrStop,
+                                        onNavigateUrl = { url ->
+                                            isWindowMinimized = false
+                                            onSubmitUrl(url)
+                                        },
+                                        onClose = { isTerminalOpen = false }
                                     )
                                 }
                             }
                         }
                     }
                 }
-        ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                // 1. TOP SYSTEM PANEL (30dp height)
-                UbuntuTopSystemPanel(
-                    windowTitle = if (showWebContent) {
-                        currentTab?.title?.ifBlank { "VEYRA Desktop" } ?: "VEYRA Desktop"
-                    } else {
-                        "Xfce4 Desktop • VEYRA"
-                    },
-                    isPrivate = currentTab?.isIncognito == true,
-                    pointerMode = pointerMode,
-                    isApplicationsOpen = isApplicationsOpen,
-                    isNetworkOnline = isNetworkOnline,
-                    batteryPercent = batteryPercent,
-                    timeLabel = currentTimeLabel,
-                    onToggleApplicationsMenu = {
-                        isSensitivityOpen = false
-                        isContextMenuOpen = false
-                        isApplicationsOpen = !isApplicationsOpen
-                    },
-                    onSelectPointerMode = { mode ->
-                        isContextMenuOpen = false
-                        onSelectPointerMode(mode)
-                    },
-                    onExitPcMode = onRequestExitPcMode
-                )
 
-                // 2. BODY: LEFT VERTICAL DOCK (52dp) + DESKTOP WORKSPACE
-                Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    UbuntuLeftDock(
-                        tabs = tabs,
-                        activeTabId = currentTab?.id,
-                        faviconStates = faviconStates,
+                // Inline Overlay Popups (Applications Launcher & Cursor Sensitivity Slider)
+                if (isApplicationsOpen) {
+                    ApplicationsLauncherMenu(
                         isSplitScreen = isSplitScreen,
-                        isSensitivityOpen = isSensitivityOpen,
-                        cursorSensitivity = cursorSensitivity,
+                        isTerminalOpen = isTerminalOpen,
                         onNewTab = {
                             isWindowMinimized = false
                             onNewTab(false)
                         },
-                        onSelectTab = { tabId ->
+                        onNewPrivateTab = {
                             isWindowMinimized = false
-                            onSelectTab(tabId)
+                            onNewTab(true)
                         },
                         onOpenBookmarks = { onOpenLibrary(LibrarySection.BOOKMARKS) },
                         onOpenDownloads = { onOpenLibrary(LibrarySection.DOWNLOADS) },
                         onOpenHistory = { onOpenLibrary(LibrarySection.HISTORY) },
                         onToggleSplitScreen = { isSplitScreen = !isSplitScreen },
+                        onToggleTerminal = { isTerminalOpen = !isTerminalOpen },
                         onOpenSettings = onOpenSettings,
-                        onToggleSensitivityPanel = {
+                        onExitPcMode = onRequestExitPcMode,
+                        onDismiss = { isApplicationsOpen = false }
+                    )
+                }
+
+                if (isSensitivityOpen) {
+                    DockSensitivityPopover(
+                        cursorSensitivity = cursorSensitivity,
+                        onSensitivityChanged = onCursorSensitivityChanged,
+                        onDismiss = { isSensitivityOpen = false }
+                    )
+                }
+
+                // Right-Click Custom Context Menu smartly clamped inside viewport bounds
+                if (isContextMenuOpen) {
+                    PcContextMenuPopup(
+                        cursorPosPx = cursorEngine.pos,
+                        containerWidthPx = containerWidthPx,
+                        containerHeightPx = containerHeightPx,
+                        canGoBack = currentTab?.canGoBack == true,
+                        canGoForward = currentTab?.canGoForward == true,
+                        onBack = { onGoBack() },
+                        onForward = { onGoForward() },
+                        onReload = onReloadOrStop,
+                        onCopy = {
+                            val previousClip = readClipboardText(context)
+                            val gv = if (showWebContent) attachedGeckoView else null
+                            if (gv != null) {
+                                PcModeInputEngine.dispatchCtrlShortcutToGecko(gv, KeyEvent.KEYCODE_C)
+                                mainHandler.postDelayed({
+                                    val afterClip = readClipboardText(context)
+                                    if (!afterClip.isNullOrEmpty() && afterClip != previousClip) {
+                                        Toast.makeText(context, "Selection copied", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        val u = currentTab?.url.orEmpty()
+                                        if (u.isNotBlank()) copyUrlWithToast(context, u)
+                                    }
+                                }, 90L)
+                            } else {
+                                val u = currentTab?.url.orEmpty()
+                                if (u.isNotBlank()) copyUrlWithToast(context, u)
+                            }
+                        },
+                        onPaste = {
+                            val clipText = readClipboardText(context)?.trim().orEmpty()
+                            val gv = if (showWebContent) attachedGeckoView else null
+                            if (gv != null) {
+                                PcModeInputEngine.dispatchCtrlShortcutToGecko(gv, KeyEvent.KEYCODE_V)
+                                Toast.makeText(context, "Pasted into page", Toast.LENGTH_SHORT).show()
+                            } else if (clipText.isNotEmpty()) {
+                                isWindowMinimized = false
+                                onSubmitUrl(clipText)
+                            } else {
+                                Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onOpenNewTab = {
+                            isWindowMinimized = false
+                            onNewTab(false)
+                        },
+                        onInspect = { isTerminalOpen = !isTerminalOpen },
+                        onDismiss = { isContextMenuOpen = false }
+                    )
+                }
+
+                // Mode 2 (Classic): Floating Glassmorphic Virtual Trackpad Widget
+                if (pointerMode == PcPointerMode.CLASSIC) {
+                    VirtualTrackpadWidget(
+                        cursorEngine = cursorEngine,
+                        containerWidthPx = containerWidthPx,
+                        containerHeightPx = containerHeightPx,
+                        onOpenContextMenu = {
                             isApplicationsOpen = false
-                            isSensitivityOpen = !isSensitivityOpen
+                            isSensitivityOpen = false
+                            isContextMenuOpen = !isContextMenuOpen
+                        },
+                        onMinimizeToNormal = {
+                            isContextMenuOpen = false
+                            onSelectPointerMode(PcPointerMode.NORMAL)
                         }
                     )
-
-                    // DESKTOP WINDOW AREA
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .padding(if (isWindowMaximized || !showWebContent) 0.dp else 10.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clip(RoundedCornerShape(if (isWindowMaximized) 0.dp else 10.dp))
-                                .border(
-                                    width = if (isWindowMaximized) 0.dp else 1.dp,
-                                    color = if (isWindowMaximized) Color.Transparent else Color.White.copy(alpha = 0.16f),
-                                    shape = RoundedCornerShape(if (isWindowMaximized) 0.dp else 10.dp)
-                                )
-                        ) {
-                            // Desktop Browser Window Frame (Tab Strip + Back/Forward/Reload/Home + Address Bar)
-                            UbuntuBrowserWindowChrome(
-                                tabs = tabs,
-                                activeTab = currentTab,
-                                faviconStates = faviconStates,
-                                isMaximized = isWindowMaximized,
-                                isTerminalOpen = isTerminalOpen,
-                                onSelectTab = { tabId ->
-                                    isWindowMinimized = false
-                                    onSelectTab(tabId)
-                                },
-                                onCloseTab = onCloseTab,
-                                onNewTab = {
-                                    isWindowMinimized = false
-                                    onNewTab(false)
-                                },
-                                onMinimizeWindow = { isWindowMinimized = !isWindowMinimized },
-                                onMaximizeWindow = {
-                                    isWindowMinimized = false
-                                    isWindowMaximized = !isWindowMaximized
-                                },
-                                onCloseWindow = {
-                                    if (currentTab != null && tabs.size > 1) {
-                                        onCloseTab(currentTab.id)
-                                    } else {
-                                        isWindowMinimized = true
-                                    }
-                                },
-                                onGoBack = { onGoBack() },
-                                onGoForward = { onGoForward() },
-                                onReloadOrStop = onReloadOrStop,
-                                onGoHome = {
-                                    isWindowMinimized = false
-                                    onGoHome()
-                                },
-                                onAddressClick = {
-                                    isContextMenuOpen = false
-                                    isApplicationsOpen = false
-                                    isSensitivityOpen = false
-                                    isSearchOverlayOpen = true
-                                },
-                                onAddressLongPress = {
-                                    if (!currentTab?.url.isNullOrBlank()) {
-                                        isUrlLongPressSheetOpen = true
-                                    }
-                                },
-                                onToggleTerminal = { isTerminalOpen = !isTerminalOpen }
-                            )
-
-                            // Main Content + Optional Split-Screen Side Workspace
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxWidth()
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxHeight()
-                                ) {
-                                    if (showWebContent && currentTab != null) {
-                                        Box(modifier = Modifier.fillMaxSize()) {
-                                            AndroidView(
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .testTag("pc_mode_geckoview_surface"),
-                                                factory = { ctx ->
-                                                    GeckoView(ctx).also { gv ->
-                                                        attachedGeckoView = gv
-                                                        gv.setOnTouchListener { _, _ ->
-                                                            !SyntheticPointerDispatch.isActive &&
-                                                                latestPointerMode == PcPointerMode.ADVANCE
-                                                        }
-                                                        GeckoViewAuthConfigurator.configureForAuthAndAutofill(gv, ctx)
-                                                        onAttachGeckoView(currentTab.id, gv)
-                                                    }
-                                                },
-                                                update = { gv ->
-                                                    attachedGeckoView = gv
-                                                    gv.setOnTouchListener { _, _ ->
-                                                        !SyntheticPointerDispatch.isActive &&
-                                                            latestPointerMode == PcPointerMode.ADVANCE
-                                                    }
-                                                    GeckoViewAuthConfigurator.configureForAuthAndAutofill(gv, context)
-                                                    onAttachGeckoView(currentTab.id, gv)
-                                                },
-                                                onRelease = { gv ->
-                                                    gv.setOnTouchListener(null)
-                                                    if (attachedGeckoView === gv) attachedGeckoView = null
-                                                    GeckoViewAuthConfigurator.clearActivityContextDelegate(gv)
-                                                    onDetachGeckoView(gv)
-                                                }
-                                            )
-
-                                            Box(
-                                                modifier = Modifier
-                                                    .align(Alignment.TopCenter)
-                                                    .fillMaxWidth()
-                                            ) {
-                                                VeyraLoadingIndicator(
-                                                    progress = currentTab.progress,
-                                                    visible = currentTab.isLoading
-                                                )
-                                            }
-
-                                            currentTab.errorState?.let { err ->
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxSize()
-                                                        .background(MaterialTheme.colorScheme.background.copy(alpha = 0.96f)),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    VeyraErrorState(
-                                                        title = "Page Could Not Be Loaded",
-                                                        message = "${err.description}\n${err.failingUrl}",
-                                                        retryLabel = "Reload Page",
-                                                        onRetry = onReloadOrStop
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    } else {
-                                        UbuntuDesktopHomeSurface(
-                                            preferences = preferences,
-                                            faviconStates = faviconStates,
-                                            isMinimizedNotice = isWindowMinimized,
-                                            onOpenUrl = { url ->
-                                                isWindowMinimized = false
-                                                onOpenUrl(url)
-                                            },
-                                            onOpenSearchBar = { isSearchOverlayOpen = true }
-                                        )
-                                    }
-                                }
-
-                                if (isSplitScreen) {
-                                    UbuntuSplitWorkspacePane(
-                                        tabs = tabs,
-                                        activeTabId = currentTab?.id,
-                                        bookmarks = bookmarks,
-                                        faviconStates = faviconStates,
-                                        onSelectTab = {
-                                            isWindowMinimized = false
-                                            onSelectTab(it)
-                                        },
-                                        onOpenUrl = {
-                                            isWindowMinimized = false
-                                            onOpenUrl(it)
-                                        },
-                                        onCloseSplit = { isSplitScreen = false }
-                                    )
-                                }
-                            }
-
-                            // Collapsible Xfce4 Terminal / DevTools Drawer
-                            AnimatedVisibility(visible = isTerminalOpen) {
-                                XfceTerminalDevToolsPanel(
-                                    currentUrl = currentTab?.url.orEmpty(),
-                                    currentTitle = currentTab?.title.orEmpty(),
-                                    adBlockerSummary = adBlockerSummary,
-                                    viewportInfo = "1280px Desktop (${pointerMode.label} Pointer)",
-                                    onReload = onReloadOrStop,
-                                    onNavigateUrl = { url ->
-                                        isWindowMinimized = false
-                                        onSubmitUrl(url)
-                                    },
-                                    onClose = { isTerminalOpen = false }
-                                )
-                            }
-                        }
-                    }
                 }
+
+                // Mode 2 (Classic) & Mode 3 (Advance): Hardware-Accelerated 60fps Virtual Arrow Pointer
+                VirtualMouseCursorOverlay(
+                    cursorEngine = cursorEngine,
+                    visible = pointerMode != PcPointerMode.NORMAL
+                )
             }
 
-            // Inline Overlay Popups (Applications Launcher & Cursor Sensitivity Slider)
-            if (isApplicationsOpen) {
-                ApplicationsLauncherMenu(
-                    isSplitScreen = isSplitScreen,
-                    isTerminalOpen = isTerminalOpen,
-                    onNewTab = {
+            // Chrome-Style Full-Screen Search / URL Edit Overlay
+            AnimatedVisibility(
+                visible = isSearchOverlayOpen,
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                ChromeStyleUrlSearchOverlay(
+                    currentUrl = currentTab?.url.orEmpty(),
+                    currentTitle = currentTab?.title.orEmpty(),
+                    isPrivate = currentTab?.isIncognito == true,
+                    searchEngineName = preferences.searchEngine.displayName,
+                    recentSearches = recentSearches,
+                    history = history,
+                    bookmarks = bookmarks,
+                    faviconStates = faviconStates,
+                    onSubmitQueryOrUrl = { query ->
                         isWindowMinimized = false
-                        onNewTab(false)
+                        onSubmitUrl(query)
                     },
-                    onNewPrivateTab = {
-                        isWindowMinimized = false
-                        onNewTab(true)
-                    },
-                    onOpenBookmarks = { onOpenLibrary(LibrarySection.BOOKMARKS) },
-                    onOpenDownloads = { onOpenLibrary(LibrarySection.DOWNLOADS) },
-                    onOpenHistory = { onOpenLibrary(LibrarySection.HISTORY) },
-                    onToggleSplitScreen = { isSplitScreen = !isSplitScreen },
-                    onToggleTerminal = { isTerminalOpen = !isTerminalOpen },
-                    onOpenSettings = onOpenSettings,
-                    onExitPcMode = onRequestExitPcMode,
-                    onDismiss = { isApplicationsOpen = false }
+                    onVoiceSearchClick = onVoiceSearchClick,
+                    onRemoveRecentSearch = onRemoveRecentSearch,
+                    onClearRecentSearches = onClearRecentSearches,
+                    onDismiss = { isSearchOverlayOpen = false }
                 )
             }
-
-            if (isSensitivityOpen) {
-                DockSensitivityPopover(
-                    cursorSensitivity = cursorSensitivity,
-                    onSensitivityChanged = onCursorSensitivityChanged,
-                    onDismiss = { isSensitivityOpen = false }
-                )
-            }
-
-            // Right-Click Custom Context Menu anchored at cursor tip
-            if (isContextMenuOpen) {
-                PcContextMenuPopup(
-                    cursorPosPx = cursorPosPx,
-                    containerWidthPx = containerWidthPx,
-                    containerHeightPx = containerHeightPx,
-                    canGoBack = currentTab?.canGoBack == true,
-                    canGoForward = currentTab?.canGoForward == true,
-                    onBack = { onGoBack() },
-                    onForward = { onGoForward() },
-                    onReload = onReloadOrStop,
-                    onCopyUrl = {
-                        val u = currentTab?.url.orEmpty()
-                        if (u.isNotBlank()) copyUrlWithToast(context, u)
-                    },
-                    onOpenNewTab = {
-                        isWindowMinimized = false
-                        onNewTab(false)
-                    },
-                    onInspect = { isTerminalOpen = !isTerminalOpen },
-                    onDismiss = { isContextMenuOpen = false }
-                )
-            }
-
-            // Mode 2 (Classic): Draggable, semi-transparent Virtual Trackpad Widget (Bottom-Right)
-            if (pointerMode == PcPointerMode.CLASSIC) {
-                VirtualTrackpadWidget(
-                    containerWidthPx = containerWidthPx,
-                    containerHeightPx = containerHeightPx,
-                    cursorSensitivity = cursorSensitivity,
-                    onMoveCursorDelta = ::moveCursorBy,
-                    onLeftClick = {
-                        isContextMenuOpen = false
-                        clickPulseTrigger++
-                        PcModeInputEngine.dispatchLeftClickAt(
-                            rootView = latestRootView,
-                            geckoView = if (showWebContent) latestGeckoView else null,
-                            rootWindowPos = latestRootWindowPos,
-                            cursorRootPx = cursorPosPx
-                        )
-                    },
-                    onRightClick = {
-                        isContextMenuOpen = !isContextMenuOpen
-                    },
-                    onScrollWheel = { delta ->
-                        PcModeInputEngine.dispatchWheelScrollAt(
-                            rootView = latestRootView,
-                            geckoView = if (showWebContent) latestGeckoView else null,
-                            rootWindowPos = latestRootWindowPos,
-                            cursorRootPx = cursorPosPx,
-                            verticalScrollUnits = delta
-                        )
-                    },
-                    onMinimizeToNormal = {
-                        isContextMenuOpen = false
-                        onSelectPointerMode(PcPointerMode.NORMAL)
-                    }
-                )
-            }
-
-            // Mode 2 (Classic) & Mode 3 (Advance): Virtual PC Arrow Cursor (`zIndex = 99999f`)
-            VirtualMouseCursorOverlay(
-                cursorPosPx = cursorPosPx,
-                clickPulseTrigger = clickPulseTrigger,
-                visible = pointerMode != PcPointerMode.NORMAL
-            )
-        }
-
-        // Chrome-Style Full-Screen Search / URL Edit Overlay (Native touch works cleanly)
-        AnimatedVisibility(
-            visible = isSearchOverlayOpen,
-            enter = fadeIn(),
-            exit = fadeOut()
-        ) {
-            ChromeStyleUrlSearchOverlay(
-                currentUrl = currentTab?.url.orEmpty(),
-                currentTitle = currentTab?.title.orEmpty(),
-                isPrivate = currentTab?.isIncognito == true,
-                searchEngineName = preferences.searchEngine.displayName,
-                recentSearches = recentSearches,
-                history = history,
-                bookmarks = bookmarks,
-                faviconStates = faviconStates,
-                onSubmitQueryOrUrl = { query ->
-                    isWindowMinimized = false
-                    onSubmitUrl(query)
-                },
-                onVoiceSearchClick = onVoiceSearchClick,
-                onRemoveRecentSearch = onRemoveRecentSearch,
-                onClearRecentSearches = onClearRecentSearches,
-                onDismiss = { isSearchOverlayOpen = false }
-            )
         }
     }
 
@@ -906,7 +937,7 @@ private fun UbuntuDesktopHomeSurface(
                         color = Color.White
                     )
                     Text(
-                        text = "1280px Desktop Simulation • GeckoView Engine • 3-Tier Pointer Ready",
+                        text = "1280px Desktop Simulation • GeckoView Engine • 60fps Virtual Mouse Engine",
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White.copy(alpha = 0.72f)
                     )
@@ -1116,6 +1147,13 @@ private fun XfceTerminalDevToolsPanel(
             }
         }
     }
+}
+
+private fun readClipboardText(context: Context): String? {
+    return runCatching {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
+    }.getOrNull()
 }
 
 private fun formatCurrentTime(): String {

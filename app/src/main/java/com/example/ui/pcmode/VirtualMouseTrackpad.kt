@@ -9,7 +9,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,6 +29,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -42,24 +42,33 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -68,108 +77,219 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import kotlin.math.hypot
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Custom PC Mouse Pointer Arrow SVG rendered globally on top of the entire screen (`zIndex(99999f)`)
- * with zero pointer interception (`pointer-events: none` equivalent).
+ * Hardware-accelerated 60fps Ubuntu / macOS style SVG Arrow Pointer rendered in a top-level
+ * overlay (`zIndex(2147483647f)`, zero pointer interception).
+ * Uses `Modifier.graphicsLayer { translationX; translationY }` so pointer motion runs smoothly
+ * on the GPU without triggering layout passes.
+ *
+ * Visual feedback:
+ * - Left-Click: crisp ice-white/cyan ripple ring
+ * - Double-Click: dual concentric ripple rings
+ * - Right-Click: warm orange/amber ripple ring
+ * - Drag Mode (`isDragging`): grabbing hand indicator + active drag ring
  */
 @Composable
 fun VirtualMouseCursorOverlay(
-    cursorPosPx: Offset,
-    clickPulseTrigger: Int,
+    cursorEngine: CursorEngineController,
     visible: Boolean,
     modifier: Modifier = Modifier
 ) {
     if (!visible) return
 
-    val pulseProgress = remember { Animatable(0f) }
-    LaunchedEffect(clickPulseTrigger) {
-        if (clickPulseTrigger > 0) {
-            pulseProgress.snapTo(0f)
-            pulseProgress.animateTo(1f, animationSpec = tween(durationMillis = 250))
+    val density = LocalDensity.current
+    val canvasSizeDp = 72.dp
+    val hotspotPx = with(density) { 28.dp.toPx() }
+
+    val leftPulse = remember { Animatable(1f) }
+    val doublePulse = remember { Animatable(1f) }
+    val rightPulse = remember { Animatable(1f) }
+
+    LaunchedEffect(cursorEngine.leftClickPulse) {
+        if (cursorEngine.leftClickPulse > 0) {
+            leftPulse.snapTo(0f)
+            leftPulse.animateTo(1f, animationSpec = tween(durationMillis = 240))
+        }
+    }
+
+    LaunchedEffect(cursorEngine.doubleClickPulse) {
+        if (cursorEngine.doubleClickPulse > 0) {
+            doublePulse.snapTo(0f)
+            doublePulse.animateTo(1f, animationSpec = tween(durationMillis = 320))
+        }
+    }
+
+    LaunchedEffect(cursorEngine.rightClickPulse) {
+        if (cursorEngine.rightClickPulse > 0) {
+            rightPulse.snapTo(0f)
+            rightPulse.animateTo(1f, animationSpec = tween(durationMillis = 280))
         }
     }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .zIndex(99999f)
+            .zIndex(2147483647f)
             .testTag("pc_mode_virtual_cursor_overlay")
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val scale = 1.22.dp.toPx()
-            val arrowPath = Path().apply {
-                moveTo(0f, 0f)
-                lineTo(0f, 19f * scale)
-                lineTo(4.6f * scale, 14.8f * scale)
-                lineTo(8.0f * scale, 21.8f * scale)
-                lineTo(10.8f * scale, 20.4f * scale)
-                lineTo(7.4f * scale, 13.5f * scale)
-                lineTo(13.6f * scale, 13.5f * scale)
-                close()
-            }
+        val isDragging = cursorEngine.isDragging
+        Canvas(
+            modifier = Modifier
+                .size(canvasSizeDp)
+                .graphicsLayer {
+                    val p = cursorEngine.pos
+                    translationX = p.x - hotspotPx
+                    translationY = p.y - hotspotPx
+                }
+        ) {
+            val tip = Offset(hotspotPx, hotspotPx)
 
-            if (clickPulseTrigger > 0 && pulseProgress.value < 1f) {
-                val p = pulseProgress.value
+            // Left-Click ripple ring
+            if (leftPulse.value < 1f) {
+                val p = leftPulse.value
                 drawCircle(
-                    color = UbuntuOrange.copy(alpha = (1f - p) * 0.72f),
-                    radius = (4.dp.toPx() + 18.dp.toPx() * p),
-                    center = cursorPosPx,
+                    color = Color(0xFF9CEBFF).copy(alpha = (1f - p) * 0.85f),
+                    radius = 4.dp.toPx() + 18.dp.toPx() * p,
+                    center = tip,
                     style = Stroke(width = 2.dp.toPx())
                 )
             }
 
-            // Soft drop shadow
-            translate(left = cursorPosPx.x + 1.5.dp.toPx(), top = cursorPosPx.y + 2.dp.toPx()) {
-                drawPath(path = arrowPath, color = Color.Black.copy(alpha = 0.45f))
+            // Double-Click secondary outer ring
+            if (doublePulse.value < 1f) {
+                val p = doublePulse.value
+                drawCircle(
+                    color = Color.White.copy(alpha = (1f - p) * 0.78f),
+                    radius = 7.dp.toPx() + 24.dp.toPx() * p,
+                    center = tip,
+                    style = Stroke(width = 1.6.dp.toPx())
+                )
             }
 
-            // Classic white PC arrow with crisp dark outline
-            translate(left = cursorPosPx.x, top = cursorPosPx.y) {
-                drawPath(path = arrowPath, color = Color.White)
-                drawPath(
-                    path = arrowPath,
-                    color = Color(0xFF101014),
-                    style = Stroke(width = 1.65.dp.toPx(), join = StrokeJoin.Round)
+            // Right-Click orange/amber ripple ring
+            if (rightPulse.value < 1f) {
+                val p = rightPulse.value
+                drawCircle(
+                    color = Color(0xFFFF9800).copy(alpha = (1f - p) * 0.90f),
+                    radius = 5.dp.toPx() + 21.dp.toPx() * p,
+                    center = tip,
+                    style = Stroke(width = 2.4.dp.toPx())
                 )
+            }
+
+            if (isDragging) {
+                // Active grab ring + crisp Ubuntu/macOS grabbing hand icon
+                drawCircle(
+                    color = UbuntuOrange.copy(alpha = 0.24f),
+                    radius = 15.dp.toPx(),
+                    center = tip
+                )
+                drawCircle(
+                    color = UbuntuOrange.copy(alpha = 0.85f),
+                    radius = 15.dp.toPx(),
+                    center = tip,
+                    style = Stroke(width = 1.6.dp.toPx())
+                )
+
+                val s = 1.1.dp.toPx()
+                translate(left = tip.x - 6.5f * s, top = tip.y - 6.5f * s) {
+                    // Shadow
+                    drawRoundRect(
+                        color = Color.Black.copy(alpha = 0.42f),
+                        topLeft = Offset(1.5f * s, 4.5f * s),
+                        size = Size(12.5f * s, 10.5f * s),
+                        cornerRadius = CornerRadius(4.5f * s, 4.5f * s)
+                    )
+                    // Grabbing closed-hand palm
+                    drawRoundRect(
+                        color = Color.White,
+                        topLeft = Offset(0.5f * s, 3.5f * s),
+                        size = Size(12.5f * s, 10.5f * s),
+                        cornerRadius = CornerRadius(4.2f * s, 4.2f * s)
+                    )
+                    drawRoundRect(
+                        color = Color(0xFF101014),
+                        topLeft = Offset(0.5f * s, 3.5f * s),
+                        size = Size(12.5f * s, 10.5f * s),
+                        cornerRadius = CornerRadius(4.2f * s, 4.2f * s),
+                        style = Stroke(width = 1.4.dp.toPx())
+                    )
+                    // Curled finger grooves
+                    for (fx in listOf(3.8f, 6.8f, 9.8f)) {
+                        drawLine(
+                            color = Color(0xFF101014),
+                            start = Offset(fx * s, 3.8f * s),
+                            end = Offset(fx * s, 7.8f * s),
+                            strokeWidth = 1.2.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                    }
+                }
+            } else {
+                // Crisp Ubuntu / macOS style vector Arrow Pointer anchored at exact hotspot tip
+                val scale = 1.18.dp.toPx()
+                val arrowPath = Path().apply {
+                    moveTo(0f, 0f)
+                    lineTo(0f, 18.8f * scale)
+                    lineTo(4.5f * scale, 14.6f * scale)
+                    lineTo(7.9f * scale, 21.5f * scale)
+                    lineTo(10.6f * scale, 20.1f * scale)
+                    lineTo(7.2f * scale, 13.3f * scale)
+                    lineTo(13.5f * scale, 13.3f * scale)
+                    close()
+                }
+
+                // Soft drop shadow
+                translate(left = tip.x + 1.4.dp.toPx(), top = tip.y + 1.9.dp.toPx()) {
+                    drawPath(path = arrowPath, color = Color.Black.copy(alpha = 0.45f))
+                }
+
+                // Pure white arrow with crisp dark outline
+                translate(left = tip.x, top = tip.y) {
+                    drawPath(path = arrowPath, color = Color.White)
+                    drawPath(
+                        path = arrowPath,
+                        color = Color(0xFF101014),
+                        style = Stroke(width = 1.6.dp.toPx(), join = StrokeJoin.Round)
+                    )
+                }
             }
         }
     }
 }
 
 /**
- * Mode 2 (Classic): Draggable, semi-transparent Virtual Mouse / Trackpad Widget in the
- * bottom-right corner featuring:
- * - Touch-drag pad with velocity acceleration and configurable [cursorSensitivity]
- * - Tap-to-click + Left-Click button
- * - Right-Click button (opens custom Ubuntu Desktop Context Menu at cursor tip)
- * - Scroll Up / Scroll Down buttons
+ * Mode 2 (Classic): Draggable, glassmorphic Floating Virtual Mouse / Trackpad Widget.
+ * - Draggable smoothly by its top header bar (clamped strictly inside viewport bounds).
+ * - Large smooth glassmorphic touchpad area supporting all 6 state-machine gestures:
+ *   1-finger move + velocity acceleration, quick tap Left-Click, double-tap Double-Click,
+ *   tap-and-hold Drag Mode, 2-finger scroll, and 2-finger tap / 550ms long-press Right-Click.
+ * - Vertical Scroll Strip on its right edge (drag up/down smoothly OR tap chevrons).
+ * - Dedicated tactile Left Click (also supports press-and-hold drag!) & Right Click buttons.
  */
 @Composable
 fun VirtualTrackpadWidget(
+    cursorEngine: CursorEngineController,
     containerWidthPx: Float,
     containerHeightPx: Float,
-    cursorSensitivity: Float,
-    onMoveCursorDelta: (Offset) -> Unit,
-    onLeftClick: () -> Unit,
-    onRightClick: () -> Unit,
-    onScrollWheel: (Float) -> Unit,
+    onOpenContextMenu: () -> Unit,
     onMinimizeToNormal: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
+    val latestOnOpenContextMenu by rememberUpdatedState(onOpenContextMenu)
 
-    val widgetWidthDp = 232.dp
-    val widgetHeightDp = 172.dp
+    val widgetWidthDp = 264.dp
+    val widgetHeightDp = 190.dp
     val widgetWidthPx = with(density) { widgetWidthDp.toPx() }
     val widgetHeightPx = with(density) { widgetHeightDp.toPx() }
-    val marginPx = with(density) { 14.dp.toPx() }
+    val marginPx = with(density) { 12.dp.toPx() }
 
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
-
     val maxLeftDrag = -(containerWidthPx - widgetWidthPx - marginPx * 2f).coerceAtLeast(0f)
     val maxUpDrag = -(containerHeightPx - widgetHeightPx - marginPx * 2f).coerceAtLeast(0f)
     val clampedOffset = Offset(
@@ -177,31 +297,89 @@ fun VirtualTrackpadWidget(
         y = dragOffset.y.coerceIn(maxUpDrag, 0f)
     )
 
+    val classicRecognizer = remember(cursorEngine) {
+        TouchpadGestureRecognizer(
+            callbacks = object : TouchpadGestureCallbacks {
+                override fun onMoveCursor(rawDelta: Offset, dtMs: Long) {
+                    cursorEngine.moveByRawDelta(rawDelta, dtMs)
+                }
+
+                override fun onLeftClick() {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    cursorEngine.triggerLeftClick()
+                }
+
+                override fun onDoubleClick() {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    cursorEngine.triggerDoubleClick()
+                }
+
+                override fun onRightClick() {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    cursorEngine.triggerRightClick(latestOnOpenContextMenu)
+                }
+
+                override fun onDragStart() {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    cursorEngine.beginDrag()
+                }
+
+                override fun onDragEnd() {
+                    cursorEngine.endDrag()
+                }
+
+                override fun onTwoFingerScroll(deltaX: Float, deltaY: Float) {
+                    cursorEngine.scrollContinuous(deltaX, deltaY)
+                }
+
+                override fun onTwoFingerScrollEnd() {
+                    cursorEngine.endContinuousScroll()
+                }
+            }
+        )
+    }
+
+    DisposableEffect(classicRecognizer) {
+        onDispose { classicRecognizer.reset() }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .zIndex(99900f)
-            .padding(end = 14.dp, bottom = 14.dp),
+            .padding(end = 12.dp, bottom = 12.dp),
         contentAlignment = Alignment.BottomEnd
     ) {
         Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = Color(0xD81B1920),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
-            shadowElevation = 12.dp,
+            shape = RoundedCornerShape(16.dp),
+            color = Color(0xCC16151D),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+            shadowElevation = 16.dp,
             modifier = Modifier
                 .offset { IntOffset(clampedOffset.x.roundToInt(), clampedOffset.y.roundToInt()) }
                 .size(width = widgetWidthDp, height = widgetHeightDp)
                 .testTag("pc_mode_trackpad_widget")
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                // Draggable Handle Header
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color(0xD6261425),
+                                Color(0xD417161F),
+                                Color(0xDC111018)
+                            )
+                        )
+                    )
+            ) {
+                // Draggable Top Header Bar
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(25.dp)
-                        .background(Color(0xEB2C001E))
-                        .pointerInput(Unit) {
+                        .height(26.dp)
+                        .background(Color(0xE82C001E))
+                        .pointerInput(maxLeftDrag, maxUpDrag) {
                             detectDragGestures { change, dragAmount ->
                                 change.consume()
                                 dragOffset = Offset(
@@ -221,16 +399,16 @@ fun VirtualTrackpadWidget(
                         Icon(
                             imageVector = Icons.Default.DragIndicator,
                             contentDescription = "Drag virtual mouse pad",
-                            tint = Color.White.copy(alpha = 0.75f),
+                            tint = Color.White.copy(alpha = 0.78f),
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            text = "Classic Trackpad",
+                            text = if (cursorEngine.isDragging) "Trackpad • DRAGGING" else "Classic Trackpad",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold
                             ),
-                            color = Color.White.copy(alpha = 0.90f)
+                            color = if (cursorEngine.isDragging) UbuntuOrange else Color.White.copy(alpha = 0.92f)
                         )
                     }
                     Box(
@@ -249,51 +427,47 @@ fun VirtualTrackpadWidget(
                     }
                 }
 
-                // Trackpad Surface + Scroll Up/Down Buttons
+                // Glassmorphic Touchpad Area + Right-Edge Vertical Scroll Strip
                 Row(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 5.dp),
+                        .padding(horizontal = 7.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    // Main Multi-Gesture Touchpad Surface
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color.White.copy(alpha = 0.06f))
-                            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
-                            .pointerInput(cursorSensitivity) {
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(
+                                Brush.radialGradient(
+                                    colors = listOf(
+                                        Color.White.copy(alpha = if (cursorEngine.isDragging) 0.14f else 0.08f),
+                                        Color.White.copy(alpha = 0.03f)
+                                    )
+                                )
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = if (cursorEngine.isDragging) {
+                                    UbuntuOrange.copy(alpha = 0.75f)
+                                } else {
+                                    Color.White.copy(alpha = 0.16f)
+                                },
+                                shape = RoundedCornerShape(11.dp)
+                            )
+                            .pointerInput(classicRecognizer) {
                                 awaitEachGesture {
-                                    val down = awaitFirstDown(requireUnconsumed = false)
-                                    down.consume()
-                                    var totalMovedPx = 0f
-                                    val startTime = SystemClock.uptimeMillis()
-                                    var pointerUp = false
-                                    while (!pointerUp) {
-                                        val event = awaitPointerEvent()
-                                        val change = event.changes.firstOrNull { it.id == down.id }
-                                            ?: event.changes.firstOrNull()
-                                        if (change == null || !change.pressed) {
-                                            pointerUp = true
-                                            change?.consume()
-                                        } else {
-                                            val delta = change.positionChange()
-                                            if (delta != Offset.Zero) {
-                                                val dist = hypot(delta.x, delta.y)
-                                                totalMovedPx += dist
-                                                // Smooth velocity acceleration curve scaled by cursorSensitivity
-                                                val accel = (1f + (dist / 22f).coerceAtMost(1.35f))
-                                                onMoveCursorDelta(delta * cursorSensitivity * accel)
-                                                change.consume()
-                                            }
-                                        }
-                                    }
-                                    val duration = SystemClock.uptimeMillis() - startTime
-                                    if (totalMovedPx < 10f && duration < 320L) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onLeftClick()
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Main)
+                                        event.changes.forEach { it.consume() }
+                                        val pressed = event.changes
+                                            .filter { it.pressed }
+                                            .map { TouchPointSample(it.id.value, it.position) }
+                                        classicRecognizer.onFrame(pressed, SystemClock.uptimeMillis())
+                                        if (pressed.isEmpty()) break
                                     }
                                 }
                             }
@@ -301,79 +475,138 @@ fun VirtualTrackpadWidget(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Slide to move • Tap to click",
+                            text = if (cursorEngine.isDragging) {
+                                "Dragging • Release to drop"
+                            } else {
+                                "Slide • Tap • 2F Scroll • Hold"
+                            },
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                            color = Color.White.copy(alpha = 0.42f)
+                            color = if (cursorEngine.isDragging) {
+                                Color(0xFFFFD8C8)
+                            } else {
+                                Color.White.copy(alpha = 0.44f)
+                            }
                         )
                     }
 
-                    // Scroll Up & Down Buttons
-                    Column(
+                    // Tactile Vertical Scroll Strip on Right Edge (drag smoothly OR tap top/bottom)
+                    Box(
                         modifier = Modifier
-                            .width(36.dp)
+                            .width(34.dp)
                             .fillMaxHeight()
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color.White.copy(alpha = 0.08f))
-                            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(10.dp)),
-                        verticalArrangement = Arrangement.SpaceEvenly,
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onScrollWheel(4.5f)
+                            .background(Color.White.copy(alpha = 0.07f))
+                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(10.dp))
+                            .pointerInput(cursorEngine) {
+                                awaitEachGesture {
+                                    val firstEvent = awaitPointerEvent(PointerEventPass.Main)
+                                    val down = firstEvent.changes.firstOrNull { it.pressed } ?: return@awaitEachGesture
+                                    down.consume()
+                                    val startY = down.position.y
+                                    var lastY = startY
+                                    var totalMoved = 0f
+                                    var didContinuousScroll = false
+
+                                    while (true) {
+                                        val ev = awaitPointerEvent(PointerEventPass.Main)
+                                        val change = ev.changes.firstOrNull { it.id == down.id }
+                                            ?: ev.changes.firstOrNull()
+                                        if (change == null || !change.pressed) {
+                                            change?.consume()
+                                            break
+                                        }
+                                        change.consume()
+                                        val dy = change.position.y - lastY
+                                        lastY = change.position.y
+                                        if (abs(dy) > 0.2f) {
+                                            totalMoved += abs(dy)
+                                            didContinuousScroll = true
+                                            cursorEngine.scrollContinuous(0f, dy * 1.45f)
+                                        }
+                                    }
+
+                                    if (didContinuousScroll) {
+                                        cursorEngine.endContinuousScroll()
+                                    }
+                                    if (totalMoved < 8f) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        if (startY < size.height / 2f) {
+                                            cursorEngine.scrollWheel(4.5f)
+                                        } else {
+                                            cursorEngine.scrollWheel(-4.5f)
+                                        }
+                                    }
                                 }
-                                .testTag("pc_mode_scroll_up"),
-                            contentAlignment = Alignment.Center
+                            }
+                            .testTag("pc_mode_scroll_strip"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(vertical = 4.dp),
+                            verticalArrangement = Arrangement.SpaceBetween,
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Icon(
                                 imageVector = Icons.Default.KeyboardArrowUp,
                                 contentDescription = "Scroll up",
-                                tint = Color.White.copy(alpha = 0.90f),
-                                modifier = Modifier.size(18.dp)
+                                tint = Color.White.copy(alpha = 0.80f),
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .testTag("pc_mode_scroll_up")
                             )
-                        }
-                        HorizontalDivider(color = Color.White.copy(alpha = 0.14f))
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onScrollWheel(-4.5f)
+                            // Tactile scroll ridge lines
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                repeat(4) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(14.dp)
+                                            .height(1.5.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.White.copy(alpha = 0.28f))
+                                    )
                                 }
-                                .testTag("pc_mode_scroll_down"),
-                            contentAlignment = Alignment.Center
-                        ) {
+                            }
                             Icon(
                                 imageVector = Icons.Default.KeyboardArrowDown,
                                 contentDescription = "Scroll down",
-                                tint = Color.White.copy(alpha = 0.90f),
-                                modifier = Modifier.size(18.dp)
+                                tint = Color.White.copy(alpha = 0.80f),
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .testTag("pc_mode_scroll_down")
                             )
                         }
                     }
                 }
 
-                // Left-Click & Right-Click Buttons
+                // Dedicated Tactile Left-Click & Right-Click Buttons
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(33.dp)
-                        .padding(start = 6.dp, end = 6.dp, bottom = 6.dp),
+                        .height(35.dp)
+                        .padding(start = 7.dp, end = 7.dp, bottom = 7.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    // Left-Click Button (quick tap = Left-Click; hold = Drag toggle)
                     Surface(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onLeftClick()
+                            cursorEngine.triggerLeftClick()
                         },
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color.White.copy(alpha = 0.12f),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                        shape = RoundedCornerShape(9.dp),
+                        color = if (cursorEngine.isDragging) {
+                            UbuntuOrange.copy(alpha = 0.36f)
+                        } else {
+                            Color.White.copy(alpha = 0.13f)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (cursorEngine.isDragging) UbuntuOrange else Color.White.copy(alpha = 0.20f)
+                        ),
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
@@ -381,23 +614,25 @@ fun VirtualTrackpadWidget(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Text(
-                                text = "Left Click",
+                                text = if (cursorEngine.isDragging) "Drop" else "Left Click",
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Medium
+                                    fontWeight = FontWeight.SemiBold
                                 ),
-                                color = Color.White.copy(alpha = 0.94f)
+                                color = Color.White.copy(alpha = 0.96f)
                             )
                         }
                     }
+
+                    // Right-Click Button
                     Surface(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onRightClick()
+                            cursorEngine.triggerRightClick(onOpenContextMenu)
                         },
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(9.dp),
                         color = UbuntuOrange.copy(alpha = 0.26f),
-                        border = BorderStroke(1.dp, UbuntuOrange.copy(alpha = 0.60f)),
+                        border = BorderStroke(1.dp, UbuntuOrange.copy(alpha = 0.65f)),
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
@@ -408,7 +643,7 @@ fun VirtualTrackpadWidget(
                                 text = "Right Click",
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Medium
+                                    fontWeight = FontWeight.SemiBold
                                 ),
                                 color = Color(0xFFFFD8C8)
                             )
@@ -421,7 +656,8 @@ fun VirtualTrackpadWidget(
 }
 
 /**
- * Custom Desktop Context Menu opened on Right-Click (Classic button or Advance 2-finger tap / long-press).
+ * Sleek Ubuntu / Xfce style custom Context Menu opened on Right-Click.
+ * Smartly measures its own rendered size and clamps inside screen bounds so it NEVER overflows off-screen.
  */
 @Composable
 fun PcContextMenuPopup(
@@ -433,18 +669,39 @@ fun PcContextMenuPopup(
     onBack: () -> Unit,
     onForward: () -> Unit,
     onReload: () -> Unit,
-    onCopyUrl: () -> Unit,
+    onCopy: () -> Unit,
+    onPaste: () -> Unit,
     onOpenNewTab: () -> Unit,
     onInspect: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val density = LocalDensity.current
-    val menuWidthDp = 198.dp
-    val menuWidthPx = with(density) { menuWidthDp.toPx() }
-    val estimatedMenuHeightPx = with(density) { 240.dp.toPx() }
+    val menuWidthDp = 204.dp
+    val defaultWidthPx = with(density) { menuWidthDp.toPx() }.roundToInt()
+    val defaultHeightPx = with(density) { 276.dp.toPx() }.roundToInt()
+    var measuredWidthPx by remember { mutableIntStateOf(defaultWidthPx) }
+    var measuredHeightPx by remember { mutableIntStateOf(defaultHeightPx) }
 
-    val xOffset = cursorPosPx.x.coerceIn(8f, (containerWidthPx - menuWidthPx - 8f).coerceAtLeast(8f))
-    val yOffset = cursorPosPx.y.coerceIn(34f, (containerHeightPx - estimatedMenuHeightPx - 8f).coerceAtLeast(34f))
+    val marginPx = with(density) { 8.dp.toPx() }
+    val topSafePx = with(density) { 34.dp.toPx() }
+
+    val maxX = (containerWidthPx - measuredWidthPx - marginPx).coerceAtLeast(marginPx)
+    val maxY = (containerHeightPx - measuredHeightPx - marginPx).coerceAtLeast(topSafePx)
+
+    // Flip smartly to the left or above cursor if near right/bottom screen edges
+    val preferredX = if (cursorPosPx.x + measuredWidthPx + marginPx > containerWidthPx) {
+        cursorPosPx.x - measuredWidthPx
+    } else {
+        cursorPosPx.x
+    }
+    val preferredY = if (cursorPosPx.y + measuredHeightPx + marginPx > containerHeightPx) {
+        cursorPosPx.y - measuredHeightPx
+    } else {
+        cursorPosPx.y
+    }
+
+    val xOffset = preferredX.coerceIn(marginPx, maxX)
+    val yOffset = preferredY.coerceIn(topSafePx, maxY)
 
     Box(
         modifier = Modifier
@@ -455,12 +712,17 @@ fun PcContextMenuPopup(
     ) {
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = Color(0xF41E1E24),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
-            shadowElevation = 14.dp,
+            color = Color(0xF61C1C23),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
+            shadowElevation = 18.dp,
             modifier = Modifier
                 .offset { IntOffset(xOffset.roundToInt(), yOffset.roundToInt()) }
                 .width(menuWidthDp)
+                .onSizeChanged { sz ->
+                    if (sz.width > 0) measuredWidthPx = sz.width
+                    if (sz.height > 0) measuredHeightPx = sz.height
+                }
+                .clickable(enabled = false) {}
                 .testTag("pc_mode_context_menu")
         ) {
             Column(modifier = Modifier.padding(vertical = 6.dp)) {
@@ -482,13 +744,21 @@ fun PcContextMenuPopup(
                 )
                 PcContextMenuItem(Icons.Default.ContentCopy, "Copy", enabled = true) {
                     onDismiss()
-                    onCopyUrl()
+                    onCopy()
+                }
+                PcContextMenuItem(Icons.Default.ContentPaste, "Paste", enabled = true) {
+                    onDismiss()
+                    onPaste()
                 }
                 PcContextMenuItem(Icons.Default.OpenInNew, "New Tab", enabled = true) {
                     onDismiss()
                     onOpenNewTab()
                 }
-                PcContextMenuItem(Icons.Default.Terminal, "Inspect", enabled = true) {
+                HorizontalDivider(
+                    color = Color.White.copy(alpha = 0.12f),
+                    modifier = Modifier.padding(vertical = 4.dp)
+                )
+                PcContextMenuItem(Icons.Default.Terminal, "Inspect Element", enabled = true) {
                     onDismiss()
                     onInspect()
                 }

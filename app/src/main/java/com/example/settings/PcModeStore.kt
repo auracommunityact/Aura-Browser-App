@@ -52,8 +52,8 @@ object PcModeStore {
     private const val KEY_CURSOR_SENSITIVITY = "pcCursorSensitivity"
     private const val KEY_PENDING_BOOT_SPLASH = "pc_mode_pending_boot_splash"
 
-    const val DEFAULT_SENSITIVITY = 1.45f
-    const val MIN_SENSITIVITY = 0.5f
+    const val DEFAULT_SENSITIVITY = 1.6f
+    const val MIN_SENSITIVITY = 0.8f
     const val MAX_SENSITIVITY = 3.0f
 
     fun isPcModeEnabled(context: Context): Boolean {
