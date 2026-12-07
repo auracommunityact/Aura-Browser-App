@@ -703,6 +703,10 @@ private fun VeyraBrowserApp(
                                 } else {
                                     "Off"
                                 },
+                                pointerMode = preferences.pcPointerMode,
+                                cursorSensitivity = preferences.pcCursorSensitivity,
+                                onSelectPointerMode = { viewModel.updatePcPointerMode(it) },
+                                onCursorSensitivityChanged = { viewModel.updatePcCursorSensitivity(it) },
                                 onAttachGeckoView = viewModel::attachGeckoView,
                                 onDetachGeckoView = viewModel::detachGeckoView,
                                 onSubmitUrl = { viewModel.submitQueryOrUrl(it) },
@@ -716,6 +720,7 @@ private fun VeyraBrowserApp(
                                     true
                                 },
                                 onReloadOrStop = { viewModel.reloadOrStop() },
+                                onGoHome = { viewModel.goHomeInActiveTab() },
                                 onOpenLibrary = { section -> viewModel.navigateTo(AuraDestination.Library(section)) },
                                 onOpenSettings = { viewModel.navigateTo(AuraDestination.Settings) },
                                 onVoiceSearchClick = ::launchVoiceSearch,
@@ -909,6 +914,8 @@ private fun VeyraBrowserApp(
                                     onBlockThirdPartyCookiesChanged = { viewModel.updateBlockThirdPartyCookies(it) },
                                     onDesktopModeDefaultChanged = { viewModel.updateDesktopModeDefault(it) },
                                     onPcModeToggled = ::requestPcModeToggle,
+                                    onPcPointerModeSelected = { viewModel.updatePcPointerMode(it) },
+                                    onPcCursorSensitivityChanged = { viewModel.updatePcCursorSensitivity(it) },
                                     onPageZoomChanged = { viewModel.updatePageZoomPercent(it) },
                                     onAskBeforeDownloadChanged = { viewModel.updateAskBeforeDownload(it) },
                                     onAutoplayAllowedChanged = { viewModel.updateAutoplayAllowed(it) },

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -87,6 +88,8 @@ data class BrowserPreferences(
     val askBeforeDownload: Boolean = false,
     val desktopModeDefault: Boolean = false,
     val pcModeEnabled: Boolean = false,
+    val pcPointerMode: PcPointerMode = PcPointerMode.CLASSIC,
+    val pcCursorSensitivity: Float = PcModeStore.DEFAULT_SENSITIVITY,
     val pageZoomPercent: Int = 100,
     val autoplayAllowed: Boolean = true,
     val websiteNotificationsEnabled: Boolean = true,
@@ -136,6 +139,8 @@ class BrowserPreferencesRepository(private val context: Context) {
         val ASK_BEFORE_DOWNLOAD = booleanPreferencesKey("ask_before_download")
         val DESKTOP_MODE_DEFAULT = booleanPreferencesKey("desktop_mode_default")
         val PC_MODE_ENABLED = booleanPreferencesKey("pc_mode_enabled")
+        val PC_POINTER_MODE = stringPreferencesKey("pc_pointer_mode")
+        val PC_CURSOR_SENSITIVITY = floatPreferencesKey("pc_cursor_sensitivity")
         val PAGE_ZOOM_PERCENT = intPreferencesKey("page_zoom_percent")
         val AUTOPLAY_ALLOWED = booleanPreferencesKey("autoplay_allowed")
         val WEBSITE_NOTIFICATIONS_ENABLED = booleanPreferencesKey("website_notifications_enabled")
@@ -202,6 +207,11 @@ class BrowserPreferencesRepository(private val context: Context) {
             askBeforeDownload = prefs[Keys.ASK_BEFORE_DOWNLOAD] ?: false,
             desktopModeDefault = prefs[Keys.DESKTOP_MODE_DEFAULT] ?: false,
             pcModeEnabled = prefs[Keys.PC_MODE_ENABLED] ?: PcModeStore.isPcModeEnabled(context),
+            pcPointerMode = prefs[Keys.PC_POINTER_MODE]?.let { PcPointerMode.fromRaw(it) }
+                ?: PcModeStore.getPointerMode(context),
+            pcCursorSensitivity = (prefs[Keys.PC_CURSOR_SENSITIVITY]
+                ?: PcModeStore.getCursorSensitivity(context))
+                .coerceIn(PcModeStore.MIN_SENSITIVITY, PcModeStore.MAX_SENSITIVITY),
             pageZoomPercent = (prefs[Keys.PAGE_ZOOM_PERCENT] ?: 100).coerceIn(75, 150),
             autoplayAllowed = prefs[Keys.AUTOPLAY_ALLOWED] ?: true,
             websiteNotificationsEnabled = prefs[Keys.WEBSITE_NOTIFICATIONS_ENABLED] ?: true,
@@ -322,6 +332,17 @@ class BrowserPreferencesRepository(private val context: Context) {
     suspend fun setPcModeEnabled(enabled: Boolean) {
         PcModeStore.setPcModeEnabled(context, enabled)
         context.veyraPrefsDataStore.edit { it[Keys.PC_MODE_ENABLED] = enabled }
+    }
+
+    suspend fun setPcPointerMode(mode: PcPointerMode) {
+        PcModeStore.setPointerMode(context, mode)
+        context.veyraPrefsDataStore.edit { it[Keys.PC_POINTER_MODE] = mode.storageKey }
+    }
+
+    suspend fun setPcCursorSensitivity(sensitivity: Float) {
+        val clamped = sensitivity.coerceIn(PcModeStore.MIN_SENSITIVITY, PcModeStore.MAX_SENSITIVITY)
+        PcModeStore.setCursorSensitivity(context, clamped)
+        context.veyraPrefsDataStore.edit { it[Keys.PC_CURSOR_SENSITIVITY] = clamped }
     }
 
     suspend fun setPageZoomPercent(percent: Int) {

@@ -148,11 +148,11 @@
     <string name="url_search_edit_url_desc">Edit current URL</string>
     <string name="pc_mode_title">PC Mode (Ubuntu Desktop)</string>
     <string name="pc_mode_subtitle">Ubuntu / Xfce landscape desktop UI, 1280px viewport &amp; virtual mouse</string>
-    <string name="pc_mode_relaunch_title">Relaunch Browser to Apply PC Mode</string>
-    <string name="pc_mode_relaunch_message">VEYRA will relaunch into the Ubuntu / Xfce desktop environment with landscape fullscreen, 1280px desktop viewport scaling, and a virtual mouse &amp; trackpad.</string>
-    <string name="pc_mode_exit_title">Exit PC Mode &amp; Relaunch</string>
+    <string name="pc_mode_relaunch_title">Relaunch Browser to apply PC Mode changes?</string>
+    <string name="pc_mode_relaunch_message">VEYRA will relaunch into the Ubuntu / Xfce desktop environment with landscape fullscreen, 1280px desktop viewport scaling, and 3-tier pointer control.</string>
+    <string name="pc_mode_exit_title">Relaunch Browser to apply PC Mode changes?</string>
     <string name="pc_mode_exit_message">VEYRA will relaunch and restore the standard mobile browser interface and system orientation.</string>
-    <string name="pc_mode_relaunch_confirm">Relaunch</string>
+    <string name="pc_mode_relaunch_confirm">Relaunch Now</string>
     <string name="pc_mode_exit_button">Exit PC Mode</string>
     <string name="pc_mode_trackpad_toggle_desc">Toggle virtual trackpad</string>
     <string name="pc_mode_terminal_title">Xfce Terminal &amp; DevTools</string>

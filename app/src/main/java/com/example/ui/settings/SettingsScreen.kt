@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Palette
@@ -62,6 +63,7 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ViewCompact
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.AlertDialog
@@ -109,6 +111,8 @@ import com.example.search.SearchEngineType
 import com.example.settings.AccentPreset
 import com.example.settings.BrowserPreferences
 import com.example.settings.HomeWallpaper
+import com.example.settings.PcModeStore
+import com.example.settings.PcPointerMode
 import com.example.settings.StartupBehavior
 import com.example.settings.ThemeMode
 import com.example.ui.theme.AccentAzureDark
@@ -117,6 +121,7 @@ import com.example.ui.theme.AccentTealDark
 import com.example.ui.theme.AccentVioletDark
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.VeyraErrorRed
+import java.util.Locale
 import kotlin.math.roundToInt
 
 private data class SearchableSettingRow(
@@ -137,6 +142,8 @@ private enum class SettingsDialogType {
     MAX_SIMULTANEOUS_DOWNLOADS,
     LARGE_FILE_THRESHOLD,
     CLEAR_DATA,
+    PC_POINTER_MODE,
+    PC_CURSOR_SENSITIVITY,
     PASSKEYS_AND_AUTOFILL,
     ENGINE_INFO,
     DEBUG_INFO,
@@ -170,6 +177,8 @@ fun SettingsScreen(
     onBlockThirdPartyCookiesChanged: (Boolean) -> Unit,
     onDesktopModeDefaultChanged: (Boolean) -> Unit,
     onPcModeToggled: (Boolean) -> Unit = {},
+    onPcPointerModeSelected: (PcPointerMode) -> Unit = {},
+    onPcCursorSensitivityChanged: (Float) -> Unit = {},
     onPageZoomChanged: (Int) -> Unit,
     onAskBeforeDownloadChanged: (Boolean) -> Unit,
     onAutoplayAllowedChanged: (Boolean) -> Unit,
@@ -252,6 +261,46 @@ fun SettingsScreen(
                     checked = preferences.pcModeEnabled,
                     onCheckedChange = onPcModeToggled,
                     modifier = Modifier.testTag("settings_pc_mode_toggle")
+                )
+            }
+        )
+        add(
+            SearchableSettingRow(
+                entry = SettingsSearchEntry(
+                    id = "pc_pointer_mode",
+                    section = "PC MODE",
+                    title = "PC Pointer / Cursor Mode",
+                    subtitle = preferences.pcPointerMode.shortDescription,
+                    keywords = "pointer cursor mode normal classic advance trackpad mouse touchpad gesture"
+                )
+            ) {
+                VeyraSettingsItem(
+                    icon = Icons.Default.Mouse,
+                    title = "PC Pointer / Cursor Mode",
+                    subtitle = preferences.pcPointerMode.shortDescription,
+                    trailingText = preferences.pcPointerMode.label,
+                    onClick = { activeDialog = SettingsDialogType.PC_POINTER_MODE },
+                    modifier = Modifier.testTag("settings_pc_pointer_mode")
+                )
+            }
+        )
+        add(
+            SearchableSettingRow(
+                entry = SettingsSearchEntry(
+                    id = "pc_cursor_sensitivity",
+                    section = "PC MODE",
+                    title = "PC Cursor Sensitivity",
+                    subtitle = "Speed multiplier for Classic Trackpad & Advance full-screen touchpad",
+                    keywords = "cursor sensitivity speed mouse trackpad touchpad pointer"
+                )
+            ) {
+                VeyraSettingsItem(
+                    icon = Icons.Default.Tune,
+                    title = "PC Cursor Sensitivity",
+                    subtitle = "Speed multiplier for Classic Trackpad & Advance full-screen touchpad",
+                    trailingText = String.format(Locale.US, "%.2fx", preferences.pcCursorSensitivity),
+                    onClick = { activeDialog = SettingsDialogType.PC_CURSOR_SENSITIVITY },
+                    modifier = Modifier.testTag("settings_pc_cursor_sensitivity")
                 )
             }
         )
@@ -1537,6 +1586,59 @@ fun SettingsScreen(
                         text = "Apply",
                         onClick = {
                             onPageZoomChanged(sliderVal.roundToInt())
+                            activeDialog = SettingsDialogType.NONE
+                        }
+                    )
+                },
+                dismissButton = {
+                    TextButton(onClick = { activeDialog = SettingsDialogType.NONE }) { Text("Cancel") }
+                }
+            )
+        }
+
+        SettingsDialogType.PC_POINTER_MODE -> {
+            SingleChoiceDialog(
+                title = "PC Pointer / Cursor Mode",
+                options = PcPointerMode.entries,
+                selected = preferences.pcPointerMode,
+                labelOf = { "${it.label} — ${it.shortDescription}" },
+                onSelect = {
+                    onPcPointerModeSelected(it)
+                    activeDialog = SettingsDialogType.NONE
+                },
+                onDismiss = { activeDialog = SettingsDialogType.NONE }
+            )
+        }
+
+        SettingsDialogType.PC_CURSOR_SENSITIVITY -> {
+            var sensSlider by remember { mutableStateOf(preferences.pcCursorSensitivity) }
+            AlertDialog(
+                onDismissRequest = { activeDialog = SettingsDialogType.NONE },
+                title = { Text("PC Cursor Sensitivity") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = String.format(Locale.US, "%.2fx", sensSlider),
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Slider(
+                            value = sensSlider,
+                            onValueChange = { sensSlider = (it * 20f).roundToInt() / 20f },
+                            valueRange = PcModeStore.MIN_SENSITIVITY..PcModeStore.MAX_SENSITIVITY
+                        )
+                        Text(
+                            text = "Controls movement responsiveness for both Classic Trackpad and Advance full-screen gestures.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                confirmButton = {
+                    VeyraPrimaryButton(
+                        text = "Apply",
+                        onClick = {
+                            onPcCursorSensitivityChanged(sensSlider)
                             activeDialog = SettingsDialogType.NONE
                         }
                     )

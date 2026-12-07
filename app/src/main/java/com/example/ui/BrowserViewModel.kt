@@ -1145,6 +1145,12 @@ class BrowserViewModel(
             tabManager.enforceDesktopModeForAllTabs()
         }
     }
+    fun updatePcPointerMode(mode: com.example.settings.PcPointerMode) = viewModelScope.launch {
+        settingsRepo.setPcPointerMode(mode)
+    }
+    fun updatePcCursorSensitivity(sensitivity: Float) = viewModelScope.launch {
+        settingsRepo.setPcCursorSensitivity(sensitivity)
+    }
     fun updatePageZoomPercent(percent: Int) = viewModelScope.launch { settingsRepo.setPageZoomPercent(percent) }
     fun updateAskBeforeDownload(enabled: Boolean) = viewModelScope.launch { settingsRepo.setAskBeforeDownload(enabled) }
     fun updateAutoplayAllowed(allowed: Boolean) = viewModelScope.launch { settingsRepo.setAutoplayAllowed(allowed) }
