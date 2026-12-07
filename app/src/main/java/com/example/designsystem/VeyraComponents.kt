@@ -9,10 +9,12 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -89,8 +91,10 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -105,6 +109,7 @@ import coil.request.ImageRequest
 import com.example.R
 import com.example.favicons.FaviconDomainKey
 import com.example.favicons.FaviconState
+import com.example.search.SearchUrlResolver
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.VeyraErrorRed
 import com.example.ui.theme.VeyraIceWhite
@@ -463,29 +468,46 @@ fun VeyraSearchBar(
 }
 
 /**
- * Reusable browser address bar with HTTPS/HTTP lock indicator, site info tap, reload/stop, and URL editing.
+ * Chrome-style browser top address/URL pill:
+ * - Single tap on the URL bar opens the full-screen Search Page / Edit mode with auto-selected URL.
+ * - Long press (hold) triggers haptic feedback and opens the Copy / Share bottom sheet.
+ * - Preserves HTTPS/HTTP lock status (Site Info) and Reload / Stop action buttons.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun VeyraAddressBar(
-    value: String,
-    onValueChange: (String) -> Unit,
-    isEditing: Boolean,
-    onFocusChanged: (Boolean) -> Unit,
-    onSubmit: () -> Unit,
+    url: String,
+    title: String,
     isSecure: Boolean,
     isLoading: Boolean,
     isPrivate: Boolean,
+    onAddressClick: () -> Unit,
+    onAddressLongPress: () -> Unit,
     onSiteInfoClick: () -> Unit,
     onReloadOrStop: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val haptic = LocalHapticFeedback.current
+    val displayLabel = remember(url, title) {
+        when {
+            url.isBlank() -> title
+            else -> SearchUrlResolver.extractHost(url).ifBlank { url }
+        }
+    }
+
     Surface(
-        modifier = modifier.height(44.dp),
-        shape = RoundedCornerShape(14.dp),
+        modifier = modifier
+            .height(44.dp)
+            .testTag("browser_url_bar_surface"),
+        shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(
             width = 1.dp,
-            color = if (isEditing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+            color = if (isPrivate) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            }
         )
     ) {
         Row(
@@ -516,61 +538,54 @@ fun VeyraAddressBar(
                 )
             }
 
-            Box(modifier = Modifier.weight(1f)) {
-                if (value.isEmpty()) {
-                    Text(
-                        text = if (isPrivate) "Search privately or enter URL" else "Search or enter URL",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(16.dp))
+                    .combinedClickable(
+                        onClickLabel = "Edit URL or search",
+                        onLongClickLabel = "Copy or share URL",
+                        onClick = onAddressClick,
+                        onLongClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onAddressLongPress()
+                        }
                     )
-                }
-                BasicTextField(
-                    value = value,
-                    onValueChange = onValueChange,
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontFamily = if (isEditing) JetBrainsMonoFamily else MaterialTheme.typography.bodyMedium.fontFamily,
-                        fontSize = 13.sp
+                    .padding(horizontal = 4.dp)
+                    .testTag("browser_url_input"),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Text(
+                    text = displayLabel.ifBlank {
+                        if (isPrivate) "Search privately or enter URL" else "Search or enter URL"
+                    },
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium
                     ),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                    keyboardActions = KeyboardActions(onGo = { onSubmit() }),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onFocusChanged { onFocusChanged(it.isFocused) }
-                        .testTag("browser_url_input")
+                    color = if (displayLabel.isNotBlank()) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
-            if (isEditing && value.isNotEmpty()) {
-                IconButton(
-                    onClick = { onValueChange("") },
-                    modifier = Modifier.size(38.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Clear address bar",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-            } else {
-                IconButton(
-                    onClick = onReloadOrStop,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .testTag("browser_reload_stop_button")
-                ) {
-                    Icon(
-                        imageVector = if (isLoading) Icons.Default.Close else Icons.Default.Refresh,
-                        contentDescription = if (isLoading) "Stop loading" else "Reload page",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
+            IconButton(
+                onClick = onReloadOrStop,
+                modifier = Modifier
+                    .size(40.dp)
+                    .testTag("browser_reload_stop_button")
+            ) {
+                Icon(
+                    imageVector = if (isLoading) Icons.Default.Close else Icons.Default.Refresh,
+                    contentDescription = if (isLoading) "Stop loading" else "Reload page",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
     }

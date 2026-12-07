@@ -60,6 +60,7 @@ import com.example.privacy.ClearDataOptions
 import com.example.privacy.PrivacyManager
 import android.util.Log
 import com.example.browser.WebAuthDiagnostics
+import com.example.search.RecentSearchesStore
 import com.example.search.SearchEngineType
 import com.example.search.SearchManager
 import com.example.search.SearchResolutionResult
@@ -301,6 +302,9 @@ class BrowserViewModel(
 
     val preferences: StateFlow<BrowserPreferences> = settingsRepo.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), BrowserPreferences())
+
+    private val recentSearchesStore = RecentSearchesStore(appContext)
+    val recentSearches: StateFlow<List<String>> = recentSearchesStore.recentSearches
 
     val historyList: StateFlow<List<HistoryEntity>> = historyRepo.observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
@@ -583,11 +587,14 @@ class BrowserViewModel(
                     if (!SearchManager.isNetworkAvailable(appContext)) {
                         showMessage("You appear to be offline. Check your internet connection and try again.")
                     }
+                    val activeIsIncognito = tabManager.getActiveTab()?.isIncognito == true
+                    if (!activeIsIncognito && !resolution.isDirectUrl) {
+                        recentSearchesStore.recordSearch(resolution.normalizedInput)
+                    }
                     if (openInNewTab) {
-                        val isPrivate = tabManager.getActiveTab()?.isIncognito == true
                         tabManager.createTab(
                             initialUrl = resolution.targetUrl,
-                            isIncognito = isPrivate,
+                            isIncognito = activeIsIncognito,
                             switchToNewTab = true
                         )
                     } else {
@@ -808,9 +815,18 @@ class BrowserViewModel(
         }
     }
 
+    fun removeRecentSearch(query: String) {
+        recentSearchesStore.removeSearch(query)
+    }
+
+    fun clearRecentSearches() {
+        recentSearchesStore.clearAll()
+    }
+
     fun clearAllHistory() {
         viewModelScope.launch {
             historyRepo.clearAll()
+            recentSearchesStore.clearAll()
             showMessage("Browsing history cleared")
         }
     }
@@ -1082,6 +1098,7 @@ class BrowserViewModel(
             }
             if (options.clearHistory) {
                 historyRepo.clearAll()
+                recentSearchesStore.clearAll()
             }
             if (options.clearClosedTabs) {
                 database.closedTabDao().clearAll()

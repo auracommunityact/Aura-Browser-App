@@ -3,6 +3,9 @@ package com.example.ui.browser
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -79,11 +82,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
 import com.example.browser.GeckoViewAuthConfigurator
+import com.example.database.BookmarkEntity
+import com.example.database.HistoryEntity
 import com.example.designsystem.VeyraAddressBar
 import com.example.designsystem.VeyraErrorState
 import com.example.designsystem.VeyraIconButton
 import com.example.designsystem.VeyraLoadingIndicator
 import com.example.designsystem.VeyraTabCountButton
+import com.example.favicons.FaviconDomainKey
+import com.example.favicons.FaviconState
 import com.example.navigation.LibrarySection
 import com.example.tabs.BrowserTab
 import org.mozilla.geckoview.GeckoView
@@ -130,88 +137,94 @@ fun BrowserScreen(
     onOpenInCustomTab: () -> Unit,
     onOpenShortcutSheet: () -> Unit = {},
     adBlockerMenuSummary: String? = null,
-    onOpenPrivateDnsAdBlocker: () -> Unit = {}
+    onOpenPrivateDnsAdBlocker: () -> Unit = {},
+    searchEngineName: String = "Google",
+    recentSearches: List<String> = emptyList(),
+    history: List<HistoryEntity> = emptyList(),
+    bookmarks: List<BookmarkEntity> = emptyList(),
+    faviconStates: Map<String, FaviconState> = emptyMap(),
+    onVoiceSearchClick: () -> Unit = {},
+    onRemoveRecentSearch: (String) -> Unit = {},
+    onClearRecentSearches: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
-    var isEditingUrl by remember { mutableStateOf(false) }
-    var urlInput by remember(tab.id, tab.url) { mutableStateOf(tab.url) }
+    var isSearchOverlayOpen by remember { mutableStateOf(false) }
+    var isUrlLongPressSheetOpen by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
     var isMenuOpen by remember { mutableStateOf(false) }
 
     BackHandler {
         when {
-            isFindInPageVisible -> onToggleFindInPage(false)
-            isEditingUrl -> {
+            isUrlLongPressSheetOpen -> isUrlLongPressSheetOpen = false
+            isSearchOverlayOpen -> {
                 focusManager.clearFocus()
-                isEditingUrl = false
-                urlInput = tab.url
+                isSearchOverlayOpen = false
             }
+            isFindInPageVisible -> onToggleFindInPage(false)
             else -> onGoBack()
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .imePadding()
-    ) {
-        // Unified Minimal Top Browser Toolbar: Home | Address/Search Bar | Tabs | Overflow Menu
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 0.dp,
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .testTag("browser_top_toolbar")
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .imePadding()
         ) {
-            Column(
+            // Unified Minimal Top Browser Toolbar: Home | Address/Search Bar | Tabs | Overflow Menu
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 0.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .statusBarsPadding()
+                    .testTag("browser_top_toolbar")
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                        .padding(horizontal = 4.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        .statusBarsPadding()
                 ) {
-                    VeyraIconButton(
-                        icon = Icons.Default.Home,
-                        contentDescription = stringResource(R.string.home_desc),
-                        onClick = onGoHome,
-                        testTag = "browser_home_button"
-                    )
-                    VeyraAddressBar(
-                        value = if (isEditingUrl) urlInput else tab.url.ifBlank { tab.title },
-                        onValueChange = { urlInput = it },
-                        isEditing = isEditingUrl,
-                        onFocusChanged = { focused ->
-                            isEditingUrl = focused
-                            if (focused) urlInput = tab.url
-                        },
-                        onSubmit = {
-                            if (urlInput.isNotBlank()) {
-                                focusManager.clearFocus()
-                                isEditingUrl = false
-                                onSubmitUrl(urlInput)
-                            }
-                        },
-                        isSecure = tab.isSecure,
-                        isLoading = tab.isLoading,
-                        isPrivate = tab.isIncognito,
-                        onSiteInfoClick = onOpenSiteSettings,
-                        onReloadOrStop = onReloadOrStop,
-                        modifier = Modifier.weight(1f)
-                    )
-                    VeyraTabCountButton(
-                        tabCount = tabCount,
-                        onClick = onOpenTabs,
-                        contentDescription = stringResource(R.string.tabs_desc),
-                        testTag = "browser_tabs_button"
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        VeyraIconButton(
+                            icon = Icons.Default.Home,
+                            contentDescription = stringResource(R.string.home_desc),
+                            onClick = onGoHome,
+                            testTag = "browser_home_button"
+                        )
+                        VeyraAddressBar(
+                            url = tab.url,
+                            title = tab.title,
+                            isSecure = tab.isSecure,
+                            isLoading = tab.isLoading,
+                            isPrivate = tab.isIncognito,
+                            onAddressClick = {
+                                isUrlLongPressSheetOpen = false
+                                isSearchOverlayOpen = true
+                            },
+                            onAddressLongPress = {
+                                if (tab.url.isNotBlank()) {
+                                    isUrlLongPressSheetOpen = true
+                                }
+                            },
+                            onSiteInfoClick = onOpenSiteSettings,
+                            onReloadOrStop = onReloadOrStop,
+                            modifier = Modifier.weight(1f)
+                        )
+                        VeyraTabCountButton(
+                            tabCount = tabCount,
+                            onClick = onOpenTabs,
+                            contentDescription = stringResource(R.string.tabs_desc),
+                            testTag = "browser_tabs_button"
+                        )
                     VeyraIconButton(
                         icon = Icons.Default.MoreVert,
                         contentDescription = stringResource(R.string.more_options_desc),
@@ -325,6 +338,49 @@ fun BrowserScreen(
                 }
             }
         }
+        }
+
+        // Full-Screen Chrome-Style Search Page / URL Edit Mode Overlay
+        AnimatedVisibility(
+            visible = isSearchOverlayOpen,
+            enter = fadeIn(animationSpec = tween(150)),
+            exit = fadeOut(animationSpec = tween(120))
+        ) {
+            ChromeStyleUrlSearchOverlay(
+                currentUrl = tab.url,
+                currentTitle = tab.title,
+                isPrivate = tab.isIncognito,
+                searchEngineName = searchEngineName,
+                recentSearches = recentSearches,
+                history = history,
+                bookmarks = bookmarks,
+                faviconStates = faviconStates,
+                onSubmitQueryOrUrl = { query -> onSubmitUrl(query) },
+                onVoiceSearchClick = onVoiceSearchClick,
+                onRemoveRecentSearch = onRemoveRecentSearch,
+                onClearRecentSearches = onClearRecentSearches,
+                onDismiss = { isSearchOverlayOpen = false }
+            )
+        }
+    }
+
+    // Long-Press (Hold) URL Bar Bottom Sheet: Copy (Clipboard + Toast) & Share (ACTION_SEND)
+    if (isUrlLongPressSheetOpen && tab.url.isNotBlank()) {
+        val currentDomainKey = FaviconDomainKey.normalize(tab.url)
+        UrlLongPressBottomSheet(
+            url = tab.url,
+            title = tab.title,
+            faviconState = currentDomainKey?.let { faviconStates[it] },
+            onDismiss = { isUrlLongPressSheetOpen = false },
+            onCopy = {
+                isUrlLongPressSheetOpen = false
+                copyUrlWithToast(context, tab.url)
+            },
+            onShare = {
+                isUrlLongPressSheetOpen = false
+                shareUrlViaAndroidSheet(context, tab.url, tab.title)
+            }
+        )
     }
 
     // SSL Warning Dialog

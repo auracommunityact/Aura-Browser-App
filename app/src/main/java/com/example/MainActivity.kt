@@ -351,6 +351,7 @@ private fun VeyraBrowserApp(
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
     val preferencesLoaded by viewModel.preferencesLoaded.collectAsStateWithLifecycle()
     val destination by viewModel.currentDestination.collectAsStateWithLifecycle()
+    val recentSearches by viewModel.recentSearches.collectAsStateWithLifecycle()
     val history by viewModel.historyList.collectAsStateWithLifecycle()
     val recentHistory by viewModel.recentHistory.collectAsStateWithLifecycle()
     val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
@@ -710,7 +711,15 @@ private fun VeyraBrowserApp(
                                         },
                                         onOpenPrivateDnsAdBlocker = {
                                             viewModel.navigateTo(AuraDestination.PrivateDnsAdBlocker)
-                                        }
+                                        },
+                                        searchEngineName = preferences.searchEngine.displayName,
+                                        recentSearches = recentSearches,
+                                        history = history,
+                                        bookmarks = bookmarks,
+                                        faviconStates = faviconStates,
+                                        onVoiceSearchClick = ::launchVoiceSearch,
+                                        onRemoveRecentSearch = { viewModel.removeRecentSearch(it) },
+                                        onClearRecentSearches = { viewModel.clearRecentSearches() }
                                     )
                                 }
                             }

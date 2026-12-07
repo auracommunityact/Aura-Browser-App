@@ -135,4 +135,15 @@
     <string name="private_dns_whitelist_empty">No allowlisted websites yet. All sites receive full VEYRA Private DNS protection.</string>
     <string name="private_dns_browser_scope_note">VEYRA Private DNS operates exclusively inside VEYRA Browser using encrypted DNS-over-HTTPS (DoH) and real-time request filtering. It does not modify your Android system Private DNS settings.</string>
     <string name="menu_private_dns_adblocker">Private DNS &amp; Ad Blocker</string>
+    <string name="url_menu_copy">Copy</string>
+    <string name="url_menu_copy_desc">Copy link address to clipboard</string>
+    <string name="url_menu_share">Share</string>
+    <string name="url_menu_share_desc">Share link via Android share sheet</string>
+    <string name="url_copied_toast">Link copied to clipboard</string>
+    <string name="url_search_recent_header">Recent Searches</string>
+    <string name="url_search_clear_recent">Clear</string>
+    <string name="url_search_suggestions_header">Quick Suggestions</string>
+    <string name="url_search_copied_link">Link you copied</string>
+    <string name="url_search_fill_query_desc">Put suggestion into search box</string>
+    <string name="url_search_edit_url_desc">Edit current URL</string>
 </resources>
