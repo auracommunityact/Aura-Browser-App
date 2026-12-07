@@ -5,12 +5,14 @@ import android.view.View
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -64,6 +66,38 @@ class CursorEngineController(
     var isDragging by mutableStateOf(false)
         private set
 
+    var webCursorType by mutableStateOf(PcCursorType.DEFAULT)
+        private set
+
+    private val composeCursorZones = mutableStateMapOf<Int, Pair<Rect, PcCursorType>>()
+    private var nextZoneId = 1
+
+    /**
+     * Resolves the active cursor icon dynamically:
+     * 1. Native Compose UI hover zones (address bar I-beam, toolbar buttons hand pointer,
+     *    draggable headers move arrows) take priority when the cursor is over them.
+     * 2. Otherwise, when over the unoccluded GeckoView webpage/iframe, uses the real-time
+     *    DOM cursor type reported via `document.elementFromPoint(x, y)`.
+     */
+    val activeCursorType: PcCursorType
+        get() {
+            if (mode == PcPointerMode.NORMAL) return PcCursorType.DEFAULT
+            val p = pos
+            var matchedCompose: PcCursorType? = null
+            for ((_, entry) in composeCursorZones) {
+                val rect = entry.first
+                if (p.x in rect.left..rect.right && p.y in rect.top..rect.bottom) {
+                    matchedCompose = entry.second
+                    // Specific non-default zones (TEXT/MOVE/RESIZE) override generic POINTER
+                    if (matchedCompose != PcCursorType.POINTER && matchedCompose != PcCursorType.DEFAULT) {
+                        break
+                    }
+                }
+            }
+            if (matchedCompose != null) return matchedCompose
+            return if (isViewportOccludedRef) PcCursorType.DEFAULT else webCursorType
+        }
+
     var leftClickPulse by mutableIntStateOf(0)
         private set
 
@@ -78,6 +112,22 @@ class CursorEngineController(
 
     var viewportHeightPx by mutableFloatStateOf(720f)
         private set
+
+    fun allocateZoneId(): Int = nextZoneId++
+
+    fun updateComposeCursorZone(zoneId: Int, rect: Rect, cursorType: PcCursorType) {
+        composeCursorZones[zoneId] = rect to cursorType
+    }
+
+    fun removeComposeCursorZone(zoneId: Int) {
+        composeCursorZones.remove(zoneId)
+    }
+
+    fun syncWebCursorType(cursorType: PcCursorType) {
+        if (webCursorType != cursorType) {
+            webCursorType = cursorType
+        }
+    }
 
     private var initializedBounds = false
     private var rootViewRef: View? = null
@@ -314,17 +364,23 @@ class CursorEngineController(
 val LocalCursorEngine = compositionLocalOf<CursorEngineController?> { null }
 
 /**
- * Lightweight 60fps-safe hover highlight for Desktop PC Mode buttons, menu items, and modal rows.
- * Uses [androidx.compose.runtime.derivedStateOf] so each element only recomposes when its own
- * hover state flips between false and true.
+ * Lightweight 60fps-safe hover highlight + dynamic cursor shape registration for Desktop PC Mode
+ * buttons, menu items, and modal rows.
  */
 @Composable
 fun Modifier.pcCursorHoverHighlight(
     hoverColor: Color = Color.White.copy(alpha = 0.13f),
-    shape: Shape = RoundedCornerShape(8.dp)
+    shape: Shape = RoundedCornerShape(8.dp),
+    cursorType: PcCursorType = PcCursorType.POINTER
 ): Modifier {
     val engine = LocalCursorEngine.current ?: return this
+    val zoneId = remember(engine) { engine.allocateZoneId() }
     var rectBounds by remember { mutableStateOf<Rect?>(null) }
+
+    DisposableEffect(engine, zoneId) {
+        onDispose { engine.removeComposeCursorZone(zoneId) }
+    }
+
     val hovered by remember(engine) {
         derivedStateOf {
             val r = rectBounds ?: return@derivedStateOf false
@@ -334,12 +390,14 @@ fun Modifier.pcCursorHoverHighlight(
     return this
         .onGloballyPositioned { coords ->
             val p = coords.positionInRoot()
-            rectBounds = Rect(
+            val rect = Rect(
                 left = p.x,
                 top = p.y,
                 right = p.x + coords.size.width,
                 bottom = p.y + coords.size.height
             )
+            rectBounds = rect
+            engine.updateComposeCursorZone(zoneId, rect, cursorType)
         }
         .then(
             if (hovered) {
@@ -348,4 +406,31 @@ fun Modifier.pcCursorHoverHighlight(
                 Modifier
             }
         )
+}
+
+/**
+ * Registers a Compose area (e.g., Address Bar I-Beam text field or Draggable Header move handle)
+ * so the virtual cursor switches icon cleanly when hovering over native desktop chrome.
+ */
+@Composable
+fun Modifier.pcCursorZone(
+    cursorType: PcCursorType
+): Modifier {
+    val engine = LocalCursorEngine.current ?: return this
+    val zoneId = remember(engine) { engine.allocateZoneId() }
+
+    DisposableEffect(engine, zoneId) {
+        onDispose { engine.removeComposeCursorZone(zoneId) }
+    }
+
+    return this.onGloballyPositioned { coords ->
+        val p = coords.positionInRoot()
+        val rect = Rect(
+            left = p.x,
+            top = p.y,
+            right = p.x + coords.size.width,
+            bottom = p.y + coords.size.height
+        )
+        engine.updateComposeCursorZone(zoneId, rect, cursorType)
+    }
 }

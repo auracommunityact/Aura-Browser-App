@@ -304,4 +304,79 @@ class VeyraPcModeAndSettingsSearchTest {
         val noMatch = SettingsSearchMatcher.filter(sampleEntries, "nonexistent_setting_xyz") { it }
         assertTrue(noMatch.isEmpty())
     }
+
+    @Test
+    fun `floating ball snaps smoothly to nearest corner with 16px margin and positions menu strictly inward`() {
+        val w = 1280f
+        val h = 720f
+        val ball = 52f
+        val margin = 16f
+
+        assertEquals(
+            com.example.ui.pcmode.FloatingBallCorner.TOP_LEFT,
+            com.example.ui.pcmode.FloatingBallSnapMath.computeNearestCorner(120f, 90f, w, h)
+        )
+        assertEquals(
+            com.example.ui.pcmode.FloatingBallCorner.TOP_RIGHT,
+            com.example.ui.pcmode.FloatingBallSnapMath.computeNearestCorner(1100f, 100f, w, h)
+        )
+        assertEquals(
+            com.example.ui.pcmode.FloatingBallCorner.BOTTOM_LEFT,
+            com.example.ui.pcmode.FloatingBallSnapMath.computeNearestCorner(200f, 620f, w, h)
+        )
+        assertEquals(
+            com.example.ui.pcmode.FloatingBallCorner.BOTTOM_RIGHT,
+            com.example.ui.pcmode.FloatingBallSnapMath.computeNearestCorner(1150f, 650f, w, h)
+        )
+
+        val menuW = 236f
+        val menuH = 268f
+        com.example.ui.pcmode.FloatingBallCorner.entries.forEach { corner ->
+            val ballPos = com.example.ui.pcmode.FloatingBallSnapMath.computeCornerPosition(corner, w, h, ball, margin)
+            assertTrue(ballPos.x >= margin - 0.1f && ballPos.x + ball <= w - margin + 0.1f)
+            assertTrue(ballPos.y >= margin - 0.1f && ballPos.y + ball <= h - margin + 0.1f)
+
+            val menuPos = com.example.ui.pcmode.FloatingBallSnapMath.computeInwardMenuPosition(
+                corner = corner,
+                ballTopLeft = ballPos,
+                ballSizePx = ball,
+                menuWidthPx = menuW,
+                menuHeightPx = menuH,
+                viewportWidth = w,
+                viewportHeight = h,
+                gapPx = 10f,
+                safeMarginPx = 12f
+            )
+            // Menu must NEVER overflow any edge of the screen
+            assertTrue("Menu X overflow for $corner", menuPos.x >= 12f && menuPos.x + menuW <= w - 12f)
+            assertTrue("Menu Y overflow for $corner", menuPos.y >= 12f && menuPos.y + menuH <= h - 12f)
+        }
+    }
+
+    @Test
+    fun `dynamic multi-state pc cursor resolves all css cursor tokens and aliases accurately`() {
+        assertEquals(com.example.ui.pcmode.PcCursorType.DEFAULT, com.example.ui.pcmode.PcCursorType.fromCssToken("default"))
+        assertEquals(com.example.ui.pcmode.PcCursorType.POINTER, com.example.ui.pcmode.PcCursorType.fromCssToken("pointer"))
+        assertEquals(com.example.ui.pcmode.PcCursorType.TEXT, com.example.ui.pcmode.PcCursorType.fromCssToken("text"))
+        assertEquals(com.example.ui.pcmode.PcCursorType.MOVE, com.example.ui.pcmode.PcCursorType.fromCssToken("move"))
+        assertEquals(com.example.ui.pcmode.PcCursorType.MOVE, com.example.ui.pcmode.PcCursorType.fromCssToken("grab"))
+        assertEquals(com.example.ui.pcmode.PcCursorType.EW_RESIZE, com.example.ui.pcmode.PcCursorType.fromCssToken("ew-resize"))
+        assertEquals(com.example.ui.pcmode.PcCursorType.EW_RESIZE, com.example.ui.pcmode.PcCursorType.fromCssToken("col-resize"))
+        assertEquals(com.example.ui.pcmode.PcCursorType.NS_RESIZE, com.example.ui.pcmode.PcCursorType.fromCssToken("ns-resize"))
+        assertEquals(com.example.ui.pcmode.PcCursorType.NWSE_RESIZE, com.example.ui.pcmode.PcCursorType.fromCssToken("nwse-resize"))
+        assertEquals(com.example.ui.pcmode.PcCursorType.NESW_RESIZE, com.example.ui.pcmode.PcCursorType.fromCssToken("nesw-resize"))
+    }
+
+    @Test
+    fun `gecko runtime disables double tap zooming in pc mode and preserves it in mobile mode`() {
+        val pcSettings = com.example.browser.GeckoRuntimeProvider.buildRuntimeSettings(
+            com.example.settings.BrowserPreferences(pcModeEnabled = true)
+        )
+        assertFalse(pcSettings.doubleTapZoomingEnabled)
+
+        val mobileSettings = com.example.browser.GeckoRuntimeProvider.buildRuntimeSettings(
+            com.example.settings.BrowserPreferences(pcModeEnabled = false)
+        )
+        assertTrue(mobileSettings.doubleTapZoomingEnabled)
+    }
 }

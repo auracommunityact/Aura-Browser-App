@@ -1,0 +1,218 @@
+package com.example.ui.pcmode
+
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONObject
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.WebExtension
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Multi-state PC cursor icons rendered dynamically based on what sits directly under
+ * the virtual cursor in webpages, iframes (`document.elementFromPoint`), or native desktop UI.
+ */
+enum class PcCursorType(val cssToken: String) {
+    DEFAULT("default"),
+    POINTER("pointer"),
+    TEXT("text"),
+    MOVE("move"),
+    EW_RESIZE("ew-resize"),
+    NS_RESIZE("ns-resize"),
+    NWSE_RESIZE("nwse-resize"),
+    NESW_RESIZE("nesw-resize");
+
+    companion object {
+        fun fromCssToken(raw: String?): PcCursorType {
+            return when (raw?.trim()?.lowercase(Locale.US)) {
+                "pointer" -> POINTER
+                "text", "vertical-text" -> TEXT
+                "move", "grab", "grabbing", "all-scroll" -> MOVE
+                "ew-resize", "col-resize", "e-resize", "w-resize" -> EW_RESIZE
+                "ns-resize", "row-resize", "n-resize", "s-resize" -> NS_RESIZE
+                "nwse-resize", "nw-resize", "se-resize" -> NWSE_RESIZE
+                "nesw-resize", "ne-resize", "sw-resize" -> NESW_RESIZE
+                else -> DEFAULT
+            }
+        }
+    }
+}
+
+/**
+ * Native Kotlin bridge to VEYRA's built-in PC Mode WebExtension (`veyra-pcmode@veyra.aurastudio`).
+ *
+ * Responsibilities:
+ * 1. Installs and connects to the PC Mode WebExtension running across all pages & iframes.
+ * 2. Synchronizes PC Mode active state (`pc_state`) so zoom locking and `inputmode="none"`
+ *    apply strictly when PC Mode is active and restore cleanly when PC Mode is off.
+ * 3. Relays explicit manual `unlock_keyboard` / `lock_keyboard` commands from the Veyra
+ *    Floating Action Ball Menu into the active webpage/iframe.
+ * 4. Streams real-time DOM cursor type changes (`default`, `pointer`, `text`, `move`,
+ *    `ew-resize`, `ns-resize`, `nwse-resize`, `nesw-resize`) to [webCursorType].
+ */
+object GeckoPcModeBridge {
+
+    private const val TAG = "GeckoPcModeBridge"
+    private const val EXTENSION_LOCATION = "resource://android/assets/extensions/veyra_pcmode/"
+    private const val EXTENSION_ID = "veyra-pcmode@veyra.aurastudio"
+    private const val NATIVE_APP_NAME = "veyraPcMode"
+
+    private val extensionInstalled = AtomicBoolean(false)
+    private val extensionInstalling = AtomicBoolean(false)
+    private val activePortRef = AtomicReference<WebExtension.Port?>(null)
+
+    @Volatile
+    private var pcModeEnabled: Boolean = false
+
+    @Volatile
+    private var keyboardUnlocked: Boolean = false
+
+    private val _webCursorType = MutableStateFlow(PcCursorType.DEFAULT)
+    val webCursorType: StateFlow<PcCursorType> = _webCursorType.asStateFlow()
+
+    private val _hasFocusedWebInput = MutableStateFlow(false)
+    val hasFocusedWebInput: StateFlow<Boolean> = _hasFocusedWebInput.asStateFlow()
+
+    private val _keyboardRelockedCounter = MutableStateFlow(0)
+    val keyboardRelockedCounter: StateFlow<Int> = _keyboardRelockedCounter.asStateFlow()
+
+    fun syncWithRuntime(
+        runtime: GeckoRuntime?,
+        enabled: Boolean,
+        isKeyboardUnlocked: Boolean = keyboardUnlocked
+    ) {
+        pcModeEnabled = enabled
+        keyboardUnlocked = enabled && isKeyboardUnlocked
+        if (!enabled) {
+            _webCursorType.value = PcCursorType.DEFAULT
+            _hasFocusedWebInput.value = false
+        }
+        if (runtime == null) return
+
+        runOnMainThread {
+            ensureBuiltInExtensionInstalled(runtime)
+            pushPcState()
+        }
+    }
+
+    fun unlockWebKeyboard() {
+        if (!pcModeEnabled) return
+        keyboardUnlocked = true
+        runOnMainThread {
+            postJson(JSONObject().put("type", "unlock_keyboard"))
+        }
+    }
+
+    fun lockWebKeyboard() {
+        keyboardUnlocked = false
+        runOnMainThread {
+            postJson(JSONObject().put("type", "lock_keyboard"))
+        }
+    }
+
+    fun resetWebCursor() {
+        _webCursorType.value = PcCursorType.DEFAULT
+    }
+
+    private fun ensureBuiltInExtensionInstalled(runtime: GeckoRuntime) {
+        if (extensionInstalled.get() || !extensionInstalling.compareAndSet(false, true)) {
+            return
+        }
+        runOnMainThread {
+            try {
+                runtime.webExtensionController
+                    .ensureBuiltIn(EXTENSION_LOCATION, EXTENSION_ID)
+                    .accept(
+                        { extension ->
+                            extensionInstalling.set(false)
+                            if (extension != null) {
+                                extensionInstalled.set(true)
+                                bindExtensionMessaging(extension)
+                            }
+                        },
+                        { error ->
+                            extensionInstalling.set(false)
+                            Log.w(TAG, "Built-in PC Mode extension unavailable: ${error?.javaClass?.simpleName}")
+                        }
+                    )
+            } catch (t: Throwable) {
+                extensionInstalling.set(false)
+                Log.w(TAG, "Failed ensuring built-in PC Mode extension: ${t.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun bindExtensionMessaging(extension: WebExtension) {
+        val messageDelegate = object : WebExtension.MessageDelegate {
+            override fun onConnect(port: WebExtension.Port) {
+                activePortRef.set(port)
+                port.setDelegate(object : WebExtension.PortDelegate {
+                    override fun onPortMessage(message: Any, port: WebExtension.Port) {
+                        handleExtensionMessage(message)
+                    }
+
+                    override fun onDisconnect(port: WebExtension.Port) {
+                        activePortRef.compareAndSet(port, null)
+                    }
+                })
+                pushPcState()
+            }
+        }
+        try {
+            extension.setMessageDelegate(messageDelegate, NATIVE_APP_NAME)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed binding PC Mode WebExtension delegate: ${t.javaClass.simpleName}")
+        }
+    }
+
+    private fun handleExtensionMessage(rawMessage: Any) {
+        val json = rawMessage as? JSONObject ?: return
+        when (json.optString("type")) {
+            "ready" -> pushPcState()
+            "cursor_change" -> {
+                if (pcModeEnabled) {
+                    _webCursorType.value = PcCursorType.fromCssToken(json.optString("cursor"))
+                }
+            }
+            "editable_focus" -> {
+                _hasFocusedWebInput.value = json.optBoolean("focused", false)
+            }
+            "keyboard_relocked" -> {
+                keyboardUnlocked = false
+                _keyboardRelockedCounter.value = _keyboardRelockedCounter.value + 1
+            }
+        }
+    }
+
+    private fun pushPcState() {
+        postJson(
+            JSONObject()
+                .put("type", "pc_state")
+                .put("enabled", pcModeEnabled)
+                .put("keyboardUnlocked", keyboardUnlocked)
+        )
+    }
+
+    private fun postJson(payload: JSONObject) {
+        val port = activePortRef.get() ?: return
+        runCatching {
+            port.postMessage(payload)
+        }.onFailure { err ->
+            Log.w(TAG, "Failed posting message to PC Mode extension: ${err.javaClass.simpleName}")
+        }
+    }
+
+    private fun runOnMainThread(action: () -> Unit) {
+        val mainLooper = Looper.getMainLooper()
+        if (mainLooper == null || Looper.myLooper() == mainLooper) {
+            action()
+        } else {
+            Handler(mainLooper).post(action)
+        }
+    }
+}

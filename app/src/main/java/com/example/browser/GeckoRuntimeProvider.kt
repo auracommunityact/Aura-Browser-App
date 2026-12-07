@@ -8,6 +8,7 @@ import com.example.permissions.OriginNormalizer
 import com.example.privacy.ClearDataOptions
 import com.example.settings.BrowserPreferences
 import com.example.settings.ThemeMode
+import com.example.ui.pcmode.GeckoPcModeBridge
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
@@ -153,7 +154,7 @@ object GeckoRuntimeProvider {
         val builder = GeckoRuntimeSettings.Builder()
             .javaScriptEnabled(true)
             .consoleOutput(false)
-            .doubleTapZoomingEnabled(true)
+            .doubleTapZoomingEnabled(!preferences.pcModeEnabled)
             .loginAutofillEnabled(true)
             .webManifest(true)
             .preferredColorScheme(resolveColorScheme(preferences.themeMode))
@@ -196,6 +197,10 @@ object GeckoRuntimeProvider {
                 allowlist = preferences.adBlockWhitelist,
                 forceFullRuleSync = true
             )
+            GeckoPcModeBridge.syncWithRuntime(
+                runtime = created,
+                enabled = preferences.pcModeEnabled
+            )
         }
     }
 
@@ -204,6 +209,7 @@ object GeckoRuntimeProvider {
         try {
             rt.settings.javaScriptEnabled = true
             rt.settings.loginAutofillEnabled = true
+            rt.settings.doubleTapZoomingEnabled = !preferences.pcModeEnabled
             rt.settings.preferredColorScheme = resolveColorScheme(preferences.themeMode)
             rt.settings.allowInsecureConnections = if (preferences.httpsOnly) {
                 GeckoRuntimeSettings.HTTPS_ONLY
@@ -223,6 +229,10 @@ object GeckoRuntimeProvider {
                 config = preferences.privateDnsConfig,
                 allowlist = preferences.adBlockWhitelist,
                 forceFullRuleSync = false
+            )
+            GeckoPcModeBridge.syncWithRuntime(
+                runtime = rt,
+                enabled = preferences.pcModeEnabled
             )
             ensureActivityDelegateAttached()
         } catch (e: Exception) {

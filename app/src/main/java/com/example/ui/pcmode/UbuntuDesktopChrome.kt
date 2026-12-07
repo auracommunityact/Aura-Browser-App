@@ -459,6 +459,7 @@ fun DesktopBrowserTopChrome(
                         },
                         shape = RoundedCornerShape(16.dp)
                     )
+                    .pcCursorZone(PcCursorType.TEXT)
                     .combinedClickable(
                         onClick = { omniboxFocusRequester.requestFocus() },
                         onLongClick = onAddressLongPress

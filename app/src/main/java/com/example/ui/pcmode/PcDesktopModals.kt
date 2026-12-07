@@ -234,6 +234,7 @@ internal fun ModalSearchField(
             .clip(RoundedCornerShape(10.dp))
             .background(DesktopOmniboxBg)
             .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
+            .pcCursorZone(PcCursorType.TEXT)
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)

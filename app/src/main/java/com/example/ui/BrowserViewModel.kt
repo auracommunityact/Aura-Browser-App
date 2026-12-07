@@ -276,6 +276,10 @@ class BrowserViewModel(
         },
         onGeckoRuntimeReady = {
             privateDnsController.onGeckoRuntimeReady()
+            com.example.ui.pcmode.GeckoPcModeBridge.syncWithRuntime(
+                runtime = com.example.browser.GeckoRuntimeProvider.getRuntimeOrNull(),
+                enabled = com.example.settings.PcModeStore.isPcModeEnabled(appContext)
+            )
         }
     )
 

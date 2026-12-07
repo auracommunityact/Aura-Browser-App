@@ -63,6 +63,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -138,6 +139,7 @@ fun VirtualMouseCursorOverlay(
             .testTag("pc_mode_virtual_cursor_overlay")
     ) {
         val isDragging = cursorEngine.isDragging
+        val cursorType = cursorEngine.activeCursorType
         Canvas(
             modifier = Modifier
                 .size(canvasSizeDp)
@@ -228,14 +230,23 @@ fun VirtualMouseCursorOverlay(
                     }
                 }
             } else {
-                drawDesktopArrowPointer(tip = tip, cursorScale = cursorScale)
+                when (cursorType) {
+                    PcCursorType.DEFAULT -> drawDesktopArrowPointer(tip = tip, cursorScale = cursorScale)
+                    PcCursorType.POINTER -> drawDesktopHandPointer(tip = tip, cursorScale = cursorScale)
+                    PcCursorType.TEXT -> drawDesktopTextIBeam(center = tip, cursorScale = cursorScale)
+                    PcCursorType.MOVE -> drawDesktopMoveArrows(center = tip, cursorScale = cursorScale)
+                    PcCursorType.EW_RESIZE -> drawDesktopDoubleArrow(center = tip, cursorScale = cursorScale, degrees = 0f)
+                    PcCursorType.NS_RESIZE -> drawDesktopDoubleArrow(center = tip, cursorScale = cursorScale, degrees = 90f)
+                    PcCursorType.NWSE_RESIZE -> drawDesktopDoubleArrow(center = tip, cursorScale = cursorScale, degrees = 45f)
+                    PcCursorType.NESW_RESIZE -> drawDesktopDoubleArrow(center = tip, cursorScale = cursorScale, degrees = -45f)
+                }
             }
         }
     }
 }
 
 /**
- * Shared vector Canvas renderer for the desktop arrow pointer.
+ * Shared vector Canvas renderer for the desktop arrow pointer (`default`).
  * Scales smoothly across the entire 1%–100% size range with zero pixelation.
  */
 internal fun DrawScope.drawDesktopArrowPointer(
@@ -270,6 +281,147 @@ internal fun DrawScope.drawDesktopArrowPointer(
             color = Color(0xFF101014),
             style = Stroke(width = strokePx, join = StrokeJoin.Round)
         )
+    }
+}
+
+/**
+ * Classic PC Pointing-Hand vector cursor (`pointer`) with hotspot precisely at the index fingertip.
+ */
+internal fun DrawScope.drawDesktopHandPointer(
+    tip: Offset,
+    cursorScale: Float
+) {
+    val safeScale = cursorScale.coerceIn(0.35f, 2.2f)
+    val u = 1.05.dp.toPx() * safeScale
+    val strokePx = (1.0f + 0.42f * safeScale).dp.toPx()
+
+    // Coordinates anchored so (0, 0) is the center of the index fingertip
+    val handPath = Path().apply {
+        moveTo(-1.8f * u, 1.8f * u)
+        cubicTo(-1.8f * u, -0.4f * u, 1.8f * u, -0.4f * u, 1.8f * u, 1.8f * u)
+        lineTo(1.8f * u, 8.2f * u)
+        // Middle finger hump
+        cubicTo(2.4f * u, 6.8f * u, 5.2f * u, 6.8f * u, 5.4f * u, 8.7f * u)
+        // Ring finger hump
+        cubicTo(6.1f * u, 7.5f * u, 8.7f * u, 7.7f * u, 8.8f * u, 9.5f * u)
+        // Pinky finger hump
+        cubicTo(9.4f * u, 8.6f * u, 11.7f * u, 9.0f * u, 11.7f * u, 11.0f * u)
+        lineTo(11.4f * u, 15.6f * u)
+        cubicTo(11.1f * u, 18.8f * u, 9.2f * u, 20.4f * u, 6.4f * u, 20.6f * u)
+        lineTo(1.0f * u, 20.6f * u)
+        cubicTo(-1.6f * u, 20.4f * u, -3.6f * u, 18.6f * u, -5.0f * u, 16.0f * u)
+        // Thumb extending left
+        lineTo(-7.2f * u, 12.2f * u)
+        cubicTo(-8.2f * u, 10.6f * u, -6.4f * u, 8.9f * u, -4.7f * u, 10.0f * u)
+        lineTo(-1.8f * u, 12.0f * u)
+        close()
+    }
+
+    val shadowDx = (1.0f + 0.35f * safeScale).dp.toPx()
+    val shadowDy = (1.4f + 0.45f * safeScale).dp.toPx()
+
+    translate(left = tip.x + shadowDx, top = tip.y + shadowDy) {
+        drawPath(path = handPath, color = Color.Black.copy(alpha = 0.42f))
+    }
+
+    translate(left = tip.x, top = tip.y) {
+        drawPath(path = handPath, color = Color.White)
+        drawPath(
+            path = handPath,
+            color = Color(0xFF101014),
+            style = Stroke(width = strokePx, join = StrokeJoin.Round, cap = StrokeCap.Round)
+        )
+        // Subtle finger crease lines
+        val creaseStroke = (0.75f + 0.25f * safeScale).dp.toPx()
+        drawLine(Color(0xFF101014), Offset(1.8f * u, 8.5f * u), Offset(1.8f * u, 12.5f * u), strokeWidth = creaseStroke, cap = StrokeCap.Round)
+        drawLine(Color(0xFF101014), Offset(5.3f * u, 8.8f * u), Offset(5.3f * u, 12.7f * u), strokeWidth = creaseStroke, cap = StrokeCap.Round)
+        drawLine(Color(0xFF101014), Offset(8.7f * u, 9.6f * u), Offset(8.6f * u, 13.0f * u), strokeWidth = creaseStroke, cap = StrokeCap.Round)
+    }
+}
+
+/**
+ * Classic PC vertical I-Beam cursor (`text`) with crisp dual-contrast halo so it stays legible
+ * over both dark and white webpage backgrounds. Hotspot is centered at [center].
+ */
+internal fun DrawScope.drawDesktopTextIBeam(
+    center: Offset,
+    cursorScale: Float
+) {
+    val safeScale = cursorScale.coerceIn(0.35f, 2.2f)
+    val u = 1.05.dp.toPx() * safeScale
+    val halfH = 9.5f * u
+    val serifW = 4.2f * u
+    val outerStroke = (2.6f + 0.8f * safeScale).dp.toPx()
+    val innerStroke = (1.25f + 0.45f * safeScale).dp.toPx()
+
+    fun drawIBeamStrokes(color: Color, strokeWidth: Float) {
+        // Vertical stem
+        drawLine(color, Offset(center.x, center.y - halfH), Offset(center.x, center.y + halfH), strokeWidth = strokeWidth, cap = StrokeCap.Round)
+        // Top serif
+        drawLine(color, Offset(center.x - serifW, center.y - halfH), Offset(center.x + serifW, center.y - halfH), strokeWidth = strokeWidth, cap = StrokeCap.Round)
+        // Bottom serif
+        drawLine(color, Offset(center.x - serifW, center.y + halfH), Offset(center.x + serifW, center.y + halfH), strokeWidth = strokeWidth, cap = StrokeCap.Round)
+    }
+
+    // Dark outline casing + crisp white core for universal contrast
+    drawIBeamStrokes(Color(0xFF101014), outerStroke)
+    drawIBeamStrokes(Color.White, innerStroke)
+}
+
+/**
+ * Classic 4-way Move Arrows cursor (`move`) centered at [center].
+ */
+internal fun DrawScope.drawDesktopMoveArrows(
+    center: Offset,
+    cursorScale: Float
+) {
+    drawDesktopDoubleArrow(center = center, cursorScale = cursorScale, degrees = 0f)
+    drawDesktopDoubleArrow(center = center, cursorScale = cursorScale, degrees = 90f)
+}
+
+/**
+ * Crisp vector double-headed resize arrow (`ew-resize`, `ns-resize`, `nwse-resize`, `nesw-resize`)
+ * rotated by [degrees] and centered at [center].
+ */
+internal fun DrawScope.drawDesktopDoubleArrow(
+    center: Offset,
+    cursorScale: Float,
+    degrees: Float
+) {
+    val safeScale = cursorScale.coerceIn(0.35f, 2.2f)
+    val u = 1.05.dp.toPx() * safeScale
+    val halfLen = 10.5f * u
+    val headLen = 4.5f * u
+    val headHalfW = 4.2f * u
+    val shaftHalfW = 1.35f * u
+    val strokePx = (0.95f + 0.40f * safeScale).dp.toPx()
+
+    val arrowPath = Path().apply {
+        moveTo(-halfLen, 0f)
+        lineTo(-halfLen + headLen, -headHalfW)
+        lineTo(-halfLen + headLen, -shaftHalfW)
+        lineTo(halfLen - headLen, -shaftHalfW)
+        lineTo(halfLen - headLen, -headHalfW)
+        lineTo(halfLen, 0f)
+        lineTo(halfLen - headLen, headHalfW)
+        lineTo(halfLen - headLen, shaftHalfW)
+        lineTo(-halfLen + headLen, shaftHalfW)
+        lineTo(-halfLen + headLen, headHalfW)
+        close()
+    }
+
+    rotate(degrees = degrees, pivot = center) {
+        translate(left = center.x + 0.8.dp.toPx(), top = center.y + 1.0.dp.toPx()) {
+            drawPath(path = arrowPath, color = Color.Black.copy(alpha = 0.40f))
+        }
+        translate(left = center.x, top = center.y) {
+            drawPath(path = arrowPath, color = Color.White)
+            drawPath(
+                path = arrowPath,
+                color = Color(0xFF101014),
+                style = Stroke(width = strokePx, join = StrokeJoin.Round)
+            )
+        }
     }
 }
 
@@ -391,6 +543,7 @@ fun VirtualTrackpadWidget(
                         .fillMaxWidth()
                         .height(26.dp)
                         .background(Color(0xE82C001E))
+                        .pcCursorZone(PcCursorType.MOVE)
                         .pointerInput(maxLeftDrag, maxUpDrag) {
                             detectDragGestures { change, dragAmount ->
                                 change.consume()

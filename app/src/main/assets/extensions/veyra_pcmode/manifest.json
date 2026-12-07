@@ -1,0 +1,28 @@
+{
+  "manifest_version": 2,
+  "name": "VEYRA PC Mode Engine",
+  "version": "1.0.0",
+  "description": "Enforces strict manual-only keyboard lock, dynamic multi-state PC cursor detection, and fixed desktop viewport zoom protection across all pages and iframes in VEYRA PC Mode.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "veyra-pcmode@veyra.aurastudio"
+    }
+  },
+  "permissions": [
+    "nativeMessaging",
+    "geckoViewAddons",
+    "<all_urls>"
+  ],
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "all_frames": true,
+      "match_about_blank": true,
+      "run_at": "document_start"
+    }
+  ]
+}
