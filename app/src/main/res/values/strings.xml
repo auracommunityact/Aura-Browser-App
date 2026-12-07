@@ -156,4 +156,11 @@
     <string name="pc_mode_exit_button">Exit PC Mode</string>
     <string name="pc_mode_trackpad_toggle_desc">Toggle virtual trackpad</string>
     <string name="pc_mode_terminal_title">Xfce Terminal &amp; DevTools</string>
+    <string name="pc_mode_chip_label">PC Mode</string>
+    <string name="pc_mode_active_chip_label">PC Mode On</string>
+    <string name="settings_search_hint">Search settings (PC Mode, DNS, Theme, Downloads…)</string>
+    <string name="settings_search_clear_desc">Clear settings search</string>
+    <string name="settings_search_empty_title">No matching settings</string>
+    <string name="settings_search_empty_body">Try searching for PC Mode, Private DNS, Theme, Cookies, Passkeys, or Downloads.</string>
+    <string name="settings_search_clear_button">Clear Search</string>
 </resources>

@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.net.Uri
@@ -13,6 +14,9 @@ import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.view.WindowManager
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -35,6 +39,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -55,6 +60,7 @@ import com.example.notifications.WebsiteNotificationManager
 import com.example.permissions.OriginNormalizer
 import com.example.permissions.WebsitePermissionType
 import com.example.privacy.PrivacyManager
+import com.example.settings.PcModeStore
 import com.example.shortcuts.VeyraShortcutManager
 import com.example.tabs.PendingFileUploadRequest
 import com.example.ui.BrowserViewModel
@@ -75,6 +81,9 @@ import com.example.ui.library.LibraryScreen
 import com.example.ui.notifications.NotificationCenterScreen
 import com.example.ui.notifications.NotificationSettingsScreen
 import com.example.ui.onboarding.VeyraOnboardingScreen
+import com.example.ui.pcmode.PcModeRelaunchDialog
+import com.example.ui.pcmode.UbuntuBootSplashScreen
+import com.example.ui.pcmode.UbuntuDesktopShell
 import com.example.ui.permissions.SiteSettingsSheet
 import com.example.ui.permissions.WebsitePermissionDialog
 import com.example.ui.permissions.WebsitePermissionsScreen
@@ -83,6 +92,7 @@ import com.example.ui.splash.VeyraSplashScreen
 import com.example.ui.tabs.TabManagerScreen
 import com.example.ui.theme.VeyraBrowserTheme
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -142,6 +152,10 @@ class MainActivity : ComponentActivity() {
             window.isNavigationBarContrastEnforced = false
         }
 
+        val initialPcMode = PcModeStore.isPcModeEnabled(this)
+        val playUbuntuBootSplash = PcModeStore.consumePendingBootSplash(this) || initialPcMode
+        applyPcModeSystemWindowState(initialPcMode)
+
         setContent {
             val notifUrl by pendingNotificationUrl.collectAsStateWithLifecycle()
             val oauthCallback by pendingOAuthCallbackUri.collectAsStateWithLifecycle()
@@ -149,6 +163,8 @@ class MainActivity : ComponentActivity() {
             val downloadDeepLink by pendingDownloadDeepLink.collectAsStateWithLifecycle()
 
             VeyraBrowserApp(
+                initialPcMode = initialPcMode,
+                playUbuntuBootSplash = playUbuntuBootSplash,
                 pendingNotificationUrl = notifUrl,
                 onConsumeNotificationUrl = { pendingNotificationUrl.value = null },
                 pendingOAuthCallbackUri = oauthCallback,
@@ -162,6 +178,22 @@ class MainActivity : ComponentActivity() {
         }
 
         scheduleFirstLaunchPromptsIfNeeded()
+    }
+
+    private fun applyPcModeSystemWindowState(enabled: Boolean) {
+        requestedOrientation = if (enabled) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        if (enabled) {
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
     }
 
     private fun scheduleFirstLaunchPromptsIfNeeded() {
@@ -261,6 +293,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        applyPcModeSystemWindowState(PcModeStore.isPcModeEnabled(this))
         webAuthnBridgeLauncher?.let {
             GeckoRuntimeProvider.webAuthnActivityDelegate.bindActivity(this, it)
         }
@@ -313,6 +346,8 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun VeyraBrowserApp(
+    initialPcMode: Boolean,
+    playUbuntuBootSplash: Boolean,
     pendingNotificationUrl: String?,
     onConsumeNotificationUrl: () -> Unit,
     pendingOAuthCallbackUri: Uri?,
@@ -324,6 +359,7 @@ private fun VeyraBrowserApp(
     onBindViewModel: (BrowserViewModel?) -> Unit
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val viewModel: BrowserViewModel = viewModel(
         factory = viewModelFactory {
             initializer {
@@ -392,6 +428,27 @@ private fun VeyraBrowserApp(
     val adBlockerUiState by viewModel.adBlockerUiState.collectAsStateWithLifecycle()
 
     var splashDone by remember { mutableStateOf(false) }
+    var pendingPcModeRelaunchTarget by remember { mutableStateOf<Boolean?>(null) }
+    val isPcModeSession = initialPcMode
+
+    fun requestPcModeToggle(targetEnabled: Boolean) {
+        if (targetEnabled != isPcModeSession) {
+            pendingPcModeRelaunchTarget = targetEnabled
+        }
+    }
+
+    fun confirmPcModeRelaunch(targetEnabled: Boolean) {
+        pendingPcModeRelaunchTarget = null
+        coroutineScope.launch {
+            PcModeStore.setPcModeEnabled(context, targetEnabled)
+            viewModel.updatePcModeEnabled(targetEnabled)
+            if (targetEnabled) {
+                viewModel.reloadActiveTabIfWeb()
+            }
+            viewModel.returnToMainView()
+            (context as? Activity)?.recreate()
+        }
+    }
 
     // Non-intrusive silent Google auto-login for returning authorized accounts only
     LaunchedEffect(splashDone, preferences.onboardingCompleted) {
@@ -607,7 +664,11 @@ private fun VeyraBrowserApp(
     ) {
         when {
             !splashDone || !preferencesLoaded -> {
-                VeyraSplashScreen(onFinished = { splashDone = true })
+                if (playUbuntuBootSplash || isPcModeSession) {
+                    UbuntuBootSplashScreen(onFinished = { splashDone = true })
+                } else {
+                    VeyraSplashScreen(onFinished = { splashDone = true })
+                }
             }
 
             !preferences.onboardingCompleted -> {
@@ -627,7 +688,43 @@ private fun VeyraBrowserApp(
                     }
                 ) { _ ->
                     Box(modifier = Modifier.fillMaxSize()) {
-                        when (val dest = destination) {
+                        val dest = destination
+                        if (isPcModeSession && (dest == AuraDestination.Home || dest == AuraDestination.Browser)) {
+                            UbuntuDesktopShell(
+                                tabs = tabs,
+                                activeTab = activeTab,
+                                preferences = preferences,
+                                recentSearches = recentSearches,
+                                history = history,
+                                bookmarks = bookmarks,
+                                faviconStates = faviconStates,
+                                adBlockerSummary = if (adBlockerUiState.config.isProtectionActive) {
+                                    "${adBlockerUiState.health.activeProviderName} • ${adBlockerUiState.stats.totalBlocked} blocked"
+                                } else {
+                                    "Off"
+                                },
+                                onAttachGeckoView = viewModel::attachGeckoView,
+                                onDetachGeckoView = viewModel::detachGeckoView,
+                                onSubmitUrl = { viewModel.submitQueryOrUrl(it) },
+                                onOpenUrl = { viewModel.openUrl(it) },
+                                onSelectTab = { viewModel.selectTab(it) },
+                                onCloseTab = { viewModel.closeTab(it) },
+                                onNewTab = { priv -> viewModel.openNewTab(isIncognito = priv) },
+                                onGoBack = { viewModel.goBack() },
+                                onGoForward = {
+                                    viewModel.goForward()
+                                    true
+                                },
+                                onReloadOrStop = { viewModel.reloadOrStop() },
+                                onOpenLibrary = { section -> viewModel.navigateTo(AuraDestination.Library(section)) },
+                                onOpenSettings = { viewModel.navigateTo(AuraDestination.Settings) },
+                                onVoiceSearchClick = ::launchVoiceSearch,
+                                onRemoveRecentSearch = { viewModel.removeRecentSearch(it) },
+                                onClearRecentSearches = { viewModel.clearRecentSearches() },
+                                onRequestExitPcMode = { requestPcModeToggle(false) }
+                            )
+                        } else when (dest) {
+
                             AuraDestination.Home -> {
                                 val openAccountDestination = {
                                     authViewModel.clearFormError()
@@ -662,7 +759,8 @@ private fun VeyraBrowserApp(
                                     onOpenWebsitePermissions = { viewModel.navigateTo(AuraDestination.WebsitePermissions) },
                                     onOpenSettings = { viewModel.navigateTo(AuraDestination.Settings) },
                                     onAddCustomShortcut = { title, url -> viewModel.addCustomShortcut(title, url) },
-                                    onRemoveCustomShortcut = { viewModel.removeCustomShortcut(it) }
+                                    onRemoveCustomShortcut = { viewModel.removeCustomShortcut(it) },
+                                    onTogglePcMode = ::requestPcModeToggle
                                 )
                             }
 
@@ -719,7 +817,9 @@ private fun VeyraBrowserApp(
                                         faviconStates = faviconStates,
                                         onVoiceSearchClick = ::launchVoiceSearch,
                                         onRemoveRecentSearch = { viewModel.removeRecentSearch(it) },
-                                        onClearRecentSearches = { viewModel.clearRecentSearches() }
+                                        onClearRecentSearches = { viewModel.clearRecentSearches() },
+                                        isPcModeEnabled = isPcModeSession,
+                                        onTogglePcMode = ::requestPcModeToggle
                                     )
                                 }
                             }
@@ -808,6 +908,7 @@ private fun VeyraBrowserApp(
                                     onAcceptCookiesChanged = { viewModel.updateAcceptCookies(it) },
                                     onBlockThirdPartyCookiesChanged = { viewModel.updateBlockThirdPartyCookies(it) },
                                     onDesktopModeDefaultChanged = { viewModel.updateDesktopModeDefault(it) },
+                                    onPcModeToggled = ::requestPcModeToggle,
                                     onPageZoomChanged = { viewModel.updatePageZoomPercent(it) },
                                     onAskBeforeDownloadChanged = { viewModel.updateAskBeforeDownload(it) },
                                     onAutoplayAllowedChanged = { viewModel.updateAutoplayAllowed(it) },
@@ -1154,6 +1255,15 @@ private fun VeyraBrowserApp(
                         onOpenUnknownSourcesSettings = { viewModel.openUnknownSourcesInstallSettings() },
                         onConfirmInstall = { viewModel.confirmAndLaunchApkInstaller() },
                         onDismiss = { viewModel.dismissApkInstallDialog() }
+                    )
+                }
+
+                // Relaunch Browser Confirmation Dialog for Ubuntu PC Mode toggle
+                pendingPcModeRelaunchTarget?.let { enablingTarget ->
+                    PcModeRelaunchDialog(
+                        enablingPcMode = enablingTarget,
+                        onConfirmRelaunch = { confirmPcModeRelaunch(enablingTarget) },
+                        onDismiss = { pendingPcModeRelaunchTarget = null }
                     )
                 }
             }

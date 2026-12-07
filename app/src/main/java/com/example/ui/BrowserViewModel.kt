@@ -708,6 +708,13 @@ class BrowserViewModel(
         if (active.isLoading) tabManager.stopLoading(active.id) else tabManager.reload(active.id)
     }
 
+    fun reloadActiveTabIfWeb() {
+        val active = tabManager.getActiveTab() ?: return
+        if (!active.isHomePage && active.url.isNotBlank()) {
+            tabManager.reload(active.id)
+        }
+    }
+
     fun toggleDesktopMode() {
         val active = tabManager.getActiveTab() ?: return
         tabManager.toggleDesktopMode(active.id)
@@ -1132,6 +1139,12 @@ class BrowserViewModel(
     fun updateAcceptCookies(enabled: Boolean) = viewModelScope.launch { settingsRepo.setAcceptCookies(enabled) }
     fun updateBlockThirdPartyCookies(enabled: Boolean) = viewModelScope.launch { settingsRepo.setBlockThirdPartyCookies(enabled) }
     fun updateDesktopModeDefault(enabled: Boolean) = viewModelScope.launch { settingsRepo.setDesktopModeDefault(enabled) }
+    suspend fun updatePcModeEnabled(enabled: Boolean) {
+        settingsRepo.setPcModeEnabled(enabled)
+        if (enabled) {
+            tabManager.enforceDesktopModeForAllTabs()
+        }
+    }
     fun updatePageZoomPercent(percent: Int) = viewModelScope.launch { settingsRepo.setPageZoomPercent(percent) }
     fun updateAskBeforeDownload(enabled: Boolean) = viewModelScope.launch { settingsRepo.setAskBeforeDownload(enabled) }
     fun updateAutoplayAllowed(allowed: Boolean) = viewModelScope.launch { settingsRepo.setAutoplayAllowed(allowed) }
