@@ -2,13 +2,17 @@ package com.example
 
 import android.Manifest
 import android.app.Activity
+import android.app.role.RoleManager
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.view.WindowManager
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -91,9 +95,24 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var webAuthnIntentSenderLauncher: ActivityResultLauncher<IntentSenderRequest>
     private var webAuthnBridgeLauncher: GeckoWebAuthnActivityDelegate.IntentSenderLauncher? = null
+    private lateinit var defaultBrowserRoleLauncher: ActivityResultLauncher<Intent>
+    private lateinit var firstLaunchNotificationPermissionLauncher: ActivityResultLauncher<String>
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Register first-launch native permission/role launchers before STARTED
+        firstLaunchNotificationPermissionLauncher = registerForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { _ ->
+            activeViewModel?.refreshAndroidPermissionStatus()
+        }
+        defaultBrowserRoleLauncher = registerForActivityResult(
+            ActivityResultContracts.StartActivityForResult()
+        ) { _ ->
+            // Immediately trigger Android 13+ POST_NOTIFICATIONS popup after Default Browser action
+            requestFirstLaunchNotificationPermission()
+        }
 
         // Bind Mozilla GeckoView WebAuthn / FIDO2 ActivityDelegate before content loads
         webAuthnIntentSenderLauncher = registerForActivityResult(
@@ -140,6 +159,66 @@ class MainActivity : ComponentActivity() {
                 onConsumeDownloadDeepLink = { pendingDownloadDeepLink.value = null },
                 onBindViewModel = { vm -> activeViewModel = vm }
             )
+        }
+
+        scheduleFirstLaunchPromptsIfNeeded()
+    }
+
+    private fun scheduleFirstLaunchPromptsIfNeeded() {
+        val prefs = getSharedPreferences(PREFS_FIRST_LAUNCH, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_FIRST_LAUNCH_PROMPTS_SHOWN, false)) return
+
+        // Mark immediately so configuration changes or future launches never repeat first-launch popups
+        prefs.edit().putBoolean(KEY_FIRST_LAUNCH_PROMPTS_SHOWN, true).apply()
+
+        window.decorView.post {
+            if (!isFinishing && !isDestroyed) {
+                launchDefaultBrowserRolePromptOrContinue()
+            }
+        }
+    }
+
+    private fun launchDefaultBrowserRolePromptOrContinue() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val roleManager = getSystemService(RoleManager::class.java)
+            if (roleManager != null &&
+                roleManager.isRoleAvailable(RoleManager.ROLE_BROWSER) &&
+                !roleManager.isRoleHeld(RoleManager.ROLE_BROWSER)
+            ) {
+                val roleIntent = runCatching {
+                    roleManager.createRequestRoleIntent(RoleManager.ROLE_BROWSER)
+                }.getOrNull()
+
+                if (roleIntent != null) {
+                    val launched = runCatching {
+                        defaultBrowserRoleLauncher.launch(roleIntent)
+                        true
+                    }.getOrDefault(false)
+                    if (launched) return
+                }
+            }
+        }
+
+        // If already default browser, RoleManager unavailable, or pre-Android 10, proceed to notifications check
+        requestFirstLaunchNotificationPermission()
+    }
+
+    private fun requestFirstLaunchNotificationPermission() {
+        if (isFinishing || isDestroyed) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+
+        val alreadyGranted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (alreadyGranted) {
+            activeViewModel?.refreshAndroidPermissionStatus()
+            return
+        }
+
+        runCatching {
+            firstLaunchNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 
@@ -224,6 +303,11 @@ class MainActivity : ComponentActivity() {
         val data = intent.data ?: return null
         val scheme = data.scheme?.lowercase()
         return if (scheme == "http" || scheme == "https") data.toString() else null
+    }
+
+    companion object {
+        internal const val PREFS_FIRST_LAUNCH = "veyra_first_launch_prefs"
+        internal const val KEY_FIRST_LAUNCH_PROMPTS_SHOWN = "first_launch_prompts_shown"
     }
 }
 
