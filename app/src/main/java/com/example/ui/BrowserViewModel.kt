@@ -1151,8 +1151,8 @@ class BrowserViewModel(
     fun updatePcCursorSensitivity(sensitivity: Float) = viewModelScope.launch {
         settingsRepo.setPcCursorSensitivity(sensitivity)
     }
-    fun updatePcCursorSize(size: Float) = viewModelScope.launch {
-        settingsRepo.setPcCursorSize(size)
+    fun updatePcCursorSizePercent(percent: Int) = viewModelScope.launch {
+        settingsRepo.setPcCursorSizePercent(percent)
     }
     fun setPcVirtualMouseEnabled(enabled: Boolean) = viewModelScope.launch {
         val targetMode = if (enabled) {

@@ -40,7 +40,7 @@ import kotlin.math.hypot
 class CursorEngineController(
     initialMode: PcPointerMode = PcPointerMode.CLASSIC,
     initialSensitivity: Float = PcModeStore.DEFAULT_SENSITIVITY,
-    initialCursorSize: Float = PcModeStore.DEFAULT_CURSOR_SIZE
+    initialCursorSizePercent: Int = PcModeStore.DEFAULT_CURSOR_SIZE_PERCENT
 ) {
     var mode by mutableStateOf(initialMode)
         private set
@@ -53,10 +53,13 @@ class CursorEngineController(
     )
         private set
 
-    var cursorSize by mutableFloatStateOf(
-        initialCursorSize.coerceIn(PcModeStore.MIN_CURSOR_SIZE, PcModeStore.MAX_CURSOR_SIZE)
+    var cursorSizePercent by mutableIntStateOf(
+        initialCursorSizePercent.coerceIn(PcModeStore.MIN_CURSOR_SIZE_PERCENT, PcModeStore.MAX_CURSOR_SIZE_PERCENT)
     )
         private set
+
+    val cursorScale: Float
+        get() = PcModeStore.cursorSizePercentToScale(cursorSizePercent)
 
     var isDragging by mutableStateOf(false)
         private set
@@ -86,7 +89,7 @@ class CursorEngineController(
     fun syncConfig(
         newMode: PcPointerMode,
         newSensitivity: Float,
-        newCursorSize: Float = cursorSize
+        newCursorSizePercent: Int = cursorSizePercent
     ) {
         if (mode != newMode) {
             if (isDragging) {
@@ -96,7 +99,10 @@ class CursorEngineController(
             mode = newMode
         }
         sensitivity = newSensitivity.coerceIn(PcModeStore.MIN_SENSITIVITY, PcModeStore.MAX_SENSITIVITY)
-        cursorSize = newCursorSize.coerceIn(PcModeStore.MIN_CURSOR_SIZE, PcModeStore.MAX_CURSOR_SIZE)
+        cursorSizePercent = newCursorSizePercent.coerceIn(
+            PcModeStore.MIN_CURSOR_SIZE_PERCENT,
+            PcModeStore.MAX_CURSOR_SIZE_PERCENT
+        )
     }
 
     /**

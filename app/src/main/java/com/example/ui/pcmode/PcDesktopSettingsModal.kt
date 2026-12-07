@@ -1,6 +1,7 @@
 package com.example.ui.pcmode
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -46,6 +47,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -74,8 +77,8 @@ enum class DesktopSettingsSection(val label: String, val icon: ImageVector) {
  * Includes the dedicated "Mouse & Cursor Settings" section:
  * 1. Virtual Mouse ON/OFF toggle
  * 2. Mouse Mode Switcher: Trackpad Mode (Classic) vs Direct Touch Cursor Mode (Advance)
- * 3. Cursor Speed / Sensitivity slider (0.8x - 3.0x)
- * 4. Cursor Size slider (0.75x - 1.80x) with instant presets
+ * 3. Cursor Arrow Size slider (1% - 100%) with live percentage label and real-time vector preview
+ * 4. Cursor Speed / Sensitivity slider (0.8x - 3.0x)
  */
 @Composable
 fun DesktopSettingsModalContent(
@@ -85,7 +88,7 @@ fun DesktopSettingsModalContent(
     onToggleVirtualMouse: (Boolean) -> Unit,
     onSelectPointerMode: (PcPointerMode) -> Unit,
     onSensitivityChanged: (Float) -> Unit,
-    onCursorSizeChanged: (Float) -> Unit,
+    onCursorSizePercentChanged: (Int) -> Unit,
     onSearchEngineSelected: (SearchEngineType) -> Unit,
     onThemeModeSelected: (ThemeMode) -> Unit,
     onTrackingProtectionChanged: (Boolean) -> Unit,
@@ -225,7 +228,183 @@ fun DesktopSettingsModalContent(
                         }
                     }
 
-                    // 3. Cursor Speed / Sensitivity Slider
+                    // 3. Cursor Arrow Size Slider (1% - 100%) with Real-Time Vector Preview
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(DesktopModalCardBg)
+                            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val sizePercent = preferences.pcCursorSizePercent.coerceIn(
+                            PcModeStore.MIN_CURSOR_SIZE_PERCENT,
+                            PcModeStore.MAX_CURSOR_SIZE_PERCENT
+                        )
+                        val previewScale = PcModeStore.cursorSizePercentToScale(sizePercent)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(
+                                    text = "Cursor Arrow Size",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = "Smooth vector scaling (1% – 100%, zero pixelation)",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    color = Color.White.copy(alpha = 0.56f)
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = DesktopAccentBlue.copy(alpha = 0.18f),
+                                border = BorderStroke(1.dp, DesktopAccentBlue.copy(alpha = 0.55f))
+                            ) {
+                                Text(
+                                    text = "$sizePercent%",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = DesktopAccentBlue,
+                                    modifier = Modifier
+                                        .padding(horizontal = 9.dp, vertical = 3.dp)
+                                        .testTag("pc_settings_cursor_size_label")
+                                )
+                            }
+                        }
+
+                        // Real-Time Vector Cursor Preview + Slider
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            // Live Vector Arrow Preview Stage
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 96.dp, height = 66.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        Brush.radialGradient(
+                                            colors = listOf(Color(0xFF1E2638), Color(0xFF111520))
+                                        )
+                                    )
+                                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
+                                    .testTag("pc_settings_cursor_live_preview"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    // Subtle desktop grid lines for crisp size reference
+                                    val gridStep = 14.dp.toPx()
+                                    val gridColor = Color.White.copy(alpha = 0.06f)
+                                    var gx = gridStep
+                                    while (gx < size.width) {
+                                        drawLine(gridColor, Offset(gx, 0f), Offset(gx, size.height), strokeWidth = 1f)
+                                        gx += gridStep
+                                    }
+                                    var gy = gridStep
+                                    while (gy < size.height) {
+                                        drawLine(gridColor, Offset(0f, gy), Offset(size.width, gy), strokeWidth = 1f)
+                                        gy += gridStep
+                                    }
+
+                                    // Center the vector arrow cleanly inside the preview stage
+                                    val arrowWidth = 13.5f * 1.18.dp.toPx() * previewScale
+                                    val arrowHeight = 21.5f * 1.18.dp.toPx() * previewScale
+                                    val tip = Offset(
+                                        x = (size.width - arrowWidth) * 0.5f,
+                                        y = (size.height - arrowHeight) * 0.44f
+                                    )
+                                    drawDesktopArrowPointer(tip = tip, cursorScale = previewScale)
+                                }
+                                Text(
+                                    text = "LIVE",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 8.sp,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = DesktopAccentBlue.copy(alpha = 0.78f),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(end = 6.dp, bottom = 3.dp)
+                                )
+                            }
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Slider(
+                                    value = sizePercent.toFloat(),
+                                    onValueChange = { raw ->
+                                        onCursorSizePercentChanged(
+                                            raw.roundToInt().coerceIn(
+                                                PcModeStore.MIN_CURSOR_SIZE_PERCENT,
+                                                PcModeStore.MAX_CURSOR_SIZE_PERCENT
+                                            )
+                                        )
+                                    },
+                                    valueRange = PcModeStore.MIN_CURSOR_SIZE_PERCENT.toFloat()..
+                                        PcModeStore.MAX_CURSOR_SIZE_PERCENT.toFloat(),
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = DesktopAccentBlue,
+                                        activeTrackColor = DesktopAccentBlue
+                                    ),
+                                    modifier = Modifier.testTag("pc_settings_cursor_size_slider")
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "1%",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 9.5.sp,
+                                            fontFamily = JetBrainsMonoFamily
+                                        ),
+                                        color = Color.White.copy(alpha = 0.48f)
+                                    )
+                                    Text(
+                                        text = "50%",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 9.5.sp,
+                                            fontFamily = JetBrainsMonoFamily
+                                        ),
+                                        color = Color.White.copy(alpha = 0.48f)
+                                    )
+                                    Text(
+                                        text = "100%",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 9.5.sp,
+                                            fontFamily = JetBrainsMonoFamily
+                                        ),
+                                        color = Color.White.copy(alpha = 0.48f)
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(1 to "1%", 25 to "25%", 50 to "50%", 75 to "75%", 100 to "100%").forEach { (pct, label) ->
+                                PresetChip(
+                                    label = label,
+                                    selected = abs(sizePercent - pct) <= 2,
+                                    onClick = { onCursorSizePercentChanged(pct) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+
+                    // 4. Cursor Speed / Sensitivity Slider
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -273,60 +452,6 @@ fun DesktopSettingsModalContent(
                                     label = label,
                                     selected = abs(preferences.pcCursorSensitivity - valPreset) < 0.08f,
                                     onClick = { onSensitivityChanged(valPreset) },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
-                    }
-
-                    // 4. Cursor Size Slider & Presets
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(DesktopModalCardBg)
-                            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Cursor Size",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                color = Color.White
-                            )
-                            Text(
-                                text = "${(preferences.pcCursorSize * 100f).roundToInt()}%",
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = DesktopAccentBlue
-                            )
-                        }
-                        Slider(
-                            value = preferences.pcCursorSize,
-                            onValueChange = { onCursorSizeChanged((it * 20f).roundToInt() / 20f) },
-                            valueRange = PcModeStore.MIN_CURSOR_SIZE..PcModeStore.MAX_CURSOR_SIZE,
-                            colors = SliderDefaults.colors(
-                                thumbColor = DesktopAccentBlue,
-                                activeTrackColor = DesktopAccentBlue
-                            ),
-                            modifier = Modifier.testTag("pc_settings_cursor_size_slider")
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            listOf(0.80f to "Small", 1.0f to "Normal", 1.35f to "Large", 1.70f to "XL").forEach { (sz, label) ->
-                                PresetChip(
-                                    label = label,
-                                    selected = abs(preferences.pcCursorSize - sz) < 0.07f,
-                                    onClick = { onCursorSizeChanged(sz) },
                                     modifier = Modifier.weight(1f)
                                 )
                             }

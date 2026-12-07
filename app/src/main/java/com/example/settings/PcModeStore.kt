@@ -51,16 +51,27 @@ object PcModeStore {
     private const val KEY_POINTER_MODE = "pcPointerMode"
     private const val KEY_LAST_VIRTUAL_POINTER_MODE = "pcLastVirtualPointerMode"
     private const val KEY_CURSOR_SENSITIVITY = "pcCursorSensitivity"
-    private const val KEY_CURSOR_SIZE = "pcCursorSize"
+    private const val KEY_CURSOR_SIZE_PERCENT = "pcCursorSizePercent"
     private const val KEY_PENDING_BOOT_SPLASH = "pc_mode_pending_boot_splash"
 
     const val DEFAULT_SENSITIVITY = 1.6f
     const val MIN_SENSITIVITY = 0.8f
     const val MAX_SENSITIVITY = 3.0f
 
-    const val DEFAULT_CURSOR_SIZE = 1.0f
-    const val MIN_CURSOR_SIZE = 0.75f
-    const val MAX_CURSOR_SIZE = 1.80f
+    const val DEFAULT_CURSOR_SIZE_PERCENT = 50
+    const val MIN_CURSOR_SIZE_PERCENT = 1
+    const val MAX_CURSOR_SIZE_PERCENT = 100
+
+    /**
+     * Maps a user-facing 1%..100% slider percentage smoothly to a crisp vector Canvas scale factor
+     * (`0.40x` at 1% micro-pointer -> `~1.09x` at 50% standard desktop pointer -> `1.80x` at 100% XL).
+     */
+    fun cursorSizePercentToScale(percent: Int): Float {
+        val clamped = percent.coerceIn(MIN_CURSOR_SIZE_PERCENT, MAX_CURSOR_SIZE_PERCENT)
+        val normalized = (clamped - MIN_CURSOR_SIZE_PERCENT).toFloat() /
+            (MAX_CURSOR_SIZE_PERCENT - MIN_CURSOR_SIZE_PERCENT).toFloat()
+        return 0.40f + normalized * 1.40f
+    }
 
     fun isPcModeEnabled(context: Context): Boolean {
         return context.applicationContext
@@ -118,18 +129,18 @@ object PcModeStore {
             .apply()
     }
 
-    fun getCursorSize(context: Context): Float {
+    fun getCursorSizePercent(context: Context): Int {
         return context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getFloat(KEY_CURSOR_SIZE, DEFAULT_CURSOR_SIZE)
-            .coerceIn(MIN_CURSOR_SIZE, MAX_CURSOR_SIZE)
+            .getInt(KEY_CURSOR_SIZE_PERCENT, DEFAULT_CURSOR_SIZE_PERCENT)
+            .coerceIn(MIN_CURSOR_SIZE_PERCENT, MAX_CURSOR_SIZE_PERCENT)
     }
 
-    fun setCursorSize(context: Context, size: Float) {
+    fun setCursorSizePercent(context: Context, percent: Int) {
         context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putFloat(KEY_CURSOR_SIZE, size.coerceIn(MIN_CURSOR_SIZE, MAX_CURSOR_SIZE))
+            .putInt(KEY_CURSOR_SIZE_PERCENT, percent.coerceIn(MIN_CURSOR_SIZE_PERCENT, MAX_CURSOR_SIZE_PERCENT))
             .apply()
     }
 

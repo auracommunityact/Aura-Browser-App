@@ -147,14 +147,21 @@ class VeyraPcModeAndSettingsSearchTest {
         PcModeStore.setCursorSensitivity(context, 2.25f)
         assertEquals(2.25f, PcModeStore.getCursorSensitivity(context), 0.001f)
 
-        PcModeStore.setCursorSize(context, 0.2f)
-        assertEquals(PcModeStore.MIN_CURSOR_SIZE, PcModeStore.getCursorSize(context), 0.001f)
+        PcModeStore.setCursorSizePercent(context, -10)
+        assertEquals(PcModeStore.MIN_CURSOR_SIZE_PERCENT, PcModeStore.getCursorSizePercent(context))
 
-        PcModeStore.setCursorSize(context, 5.0f)
-        assertEquals(PcModeStore.MAX_CURSOR_SIZE, PcModeStore.getCursorSize(context), 0.001f)
+        PcModeStore.setCursorSizePercent(context, 250)
+        assertEquals(PcModeStore.MAX_CURSOR_SIZE_PERCENT, PcModeStore.getCursorSizePercent(context))
 
-        PcModeStore.setCursorSize(context, 1.35f)
-        assertEquals(1.35f, PcModeStore.getCursorSize(context), 0.001f)
+        PcModeStore.setCursorSizePercent(context, 72)
+        assertEquals(72, PcModeStore.getCursorSizePercent(context))
+
+        val scaleMin = PcModeStore.cursorSizePercentToScale(1)
+        val scaleMid = PcModeStore.cursorSizePercentToScale(50)
+        val scaleMax = PcModeStore.cursorSizePercentToScale(100)
+        assertEquals(0.40f, scaleMin, 0.001f)
+        assertTrue(scaleMid > scaleMin && scaleMid < scaleMax)
+        assertEquals(1.80f, scaleMax, 0.001f)
     }
 
     @Test

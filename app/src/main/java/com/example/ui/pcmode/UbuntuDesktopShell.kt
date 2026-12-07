@@ -150,11 +150,11 @@ fun UbuntuDesktopShell(
     adBlockerSummary: String,
     pointerMode: PcPointerMode,
     cursorSensitivity: Float,
-    cursorSize: Float,
+    cursorSizePercent: Int,
     onToggleVirtualMouse: (Boolean) -> Unit,
     onSelectPointerMode: (PcPointerMode) -> Unit,
     onCursorSensitivityChanged: (Float) -> Unit,
-    onCursorSizeChanged: (Float) -> Unit,
+    onCursorSizePercentChanged: (Int) -> Unit,
     onSearchEngineSelected: (SearchEngineType) -> Unit,
     onThemeModeSelected: (ThemeMode) -> Unit,
     onTrackingProtectionChanged: (Boolean) -> Unit,
@@ -218,7 +218,7 @@ fun UbuntuDesktopShell(
         CursorEngineController(
             initialMode = pointerMode,
             initialSensitivity = cursorSensitivity,
-            initialCursorSize = cursorSize
+            initialCursorSizePercent = cursorSizePercent
         )
     }
 
@@ -233,7 +233,7 @@ fun UbuntuDesktopShell(
         cursorEngine.syncConfig(
             newMode = pointerMode,
             newSensitivity = cursorSensitivity,
-            newCursorSize = cursorSize
+            newCursorSizePercent = cursorSizePercent
         )
         cursorEngine.syncHostTargets(
             rootView = rootView,
@@ -615,7 +615,7 @@ fun UbuntuDesktopShell(
                         onToggleVirtualMouse = onToggleVirtualMouse,
                         onSelectPointerMode = onSelectPointerMode,
                         onSensitivityChanged = onCursorSensitivityChanged,
-                        onCursorSizeChanged = onCursorSizeChanged,
+                        onCursorSizePercentChanged = onCursorSizePercentChanged,
                         onSearchEngineSelected = onSearchEngineSelected,
                         onThemeModeSelected = onThemeModeSelected,
                         onTrackingProtectionChanged = onTrackingProtectionChanged,

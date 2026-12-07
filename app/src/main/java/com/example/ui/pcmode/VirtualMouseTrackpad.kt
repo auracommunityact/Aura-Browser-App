@@ -61,6 +61,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
@@ -101,9 +102,9 @@ fun VirtualMouseCursorOverlay(
     if (!visible) return
 
     val density = LocalDensity.current
-    val cursorScale = cursorEngine.cursorSize
-    val canvasSizeDp = (76f * cursorScale.coerceAtLeast(1f)).dp
-    val hotspotPx = with(density) { (30f * cursorScale.coerceAtLeast(1f)).dp.toPx() }
+    val cursorScale = cursorEngine.cursorScale
+    val canvasSizeDp = (84f * cursorScale.coerceAtLeast(1f)).dp
+    val hotspotPx = with(density) { (32f * cursorScale.coerceAtLeast(1f)).dp.toPx() }
 
     val leftPulse = remember { Animatable(1f) }
     val doublePulse = remember { Animatable(1f) }
@@ -227,33 +228,48 @@ fun VirtualMouseCursorOverlay(
                     }
                 }
             } else {
-                // Crisp Desktop Arrow Pointer scaled cleanly by cursorSize
-                val scale = 1.18.dp.toPx() * cursorScale
-                val arrowPath = Path().apply {
-                    moveTo(0f, 0f)
-                    lineTo(0f, 18.8f * scale)
-                    lineTo(4.5f * scale, 14.6f * scale)
-                    lineTo(7.9f * scale, 21.5f * scale)
-                    lineTo(10.6f * scale, 20.1f * scale)
-                    lineTo(7.2f * scale, 13.3f * scale)
-                    lineTo(13.5f * scale, 13.3f * scale)
-                    close()
-                }
-
-                translate(left = tip.x + 1.4.dp.toPx(), top = tip.y + 1.9.dp.toPx()) {
-                    drawPath(path = arrowPath, color = Color.Black.copy(alpha = 0.45f))
-                }
-
-                translate(left = tip.x, top = tip.y) {
-                    drawPath(path = arrowPath, color = Color.White)
-                    drawPath(
-                        path = arrowPath,
-                        color = Color(0xFF101014),
-                        style = Stroke(width = 1.6.dp.toPx(), join = StrokeJoin.Round)
-                    )
-                }
+                drawDesktopArrowPointer(tip = tip, cursorScale = cursorScale)
             }
         }
+    }
+}
+
+/**
+ * Shared vector Canvas renderer for the desktop arrow pointer.
+ * Scales smoothly across the entire 1%–100% size range with zero pixelation.
+ */
+internal fun DrawScope.drawDesktopArrowPointer(
+    tip: Offset,
+    cursorScale: Float
+) {
+    val safeScale = cursorScale.coerceIn(0.35f, 2.2f)
+    val unit = 1.18.dp.toPx() * safeScale
+    val arrowPath = Path().apply {
+        moveTo(0f, 0f)
+        lineTo(0f, 18.8f * unit)
+        lineTo(4.5f * unit, 14.6f * unit)
+        lineTo(7.9f * unit, 21.5f * unit)
+        lineTo(10.6f * unit, 20.1f * unit)
+        lineTo(7.2f * unit, 13.3f * unit)
+        lineTo(13.5f * unit, 13.3f * unit)
+        close()
+    }
+
+    val shadowDx = (1.1f + 0.35f * safeScale).dp.toPx()
+    val shadowDy = (1.5f + 0.45f * safeScale).dp.toPx()
+    val strokePx = (1.05f + 0.50f * safeScale).dp.toPx()
+
+    translate(left = tip.x + shadowDx, top = tip.y + shadowDy) {
+        drawPath(path = arrowPath, color = Color.Black.copy(alpha = 0.45f))
+    }
+
+    translate(left = tip.x, top = tip.y) {
+        drawPath(path = arrowPath, color = Color.White)
+        drawPath(
+            path = arrowPath,
+            color = Color(0xFF101014),
+            style = Stroke(width = strokePx, join = StrokeJoin.Round)
+        )
     }
 }
 

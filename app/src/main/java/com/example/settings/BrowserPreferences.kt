@@ -90,7 +90,7 @@ data class BrowserPreferences(
     val pcModeEnabled: Boolean = false,
     val pcPointerMode: PcPointerMode = PcPointerMode.CLASSIC,
     val pcCursorSensitivity: Float = PcModeStore.DEFAULT_SENSITIVITY,
-    val pcCursorSize: Float = PcModeStore.DEFAULT_CURSOR_SIZE,
+    val pcCursorSizePercent: Int = PcModeStore.DEFAULT_CURSOR_SIZE_PERCENT,
     val pageZoomPercent: Int = 100,
     val autoplayAllowed: Boolean = true,
     val websiteNotificationsEnabled: Boolean = true,
@@ -142,7 +142,7 @@ class BrowserPreferencesRepository(private val context: Context) {
         val PC_MODE_ENABLED = booleanPreferencesKey("pc_mode_enabled")
         val PC_POINTER_MODE = stringPreferencesKey("pc_pointer_mode")
         val PC_CURSOR_SENSITIVITY = floatPreferencesKey("pc_cursor_sensitivity")
-        val PC_CURSOR_SIZE = floatPreferencesKey("pc_cursor_size")
+        val PC_CURSOR_SIZE_PERCENT = intPreferencesKey("pc_cursor_size_percent")
         val PAGE_ZOOM_PERCENT = intPreferencesKey("page_zoom_percent")
         val AUTOPLAY_ALLOWED = booleanPreferencesKey("autoplay_allowed")
         val WEBSITE_NOTIFICATIONS_ENABLED = booleanPreferencesKey("website_notifications_enabled")
@@ -214,9 +214,9 @@ class BrowserPreferencesRepository(private val context: Context) {
             pcCursorSensitivity = (prefs[Keys.PC_CURSOR_SENSITIVITY]
                 ?: PcModeStore.getCursorSensitivity(context))
                 .coerceIn(PcModeStore.MIN_SENSITIVITY, PcModeStore.MAX_SENSITIVITY),
-            pcCursorSize = (prefs[Keys.PC_CURSOR_SIZE]
-                ?: PcModeStore.getCursorSize(context))
-                .coerceIn(PcModeStore.MIN_CURSOR_SIZE, PcModeStore.MAX_CURSOR_SIZE),
+            pcCursorSizePercent = (prefs[Keys.PC_CURSOR_SIZE_PERCENT]
+                ?: PcModeStore.getCursorSizePercent(context))
+                .coerceIn(PcModeStore.MIN_CURSOR_SIZE_PERCENT, PcModeStore.MAX_CURSOR_SIZE_PERCENT),
             pageZoomPercent = (prefs[Keys.PAGE_ZOOM_PERCENT] ?: 100).coerceIn(75, 150),
             autoplayAllowed = prefs[Keys.AUTOPLAY_ALLOWED] ?: true,
             websiteNotificationsEnabled = prefs[Keys.WEBSITE_NOTIFICATIONS_ENABLED] ?: true,
@@ -350,10 +350,10 @@ class BrowserPreferencesRepository(private val context: Context) {
         context.veyraPrefsDataStore.edit { it[Keys.PC_CURSOR_SENSITIVITY] = clamped }
     }
 
-    suspend fun setPcCursorSize(size: Float) {
-        val clamped = size.coerceIn(PcModeStore.MIN_CURSOR_SIZE, PcModeStore.MAX_CURSOR_SIZE)
-        PcModeStore.setCursorSize(context, clamped)
-        context.veyraPrefsDataStore.edit { it[Keys.PC_CURSOR_SIZE] = clamped }
+    suspend fun setPcCursorSizePercent(percent: Int) {
+        val clamped = percent.coerceIn(PcModeStore.MIN_CURSOR_SIZE_PERCENT, PcModeStore.MAX_CURSOR_SIZE_PERCENT)
+        PcModeStore.setCursorSizePercent(context, clamped)
+        context.veyraPrefsDataStore.edit { it[Keys.PC_CURSOR_SIZE_PERCENT] = clamped }
     }
 
     suspend fun setPageZoomPercent(percent: Int) {
