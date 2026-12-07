@@ -114,4 +114,25 @@
     <string name="shortcut_launcher_unsupported">Your current Android launcher does not support pinned Home Screen shortcuts.</string>
     <string name="webapp_close_desc">Close web app</string>
     <string name="webapp_open_in_veyra_desc">Open in VEYRA Browser</string>
+    <string name="private_dns_screen_title">VEYRA Private DNS</string>
+    <string name="private_dns_screen_subtitle">Built-in Encrypted DNS &amp; Ad Blocker</string>
+    <string name="private_dns_adblocker_title">Built-in Ad Blocker</string>
+    <string name="private_dns_protection_disabled">Protection is currently off</string>
+    <string name="private_dns_test_action">Test</string>
+    <string name="private_dns_stats_section">REAL-TIME PROTECTION STATISTICS</string>
+    <string name="private_dns_stat_ads">Ads Blocked</string>
+    <string name="private_dns_stat_trackers">Trackers Blocked</string>
+    <string name="private_dns_stat_malicious">Malicious Blocked</string>
+    <string name="private_dns_stat_total">Total Blocked</string>
+    <string name="private_dns_stats_empty_active">Real counters start at zero and increment only when requests are blocked while browsing.</string>
+    <string name="private_dns_stats_empty_off">Enable Automatic or Custom DNS to start blocking ads, trackers, and threats.</string>
+    <string name="private_dns_mode_section">PRIVATE DNS MODE</string>
+    <string name="private_dns_presets_label">Trusted Encrypted DNS Providers (DoH)</string>
+    <string name="private_dns_hostname_label">Private DNS provider hostname or DoH URL</string>
+    <string name="private_dns_hostname_hint">Uses encrypted DNS-over-HTTPS (DoH). Only HTTPS providers are accepted.</string>
+    <string name="private_dns_protection_section">FILTERING &amp; BLOCKLISTS</string>
+    <string name="private_dns_whitelist_section">WHITELIST &amp; SITE EXCEPTIONS</string>
+    <string name="private_dns_whitelist_empty">No allowlisted websites yet. All sites receive full VEYRA Private DNS protection.</string>
+    <string name="private_dns_browser_scope_note">VEYRA Private DNS operates exclusively inside VEYRA Browser using encrypted DNS-over-HTTPS (DoH) and real-time request filtering. It does not modify your Android system Private DNS settings.</string>
+    <string name="menu_private_dns_adblocker">Private DNS &amp; Ad Blocker</string>
 </resources>

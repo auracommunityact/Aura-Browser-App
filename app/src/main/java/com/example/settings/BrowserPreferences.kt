@@ -5,8 +5,14 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.adblock.DnsProviderPreset
+import com.example.adblock.PrivateDnsConfig
+import com.example.adblock.PrivateDnsMode
+import com.example.adblock.ProtectionStats
+import com.example.adblock.WhitelistEntry
 import com.example.search.SearchEngineType
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -99,7 +105,10 @@ data class BrowserPreferences(
     val downloadCompletionNotificationsEnabled: Boolean = true,
     val pauseDownloadsOnBatterySaver: Boolean = false,
     val askBeforeLargeDownload: Boolean = false,
-    val largeFileThresholdMb: Int = 50
+    val largeFileThresholdMb: Int = 50,
+    val privateDnsConfig: PrivateDnsConfig = PrivateDnsConfig(),
+    val adBlockWhitelist: List<WhitelistEntry> = emptyList(),
+    val persistedProtectionStats: ProtectionStats = ProtectionStats()
 ) {
     val restoreSessionOnStart: Boolean
         get() = startupBehavior == StartupBehavior.RESTORE_LAST_SESSION
@@ -145,6 +154,22 @@ class BrowserPreferencesRepository(private val context: Context) {
         val PAUSE_DOWNLOADS_ON_BATTERY_SAVER = booleanPreferencesKey("pause_downloads_on_battery_saver")
         val ASK_BEFORE_LARGE_DOWNLOAD = booleanPreferencesKey("ask_before_large_download")
         val LARGE_FILE_THRESHOLD_MB = intPreferencesKey("large_file_threshold_mb")
+
+        // VEYRA Private DNS & Built-in Ad Blocker (stored in existing unified preferences DataStore)
+        val PRIVATE_DNS_MODE = stringPreferencesKey("private_dns_mode")
+        val PRIVATE_DNS_PRESET = stringPreferencesKey("private_dns_preset")
+        val PRIVATE_DNS_CUSTOM_INPUT = stringPreferencesKey("private_dns_custom_input")
+        val PRIVATE_DNS_STRICT_DOH = booleanPreferencesKey("private_dns_strict_doh")
+        val ADBLOCK_BLOCK_ADS = booleanPreferencesKey("adblock_block_ads")
+        val ADBLOCK_BLOCK_TRACKERS = booleanPreferencesKey("adblock_block_trackers")
+        val ADBLOCK_BLOCK_ANALYTICS = booleanPreferencesKey("adblock_block_analytics")
+        val ADBLOCK_BLOCK_MALICIOUS = booleanPreferencesKey("adblock_block_malicious")
+        val ADBLOCK_BLOCK_PHISHING = booleanPreferencesKey("adblock_block_phishing")
+        val ADBLOCK_WHITELIST = stringPreferencesKey("adblock_whitelist_v1")
+        val ADBLOCK_STATS_ADS = longPreferencesKey("adblock_stats_ads")
+        val ADBLOCK_STATS_TRACKERS = longPreferencesKey("adblock_stats_trackers")
+        val ADBLOCK_STATS_MALICIOUS = longPreferencesKey("adblock_stats_malicious")
+        val ADBLOCK_STATS_TOTAL = longPreferencesKey("adblock_stats_total")
     }
 
     val preferencesFlow: Flow<BrowserPreferences> = context.veyraPrefsDataStore.data.map { prefs ->
@@ -199,7 +224,27 @@ class BrowserPreferencesRepository(private val context: Context) {
             downloadCompletionNotificationsEnabled = prefs[Keys.DOWNLOAD_COMPLETION_NOTIFICATIONS_ENABLED] ?: true,
             pauseDownloadsOnBatterySaver = prefs[Keys.PAUSE_DOWNLOADS_ON_BATTERY_SAVER] ?: false,
             askBeforeLargeDownload = prefs[Keys.ASK_BEFORE_LARGE_DOWNLOAD] ?: false,
-            largeFileThresholdMb = (prefs[Keys.LARGE_FILE_THRESHOLD_MB] ?: 50).coerceIn(10, 1024)
+            largeFileThresholdMb = (prefs[Keys.LARGE_FILE_THRESHOLD_MB] ?: 50).coerceIn(10, 1024),
+            privateDnsConfig = PrivateDnsConfig(
+                mode = prefs[Keys.PRIVATE_DNS_MODE]?.let { runCatching { PrivateDnsMode.valueOf(it) }.getOrNull() }
+                    ?: PrivateDnsMode.AUTOMATIC,
+                selectedPreset = prefs[Keys.PRIVATE_DNS_PRESET]?.let { runCatching { DnsProviderPreset.valueOf(it) }.getOrNull() }
+                    ?: DnsProviderPreset.ADGUARD_DEFAULT,
+                customProviderInput = prefs[Keys.PRIVATE_DNS_CUSTOM_INPUT] ?: "",
+                strictDohOnly = prefs[Keys.PRIVATE_DNS_STRICT_DOH] ?: false,
+                blockAds = prefs[Keys.ADBLOCK_BLOCK_ADS] ?: true,
+                blockTrackers = prefs[Keys.ADBLOCK_BLOCK_TRACKERS] ?: true,
+                blockAnalytics = prefs[Keys.ADBLOCK_BLOCK_ANALYTICS] ?: true,
+                blockMalicious = prefs[Keys.ADBLOCK_BLOCK_MALICIOUS] ?: true,
+                blockPhishing = prefs[Keys.ADBLOCK_BLOCK_PHISHING] ?: true
+            ),
+            adBlockWhitelist = parseWhitelist(prefs[Keys.ADBLOCK_WHITELIST]),
+            persistedProtectionStats = ProtectionStats(
+                adsBlocked = (prefs[Keys.ADBLOCK_STATS_ADS] ?: 0L).coerceAtLeast(0L),
+                trackersBlocked = (prefs[Keys.ADBLOCK_STATS_TRACKERS] ?: 0L).coerceAtLeast(0L),
+                maliciousBlocked = (prefs[Keys.ADBLOCK_STATS_MALICIOUS] ?: 0L).coerceAtLeast(0L),
+                totalBlocked = (prefs[Keys.ADBLOCK_STATS_TOTAL] ?: 0L).coerceAtLeast(0L)
+            )
         )
     }
 
@@ -367,6 +412,38 @@ class BrowserPreferencesRepository(private val context: Context) {
         context.veyraPrefsDataStore.edit { it[Keys.LARGE_FILE_THRESHOLD_MB] = thresholdMb.coerceIn(10, 1024) }
     }
 
+    suspend fun savePrivateDnsConfig(config: PrivateDnsConfig) {
+        context.veyraPrefsDataStore.edit { prefs ->
+            prefs[Keys.PRIVATE_DNS_MODE] = config.mode.name
+            prefs[Keys.PRIVATE_DNS_PRESET] = config.selectedPreset.name
+            prefs[Keys.PRIVATE_DNS_CUSTOM_INPUT] = config.customProviderInput.trim()
+            prefs[Keys.PRIVATE_DNS_STRICT_DOH] = config.strictDohOnly
+            prefs[Keys.ADBLOCK_BLOCK_ADS] = config.blockAds
+            prefs[Keys.ADBLOCK_BLOCK_TRACKERS] = config.blockTrackers
+            prefs[Keys.ADBLOCK_BLOCK_ANALYTICS] = config.blockAnalytics
+            prefs[Keys.ADBLOCK_BLOCK_MALICIOUS] = config.blockMalicious
+            prefs[Keys.ADBLOCK_BLOCK_PHISHING] = config.blockPhishing
+        }
+    }
+
+    suspend fun saveAdBlockWhitelist(entries: List<WhitelistEntry>) {
+        val serialized = entries.joinToString("\n") { entry ->
+            val safeDomain = entry.domain.replace("|", "").replace("\n", "").trim().lowercase()
+            val exp = entry.expiresAt ?: 0L
+            "$safeDomain|${entry.addedAt}|$exp"
+        }
+        context.veyraPrefsDataStore.edit { it[Keys.ADBLOCK_WHITELIST] = serialized }
+    }
+
+    suspend fun saveProtectionStats(stats: ProtectionStats) {
+        context.veyraPrefsDataStore.edit { prefs ->
+            prefs[Keys.ADBLOCK_STATS_ADS] = stats.adsBlocked.coerceAtLeast(0L)
+            prefs[Keys.ADBLOCK_STATS_TRACKERS] = stats.trackersBlocked.coerceAtLeast(0L)
+            prefs[Keys.ADBLOCK_STATS_MALICIOUS] = stats.maliciousBlocked.coerceAtLeast(0L)
+            prefs[Keys.ADBLOCK_STATS_TOTAL] = stats.totalBlocked.coerceAtLeast(0L)
+        }
+    }
+
     companion object {
         internal fun parseShortcuts(raw: String?): List<HomeShortcut> {
             if (raw == null) return DefaultHomeShortcuts
@@ -383,6 +460,22 @@ class BrowserPreferencesRepository(private val context: Context) {
                 } else {
                     null
                 }
+            }
+        }
+
+        internal fun parseWhitelist(raw: String?): List<WhitelistEntry> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return raw.lines().mapNotNull { line ->
+                val parts = line.split("|")
+                val domain = parts.getOrNull(0)?.trim()?.lowercase().orEmpty()
+                if (domain.isBlank()) return@mapNotNull null
+                val addedAt = parts.getOrNull(1)?.toLongOrNull() ?: 0L
+                val rawExpires = parts.getOrNull(2)?.toLongOrNull() ?: 0L
+                WhitelistEntry(
+                    domain = domain,
+                    addedAt = addedAt,
+                    expiresAt = rawExpires.takeIf { it > 0L }
+                )
             }
         }
     }

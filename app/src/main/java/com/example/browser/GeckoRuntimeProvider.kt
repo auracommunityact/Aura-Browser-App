@@ -3,6 +3,7 @@ package com.example.browser
 import android.content.Context
 import android.os.Looper
 import android.util.Log
+import com.example.adblock.GeckoAdBlockBridge
 import com.example.permissions.OriginNormalizer
 import com.example.privacy.ClearDataOptions
 import com.example.settings.BrowserPreferences
@@ -165,6 +166,8 @@ object GeckoRuntimeProvider {
             )
             .contentBlocking(contentBlockingSettings)
 
+        GeckoAdBlockBridge.applyToBuilder(builder, preferences.privateDnsConfig)
+
         if (useAutoFont) {
             builder.automaticFontSizeAdjustment(true)
         } else {
@@ -187,6 +190,12 @@ object GeckoRuntimeProvider {
         val settings = buildRuntimeSettings(preferences)
         return GeckoRuntime.create(appContext, settings).also { created ->
             created.activityDelegate = webAuthnActivityDelegate
+            GeckoAdBlockBridge.syncWithRuntime(
+                runtime = created,
+                config = preferences.privateDnsConfig,
+                allowlist = preferences.adBlockWhitelist,
+                forceFullRuleSync = true
+            )
         }
     }
 
@@ -209,6 +218,12 @@ object GeckoRuntimeProvider {
             }
             rt.settings.contentBlocking.setAntiTracking(resolveAntiTracking(preferences))
             rt.settings.contentBlocking.setCookieBehavior(resolveCookieBehavior(preferences))
+            GeckoAdBlockBridge.syncWithRuntime(
+                runtime = rt,
+                config = preferences.privateDnsConfig,
+                allowlist = preferences.adBlockWhitelist,
+                forceFullRuleSync = false
+            )
             ensureActivityDelegateAttached()
         } catch (e: Exception) {
             Log.w(TAG, "Unable to apply GeckoRuntime preferences: ${e.message}")

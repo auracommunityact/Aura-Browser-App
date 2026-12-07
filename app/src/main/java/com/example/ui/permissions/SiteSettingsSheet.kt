@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Cookie
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.RestartAlt
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.adblock.WhitelistEntry
 import com.example.permissions.AndroidPermissionStatus
 import com.example.permissions.OriginNormalizer
 import com.example.permissions.PermissionState
@@ -77,6 +79,12 @@ fun SiteSettingsSheet(
     onClearSiteCookies: () -> Unit,
     onClearSiteData: () -> Unit,
     onOpenGlobalPermissions: () -> Unit,
+    isAdBlockerEnabled: Boolean = true,
+    siteWhitelistEntry: WhitelistEntry? = null,
+    onPauseAdBlockForSite: () -> Unit = {},
+    onAllowlistSite: () -> Unit = {},
+    onRestoreAdBlockForSite: () -> Unit = {},
+    onOpenPrivateDnsSettings: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -176,6 +184,104 @@ fun SiteSettingsSheet(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                }
+            }
+
+            // Per-Site VEYRA Private DNS & Ad Blocker Protection Card
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("site_sheet_adblock_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Dns,
+                            contentDescription = null,
+                            tint = when {
+                                !isAdBlockerEnabled -> MaterialTheme.colorScheme.onSurfaceVariant
+                                siteWhitelistEntry != null -> AuraWarningAmber
+                                else -> AuraSecureGreen
+                            },
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.private_dns_screen_title),
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = when {
+                                    !isAdBlockerEnabled -> "Built-in Ad Blocker is turned off"
+                                    siteWhitelistEntry?.isTemporary == true ->
+                                        "Paused for $host (${siteWhitelistEntry.remainingMinutes()}m left)"
+                                    siteWhitelistEntry != null ->
+                                        "Allowlisted for $host"
+                                    else -> "Blocking ads, trackers & threats on $host"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                onDismiss()
+                                onOpenPrivateDnsSettings()
+                            },
+                            modifier = Modifier.testTag("site_sheet_private_dns_settings_button")
+                        ) {
+                            Text("DNS", color = AuraSecondaryBlue)
+                        }
+                    }
+
+                    if (isAdBlockerEnabled && host.isNotBlank()) {
+                        if (siteWhitelistEntry != null) {
+                            OutlinedButton(
+                                onClick = onRestoreAdBlockForSite,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("site_sheet_restore_adblock_button")
+                            ) {
+                                Text("Restore Ad & Tracker Protection")
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = onPauseAdBlockForSite,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("site_sheet_pause_adblock_button")
+                                ) {
+                                    Text("Pause 30m", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                OutlinedButton(
+                                    onClick = onAllowlistSite,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("site_sheet_allowlist_adblock_button")
+                                ) {
+                                    Text("Allowlist Site", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
                     }
                 }
             }

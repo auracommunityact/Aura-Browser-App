@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.webkit.MimeTypeMap
+import com.example.adblock.BlockDecision
 import com.example.downloads.IncomingDownloadRequest
 import com.example.favicons.FaviconDomainKey
 import com.example.permissions.OriginNormalizer
@@ -18,6 +19,7 @@ import com.example.tabs.PendingGeckoPrompt
 import com.example.tabs.WebErrorState
 import org.json.JSONObject
 import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
@@ -97,7 +99,9 @@ object AuraGeckoSessionFactory {
         isDesktopMode: Boolean,
         preferencesProvider: () -> BrowserPreferences,
         isPopupsAllowedForOrigin: (String) -> Boolean,
-        callbacks: GeckoSessionEventCallbacks
+        callbacks: GeckoSessionEventCallbacks,
+        evaluateNavigationRequest: ((requestUrl: String, currentPageUrl: String?) -> BlockDecision)? = null,
+        onContentBlocked: ((uri: String, isAntiTrackingAdOrTracker: Boolean, isSafeBrowsingThreat: Boolean) -> Unit)? = null
     ): GeckoSession {
         val settings = buildSessionSettings(
             isIncognito = isIncognito,
@@ -118,7 +122,9 @@ object AuraGeckoSessionFactory {
             onCurrentUrlUpdated = { currentUrl = it },
             preferencesProvider = preferencesProvider,
             isPopupsAllowedForOrigin = isPopupsAllowedForOrigin,
-            callbacks = callbacks
+            callbacks = callbacks,
+            evaluateNavigationRequest = evaluateNavigationRequest,
+            onContentBlocked = onContentBlocked
         )
 
         session.open(runtime)
@@ -139,7 +145,9 @@ object AuraGeckoSessionFactory {
         initialUri: String,
         preferencesProvider: () -> BrowserPreferences,
         isPopupsAllowedForOrigin: (String) -> Boolean,
-        callbacks: GeckoSessionEventCallbacks
+        callbacks: GeckoSessionEventCallbacks,
+        evaluateNavigationRequest: ((requestUrl: String, currentPageUrl: String?) -> BlockDecision)? = null,
+        onContentBlocked: ((uri: String, isAntiTrackingAdOrTracker: Boolean, isSafeBrowsingThreat: Boolean) -> Unit)? = null
     ): Pair<String, GeckoSession> {
         val popupId = UUID.randomUUID().toString()
         val settings = buildSessionSettings(
@@ -161,7 +169,9 @@ object AuraGeckoSessionFactory {
             onCurrentUrlUpdated = { popupUrl = it },
             preferencesProvider = preferencesProvider,
             isPopupsAllowedForOrigin = isPopupsAllowedForOrigin,
-            callbacks = callbacks
+            callbacks = callbacks,
+            evaluateNavigationRequest = evaluateNavigationRequest,
+            onContentBlocked = onContentBlocked
         )
 
         return popupId to childSession
@@ -217,7 +227,9 @@ object AuraGeckoSessionFactory {
         onCurrentUrlUpdated: (String) -> Unit,
         preferencesProvider: () -> BrowserPreferences,
         isPopupsAllowedForOrigin: (String) -> Boolean,
-        callbacks: GeckoSessionEventCallbacks
+        callbacks: GeckoSessionEventCallbacks,
+        evaluateNavigationRequest: ((requestUrl: String, currentPageUrl: String?) -> BlockDecision)? = null,
+        onContentBlocked: ((uri: String, isAntiTrackingAdOrTracker: Boolean, isSafeBrowsingThreat: Boolean) -> Unit)? = null
     ) {
         val isPopup = popupId != null
 
@@ -274,6 +286,13 @@ object AuraGeckoSessionFactory {
 
                 // Allow standard web & browser internal schemes directly in GeckoView
                 if (scheme in setOf("http", "https", "about", "blob", "data", "javascript")) {
+                    if (scheme == "http" || scheme == "https") {
+                        val decision = evaluateNavigationRequest?.invoke(targetUri, currentUrlProvider())
+                        if (decision is BlockDecision.Block) {
+                            return GeckoResult.fromValue(AllowOrDeny.DENY)
+                        }
+                    }
+
                     // Enforce HTTPS-Only for global HTTPS-Only preference AND for sensitive auth/2SV/passkey URLs
                     val prefs = preferencesProvider()
                     val isSensitiveAuthFlow = WebAuthDetector.isLikelyAuthFlowUrl(targetUri)
@@ -366,7 +385,9 @@ object AuraGeckoSessionFactory {
                     initialUri = safeUri,
                     preferencesProvider = preferencesProvider,
                     isPopupsAllowedForOrigin = isPopupsAllowedForOrigin,
-                    callbacks = callbacks
+                    callbacks = callbacks,
+                    evaluateNavigationRequest = evaluateNavigationRequest,
+                    onContentBlocked = onContentBlocked
                 )
 
                 val hostTitle = SearchUrlResolver.extractHost(safeUri).ifBlank { "Sign-In Window" }
@@ -966,6 +987,21 @@ object AuraGeckoSessionFactory {
                 callback: GeckoSession.PermissionDelegate.MediaCallback
             ) {
                 callbacks.onMediaPermissionRequest(tabId, uri, video, audio, callback, isIncognito)
+            }
+        }
+
+        // 6. ContentBlocking.Delegate — reports real GeckoView anti-tracking & SafeBrowsing blocks
+        session.contentBlockingDelegate = object : ContentBlocking.Delegate {
+            override fun onContentBlocked(
+                session: GeckoSession,
+                event: ContentBlocking.BlockEvent
+            ) {
+                if (!event.isBlocking) return
+                val antiTracking = event.antiTrackingCategory != ContentBlocking.AntiTracking.NONE
+                val safeBrowsing = event.safeBrowsingCategory != ContentBlocking.SafeBrowsing.NONE
+                if (antiTracking || safeBrowsing) {
+                    onContentBlocked?.invoke(event.uri, antiTracking, safeBrowsing)
+                }
             }
         }
     }

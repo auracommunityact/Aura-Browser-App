@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.example.adblock.BlockDecision
 import com.example.browser.AuraGeckoSessionFactory
 import com.example.browser.GeckoRuntimeProvider
 import com.example.browser.GeckoSessionEventCallbacks
@@ -66,7 +67,10 @@ class TabManager(
     private val onTabSwitchedCallback: (previousTabId: String?) -> Unit = {},
     private val onTabClosedCallback: (tabId: String) -> Unit = {},
     private val onIncognitoSessionEnded: () -> Unit = {},
-    private val onFaviconDiscovered: (pageUrl: String, iconUrl: String) -> Unit = { _, _ -> }
+    private val onFaviconDiscovered: (pageUrl: String, iconUrl: String) -> Unit = { _, _ -> },
+    private val evaluateNavigationRequest: (requestUrl: String, currentPageUrl: String?) -> BlockDecision = { _, _ -> BlockDecision.Allow },
+    private val onContentBlocked: (uri: String, isAntiTrackingAdOrTracker: Boolean, isSafeBrowsingThreat: Boolean) -> Unit = { _, _, _ -> },
+    private val onGeckoRuntimeReady: () -> Unit = {}
 ) {
     private val sessions = LinkedHashMap<String, GeckoSession>()
     private val sessionViewOwners = HashMap<String, WeakReference<GeckoView>>()
@@ -419,6 +423,7 @@ class TabManager(
             return null
         }
         return try {
+            onGeckoRuntimeReady()
             val created = AuraGeckoSessionFactory.createTabSession(
                 context = context,
                 runtime = runtime,
@@ -430,7 +435,9 @@ class TabManager(
                     val origin = OriginNormalizer.normalizeOrigin(rawUrl)
                     origin != null && origin in popupsAllowedOrigins
                 },
-                callbacks = callbacks
+                callbacks = callbacks,
+                evaluateNavigationRequest = evaluateNavigationRequest,
+                onContentBlocked = onContentBlocked
             )
             sessions[tabId] = created
             created

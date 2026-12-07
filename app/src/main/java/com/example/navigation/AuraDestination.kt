@@ -20,6 +20,7 @@ sealed interface AuraDestination {
     data object Signup : AuraDestination
     data object ForgotPassword : AuraDestination
     data object AccountProfile : AuraDestination
+    data object PrivateDnsAdBlocker : AuraDestination
 }
 
 object AuraRoutes {
@@ -35,4 +36,5 @@ object AuraRoutes {
     const val ROUTE_SIGNUP = "signup"
     const val ROUTE_FORGOT_PASSWORD = "forgot_password"
     const val ROUTE_ACCOUNT_PROFILE = "account_profile"
+    const val ROUTE_PRIVATE_DNS_AD_BLOCKER = "private_dns_ad_blocker"
 }

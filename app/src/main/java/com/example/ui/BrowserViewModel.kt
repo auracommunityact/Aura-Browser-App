@@ -6,6 +6,12 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.adblock.AdBlockerUiState
+import com.example.adblock.BlockCategory
+import com.example.adblock.DnsProviderPreset
+import com.example.adblock.DnsValidationResult
+import com.example.adblock.PrivateDnsMode
+import com.example.adblock.VeyraPrivateDnsController
 import com.example.bookmarks.BookmarkRepository
 import com.example.browser.CustomTabAuthLauncher
 import com.example.browser.GeckoEngineInfo
@@ -109,6 +115,14 @@ class BrowserViewModel(
     private val shortcutIconFetcher = HttpUrlConnectionFaviconFetcher()
     private val manifestInspector = WebAppManifestInspector(shortcutIconFetcher)
     private var shortcutInspectionJob: Job? = null
+
+    val privateDnsController = VeyraPrivateDnsController(
+        appContext = appContext,
+        settingsRepo = settingsRepo,
+        scope = viewModelScope,
+        onStatusFeedback = { msg -> showMessage(msg) }
+    )
+    val adBlockerUiState: StateFlow<AdBlockerUiState> = privateDnsController.uiState
 
     private val androidPermissionChecker = AndroidPermissionChecker(appContext)
     val permissionRepository = WebsitePermissionRepository(database.websitePermissionDao())
@@ -252,6 +266,15 @@ class BrowserViewModel(
             faviconManager.registerGeckoViewIcon(pageUrl, iconUrl) { domainKey, resolvedUrl ->
                 persistResolvedFavicon(domainKey, resolvedUrl)
             }
+        },
+        evaluateNavigationRequest = { requestUrl, currentPageUrl ->
+            privateDnsController.evaluateNavigationRequest(requestUrl, currentPageUrl)
+        },
+        onContentBlocked = { uri, antiTracking, safeBrowsing ->
+            privateDnsController.onGeckoContentBlocked(uri, antiTracking, safeBrowsing)
+        },
+        onGeckoRuntimeReady = {
+            privateDnsController.onGeckoRuntimeReady()
         }
     )
 
@@ -449,6 +472,11 @@ class BrowserViewModel(
             settingsRepo.preferencesFlow.collect { prefs ->
                 _preferencesLoaded.value = true
                 DownloadManagerRepository.updateCachedPreferences(prefs)
+                privateDnsController.onPreferencesUpdated(
+                    config = prefs.privateDnsConfig,
+                    whitelist = prefs.adBlockWhitelist,
+                    persistedStats = prefs.persistedProtectionStats
+                )
                 tabManager.updatePreferences(prefs)
                 if (!startupApplied) {
                     startupApplied = true
@@ -1546,6 +1574,74 @@ class BrowserViewModel(
         }
     }
 
+    // VEYRA Private DNS & Built-in Ad Blocker controls
+    fun setAdBlockerMasterEnabled(enabled: Boolean) {
+        privateDnsController.setMasterEnabled(enabled)
+    }
+
+    fun setPrivateDnsMode(mode: PrivateDnsMode) {
+        privateDnsController.setMode(mode)
+    }
+
+    fun selectPrivateDnsPreset(preset: DnsProviderPreset) {
+        privateDnsController.selectPreset(preset)
+    }
+
+    fun saveCustomPrivateDnsProvider(rawInput: String): DnsValidationResult {
+        return privateDnsController.saveCustomProvider(rawInput)
+    }
+
+    fun testPrivateDnsConnectivity(overrideInput: String? = null) {
+        privateDnsController.testCurrentDnsConnectivity(overrideInput = overrideInput, silent = false)
+    }
+
+    fun setPrivateDnsStrictDohOnly(strict: Boolean) {
+        privateDnsController.setStrictDohOnly(strict)
+    }
+
+    fun setAdBlockCategoryEnabled(category: BlockCategory, enabled: Boolean) {
+        privateDnsController.setCategoryEnabled(category, enabled)
+    }
+
+    fun addAdBlockWhitelistDomain(rawInput: String): Boolean {
+        val added = privateDnsController.addWhitelistDomain(rawInput)
+        if (added) reloadMatchingTabIfAffected(rawInput)
+        return added
+    }
+
+    fun pauseAdBlockForSite(rawUrlOrDomain: String, durationMinutes: Int = VeyraPrivateDnsController.DEFAULT_TEMP_PAUSE_MINUTES): Boolean {
+        val paused = privateDnsController.temporarilyPauseForSite(rawUrlOrDomain, durationMinutes)
+        if (paused) reloadMatchingTabIfAffected(rawUrlOrDomain)
+        return paused
+    }
+
+    fun restoreAdBlockForSite(rawUrlOrDomain: String) {
+        privateDnsController.removeWhitelistDomain(rawUrlOrDomain)
+        reloadMatchingTabIfAffected(rawUrlOrDomain)
+    }
+
+    fun restoreAllTemporarilyPausedSites() {
+        privateDnsController.restoreAllTemporaryPauses()
+    }
+
+    fun refreshAdBlockLists() {
+        privateDnsController.refreshBlocklists()
+    }
+
+    fun resetAdBlockStatistics() {
+        privateDnsController.resetStatistics()
+    }
+
+    private fun reloadMatchingTabIfAffected(rawUrlOrDomain: String) {
+        val current = activeTab.value ?: return
+        if (current.isHomePage || current.url.isBlank()) return
+        val tabHost = com.example.adblock.PrivateDnsValidator.normalizeAllowlistDomain(current.url) ?: return
+        val targetHost = com.example.adblock.PrivateDnsValidator.normalizeAllowlistDomain(rawUrlOrDomain) ?: return
+        if (tabHost == targetHost || tabHost.endsWith(".$targetHost")) {
+            tabManager.reload(current.id)
+        }
+    }
+
     fun showMessage(msg: String) {
         _snackbarMessage.value = msg
     }
@@ -1556,6 +1652,7 @@ class BrowserViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        privateDnsController.cleanup()
         dismissPendingGeckoPrompt()
         permissionManager.revokeAllPending()
         tabManager.destroyAll()

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FindInPage
 import androidx.compose.material.icons.filled.History
@@ -127,7 +128,9 @@ fun BrowserScreen(
     onFindNext: (Boolean) -> Unit,
     onResolveSslError: (Boolean) -> Unit,
     onOpenInCustomTab: () -> Unit,
-    onOpenShortcutSheet: () -> Unit = {}
+    onOpenShortcutSheet: () -> Unit = {},
+    adBlockerMenuSummary: String? = null,
+    onOpenPrivateDnsAdBlocker: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -481,6 +484,18 @@ fun BrowserScreen(
                 ) {
                     isMenuOpen = false
                     onOpenShortcutSheet()
+                }
+                BrowserMenuRow(
+                    icon = Icons.Default.Dns,
+                    label = if (!adBlockerMenuSummary.isNullOrBlank()) {
+                        "${stringResource(R.string.menu_private_dns_adblocker)} ($adBlockerMenuSummary)"
+                    } else {
+                        stringResource(R.string.menu_private_dns_adblocker)
+                    },
+                    testTag = "menu_private_dns_item"
+                ) {
+                    isMenuOpen = false
+                    onOpenPrivateDnsAdBlocker()
                 }
                 BrowserMenuRow(Icons.Default.Security, "Site Info & Permissions") {
                     isMenuOpen = false

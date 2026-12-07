@@ -54,6 +54,7 @@ import com.example.privacy.PrivacyManager
 import com.example.shortcuts.VeyraShortcutManager
 import com.example.tabs.PendingFileUploadRequest
 import com.example.ui.BrowserViewModel
+import com.example.ui.adblock.PrivateDnsAdBlockerScreen
 import com.example.ui.auth.AccountProfileScreen
 import com.example.ui.auth.AuthLoginScreen
 import com.example.ui.auth.AuthSignupScreen
@@ -303,6 +304,7 @@ private fun VeyraBrowserApp(
     val pendingGoogleOAuthPrompt by viewModel.pendingGoogleOAuthPrompt.collectAsStateWithLifecycle()
     val pendingGeckoPrompt by viewModel.pendingGeckoPrompt.collectAsStateWithLifecycle()
     val shortcutSheetState by viewModel.shortcutSheetState.collectAsStateWithLifecycle()
+    val adBlockerUiState by viewModel.adBlockerUiState.collectAsStateWithLifecycle()
 
     var splashDone by remember { mutableStateOf(false) }
 
@@ -616,7 +618,15 @@ private fun VeyraBrowserApp(
                                         onFindNext = { viewModel.findNextMatch(it) },
                                         onResolveSslError = { viewModel.resolveSslError(it) },
                                         onOpenInCustomTab = { viewModel.openActiveTabInCustomTab(context) },
-                                        onOpenShortcutSheet = { viewModel.openShortcutSheet() }
+                                        onOpenShortcutSheet = { viewModel.openShortcutSheet() },
+                                        adBlockerMenuSummary = when {
+                                            !adBlockerUiState.config.isProtectionActive -> "Off"
+                                            adBlockerUiState.stats.totalBlocked > 0L -> "${adBlockerUiState.stats.totalBlocked} blocked"
+                                            else -> adBlockerUiState.config.mode.displayName
+                                        },
+                                        onOpenPrivateDnsAdBlocker = {
+                                            viewModel.navigateTo(AuraDestination.PrivateDnsAdBlocker)
+                                        }
                                     )
                                 }
                             }
@@ -731,6 +741,40 @@ private fun VeyraBrowserApp(
                                     onOpenWebsitePermissions = { viewModel.navigateTo(AuraDestination.WebsitePermissions) },
                                     onOpenNotificationSettings = { viewModel.navigateTo(AuraDestination.NotificationSettings) },
                                     onOpenNotificationCenter = { viewModel.navigateTo(AuraDestination.NotificationCenter) },
+                                    adBlockerStatusSummary = if (adBlockerUiState.config.isProtectionActive) {
+                                        "${adBlockerUiState.health.activeProviderName} • ${adBlockerUiState.stats.totalBlocked} blocked"
+                                    } else {
+                                        "Off • Built-in DNS and request ad blocking disabled"
+                                    },
+                                    adBlockerTrailingBadge = if (adBlockerUiState.config.isProtectionActive) {
+                                        adBlockerUiState.config.mode.displayName
+                                    } else {
+                                        "Off"
+                                    },
+                                    onOpenPrivateDnsAdBlocker = {
+                                        viewModel.navigateTo(AuraDestination.PrivateDnsAdBlocker)
+                                    },
+                                    onBack = { viewModel.returnToMainView() }
+                                )
+                            }
+
+                            AuraDestination.PrivateDnsAdBlocker -> {
+                                PrivateDnsAdBlockerScreen(
+                                    uiState = adBlockerUiState,
+                                    currentSiteUrl = activeTab?.takeIf { !it.isHomePage }?.url,
+                                    onMasterToggle = { viewModel.setAdBlockerMasterEnabled(it) },
+                                    onModeSelected = { viewModel.setPrivateDnsMode(it) },
+                                    onPresetSelected = { viewModel.selectPrivateDnsPreset(it) },
+                                    onSaveCustomProvider = { viewModel.saveCustomPrivateDnsProvider(it) },
+                                    onTestConnectivity = { viewModel.testPrivateDnsConnectivity(it) },
+                                    onCategoryToggled = { cat, enabled -> viewModel.setAdBlockCategoryEnabled(cat, enabled) },
+                                    onStrictDohToggled = { viewModel.setPrivateDnsStrictDohOnly(it) },
+                                    onAddWhitelistDomain = { viewModel.addAdBlockWhitelistDomain(it) },
+                                    onPauseSite = { viewModel.pauseAdBlockForSite(it) },
+                                    onRemoveWhitelistDomain = { viewModel.restoreAdBlockForSite(it) },
+                                    onRestoreAllTemporary = { viewModel.restoreAllTemporarilyPausedSites() },
+                                    onRefreshBlocklists = { viewModel.refreshAdBlockLists() },
+                                    onResetStats = { viewModel.resetAdBlockStatistics() },
                                     onBack = { viewModel.returnToMainView() }
                                 )
                             }
@@ -936,6 +980,12 @@ private fun VeyraBrowserApp(
                         onClearSiteCookies = { viewModel.clearSiteCookies(origin) },
                         onClearSiteData = { viewModel.clearSiteData(origin) },
                         onOpenGlobalPermissions = { viewModel.navigateTo(AuraDestination.WebsitePermissions) },
+                        isAdBlockerEnabled = adBlockerUiState.config.isProtectionActive,
+                        siteWhitelistEntry = viewModel.privateDnsController.getWhitelistEntryForUrl(currentTab.url),
+                        onPauseAdBlockForSite = { viewModel.pauseAdBlockForSite(currentTab.url) },
+                        onAllowlistSite = { viewModel.addAdBlockWhitelistDomain(currentTab.url) },
+                        onRestoreAdBlockForSite = { viewModel.restoreAdBlockForSite(currentTab.url) },
+                        onOpenPrivateDnsSettings = { viewModel.navigateTo(AuraDestination.PrivateDnsAdBlocker) },
                         onDismiss = { viewModel.closeSiteSettingsSheet() }
                     )
                 }

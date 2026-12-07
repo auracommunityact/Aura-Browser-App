@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Cookie
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Home
@@ -167,6 +168,9 @@ fun SettingsScreen(
     onOpenWebsitePermissions: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onOpenNotificationCenter: () -> Unit,
+    adBlockerStatusSummary: String = "Automatic • AdGuard DNS",
+    adBlockerTrailingBadge: String = "On",
+    onOpenPrivateDnsAdBlocker: () -> Unit = {},
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -292,6 +296,14 @@ fun SettingsScreen(
                 // 3. PRIVACY AND SECURITY
                 item {
                     SettingsSectionCard(title = "PRIVACY & SECURITY") {
+                        VeyraSettingsItem(
+                            icon = Icons.Default.Dns,
+                            title = stringResource(R.string.private_dns_screen_title),
+                            subtitle = adBlockerStatusSummary,
+                            trailingText = adBlockerTrailingBadge,
+                            onClick = onOpenPrivateDnsAdBlocker
+                        )
+                        SettingsDivider()
                         VeyraSettingsItem(
                             icon = Icons.Default.Shield,
                             title = "Enhanced Tracking Protection",
