@@ -13,8 +13,6 @@ import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,27 +24,33 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Mouse
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -65,6 +69,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -77,6 +84,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -89,18 +97,21 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.browser.GeckoViewAuthConfigurator
 import com.example.database.BookmarkEntity
+import com.example.database.ClosedTabEntity
+import com.example.database.DownloadEntity
 import com.example.database.HistoryEntity
 import com.example.designsystem.VeyraErrorState
 import com.example.designsystem.VeyraFaviconIcon
 import com.example.designsystem.VeyraLoadingIndicator
 import com.example.designsystem.VeyraLogoMark
+import com.example.downloads.DownloadProgressSnapshot
 import com.example.favicons.FaviconDomainKey
 import com.example.favicons.FaviconState
-import com.example.navigation.LibrarySection
+import com.example.search.SearchEngineType
 import com.example.settings.BrowserPreferences
 import com.example.settings.PcPointerMode
+import com.example.settings.ThemeMode
 import com.example.tabs.BrowserTab
-import com.example.ui.browser.ChromeStyleUrlSearchOverlay
 import com.example.ui.browser.UrlLongPressBottomSheet
 import com.example.ui.browser.copyUrlWithToast
 import com.example.ui.browser.shareUrlViaAndroidSheet
@@ -112,10 +123,15 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Full Ubuntu / Xfce Desktop Environment Shell for VEYRA PC Mode:
- * - Powered by [CursorEngineController] (`LocalCursorEngine`), [TouchpadGestureRecognizer],
- *   and [PcModeInputEngine] for zero-leak touch interception and 60fps cursor control across
- *   the Top System Panel, Left Dock, Desktop Tabs, Address Bar, Modals/Menus, AND [GeckoView].
+ * Genuine Desktop Chrome / Edge style PC Mode Shell for VEYRA Browser:
+ * - Zero side toolbar: full-width landscape web viewport below the clean desktop browser chrome.
+ * - Top Tab Strip + Navigation & Synced Omnibox + Three-Line Hamburger Menu (`☰`) right of URL bar.
+ * - Top-right floating Hamburger Dropdown Menu with keyboard-shortcut hints and virtual mouse hover.
+ * - Centered New Tab Home Page with prominent Search Bar synced live with the top URL address bar.
+ * - Floating Desktop Modal Windows for Settings (with Mouse & Cursor Settings), History, Downloads,
+ *   Saves/Bookmarks, and Tab Switcher — never opening full-screen mobile Android pages in PC Mode.
+ * - Clean Z-Index stack keeping Virtual Mouse Cursor (`2147483647f`) strictly above all menus,
+ *   modals, trackpad widget, and full-screen GeckoView webviews.
  */
 @SuppressLint("ClickableViewAccessibility")
 @Composable
@@ -123,15 +139,28 @@ fun UbuntuDesktopShell(
     tabs: List<BrowserTab>,
     activeTab: BrowserTab?,
     preferences: BrowserPreferences,
+    isBookmarked: Boolean,
     recentSearches: List<String>,
     history: List<HistoryEntity>,
     bookmarks: List<BookmarkEntity>,
+    downloads: List<DownloadEntity>,
+    downloadProgress: Map<Long, DownloadProgressSnapshot>,
+    closedTabs: List<ClosedTabEntity>,
     faviconStates: Map<String, FaviconState>,
     adBlockerSummary: String,
     pointerMode: PcPointerMode,
     cursorSensitivity: Float,
+    cursorSize: Float,
+    onToggleVirtualMouse: (Boolean) -> Unit,
     onSelectPointerMode: (PcPointerMode) -> Unit,
     onCursorSensitivityChanged: (Float) -> Unit,
+    onCursorSizeChanged: (Float) -> Unit,
+    onSearchEngineSelected: (SearchEngineType) -> Unit,
+    onThemeModeSelected: (ThemeMode) -> Unit,
+    onTrackingProtectionChanged: (Boolean) -> Unit,
+    onHttpsOnlyChanged: (Boolean) -> Unit,
+    onPageZoomChanged: (Int) -> Unit,
+    onClearCacheOnly: () -> Unit,
     onAttachGeckoView: (String, GeckoView) -> Unit,
     onDetachGeckoView: (GeckoView) -> Unit,
     onSubmitUrl: (String) -> Unit,
@@ -139,32 +168,48 @@ fun UbuntuDesktopShell(
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
     onNewTab: (Boolean) -> Unit,
+    onRestoreLastClosedTab: () -> Unit,
     onGoBack: () -> Boolean,
     onGoForward: () -> Boolean,
     onReloadOrStop: () -> Unit,
     onGoHome: () -> Unit,
-    onOpenLibrary: (LibrarySection) -> Unit,
-    onOpenSettings: () -> Unit,
+    onToggleBookmark: () -> Unit,
+    onDeleteBookmark: (BookmarkEntity) -> Unit,
+    onDeleteHistory: (HistoryEntity) -> Unit,
+    onClearAllHistory: () -> Unit,
+    onOpenDownload: (DownloadEntity) -> Unit,
+    onShareDownload: (DownloadEntity) -> Unit,
+    onPauseDownload: (DownloadEntity) -> Unit,
+    onResumeDownload: (DownloadEntity) -> Unit,
+    onRetryDownload: (DownloadEntity) -> Unit,
+    onDeleteDownload: (DownloadEntity) -> Unit,
+    onOpenSystemDownloads: () -> Unit,
     onVoiceSearchClick: () -> Unit,
-    onRemoveRecentSearch: (String) -> Unit,
-    onClearRecentSearches: () -> Unit,
     onRequestExitPcMode: () -> Unit
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val rootView = LocalView.current
+    val focusManager = LocalFocusManager.current
     val haptic = LocalHapticFeedback.current
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
-    var isWindowMinimized by remember { mutableStateOf(false) }
-    var isWindowMaximized by remember { mutableStateOf(true) }
-    var isSplitScreen by remember { mutableStateOf(false) }
+    var isHamburgerMenuOpen by remember { mutableStateOf(false) }
+    var activeModal by remember { mutableStateOf(DesktopModalType.NONE) }
     var isTerminalOpen by remember { mutableStateOf(false) }
-    var isApplicationsOpen by remember { mutableStateOf(false) }
-    var isSensitivityOpen by remember { mutableStateOf(false) }
-    var isSearchOverlayOpen by remember { mutableStateOf(false) }
     var isUrlLongPressSheetOpen by remember { mutableStateOf(false) }
     var isContextMenuOpen by remember { mutableStateOf(false) }
+
+    // Two-way synchronized search / URL state shared by Top Omnibox AND New Tab Center Search Bar
+    val omniboxFocusRequester = remember { FocusRequester() }
+    val homeSearchFocusRequester = remember { FocusRequester() }
+    var isOmniboxFocused by remember { mutableStateOf(false) }
+    var isHomeSearchFocused by remember { mutableStateOf(false) }
+    var omniboxText by remember(activeTab?.id, activeTab?.url, activeTab?.isHomePage) {
+        mutableStateOf(
+            if (activeTab == null || activeTab.isHomePage) "" else activeTab.url
+        )
+    }
 
     var attachedGeckoView by remember { mutableStateOf<GeckoView?>(null) }
     var rootWindowPos by remember { mutableStateOf(Offset.Zero) }
@@ -172,20 +217,24 @@ fun UbuntuDesktopShell(
     val cursorEngine = remember {
         CursorEngineController(
             initialMode = pointerMode,
-            initialSensitivity = cursorSensitivity
+            initialSensitivity = cursorSensitivity,
+            initialCursorSize = cursorSize
         )
     }
 
     val currentTab = activeTab
-    val showWebContent = currentTab != null && !currentTab.isHomePage && !isWindowMinimized
-    val isViewportOccluded = isApplicationsOpen ||
-        isSensitivityOpen ||
+    val showWebContent = currentTab != null && !currentTab.isHomePage
+    val isViewportOccluded = isHamburgerMenuOpen ||
+        activeModal != DesktopModalType.NONE ||
         isContextMenuOpen ||
-        isSearchOverlayOpen ||
         isUrlLongPressSheetOpen
 
     SideEffect {
-        cursorEngine.syncConfig(newMode = pointerMode, newSensitivity = cursorSensitivity)
+        cursorEngine.syncConfig(
+            newMode = pointerMode,
+            newSensitivity = cursorSensitivity,
+            newCursorSize = cursorSize
+        )
         cursorEngine.syncHostTargets(
             rootView = rootView,
             geckoView = if (showWebContent) attachedGeckoView else null,
@@ -194,7 +243,6 @@ fun UbuntuDesktopShell(
         )
     }
 
-    val latestSearchOverlayOpen by rememberUpdatedState(isSearchOverlayOpen)
     val latestLongPressSheetOpen by rememberUpdatedState(isUrlLongPressSheetOpen)
 
     val advanceRecognizer = remember(cursorEngine) {
@@ -217,8 +265,7 @@ fun UbuntuDesktopShell(
                 override fun onRightClick() {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     cursorEngine.triggerRightClick {
-                        isApplicationsOpen = false
-                        isSensitivityOpen = false
+                        isHamburgerMenuOpen = false
                         isContextMenuOpen = true
                     }
                 }
@@ -243,8 +290,8 @@ fun UbuntuDesktopShell(
         )
     }
 
-    LaunchedEffect(pointerMode, isSearchOverlayOpen, isUrlLongPressSheetOpen) {
-        if (pointerMode != PcPointerMode.ADVANCE || isSearchOverlayOpen || isUrlLongPressSheetOpen) {
+    LaunchedEffect(pointerMode, isUrlLongPressSheetOpen) {
+        if (pointerMode != PcPointerMode.ADVANCE || isUrlLongPressSheetOpen) {
             advanceRecognizer.reset()
             cursorEngine.cancelDrag()
             cursorEngine.endContinuousScroll()
@@ -272,17 +319,27 @@ fun UbuntuDesktopShell(
         }
     }
 
+    fun submitQuery(raw: String) {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return
+        focusManager.clearFocus()
+        isOmniboxFocused = false
+        isHomeSearchFocused = false
+        isHamburgerMenuOpen = false
+        activeModal = DesktopModalType.NONE
+        onSubmitUrl(trimmed)
+    }
+
     BackHandler {
         when {
             cursorEngine.isDragging -> cursorEngine.cancelDrag()
             isContextMenuOpen -> isContextMenuOpen = false
-            isApplicationsOpen -> isApplicationsOpen = false
-            isSensitivityOpen -> isSensitivityOpen = false
+            isHamburgerMenuOpen -> isHamburgerMenuOpen = false
+            activeModal != DesktopModalType.NONE -> activeModal = DesktopModalType.NONE
             isUrlLongPressSheetOpen -> isUrlLongPressSheetOpen = false
-            isSearchOverlayOpen -> isSearchOverlayOpen = false
+            isOmniboxFocused || isHomeSearchFocused -> focusManager.clearFocus()
             isTerminalOpen -> isTerminalOpen = false
             showWebContent -> onGoBack()
-            isWindowMinimized -> isWindowMinimized = false
             else -> onRequestExitPcMode()
         }
     }
@@ -292,14 +349,14 @@ fun UbuntuDesktopShell(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
-                    Brush.linearGradient(
-                        colors = listOf(Color(0xFF2C001E), Color(0xFF4A153B), Color(0xFF1D0D1A))
+                    Brush.verticalGradient(
+                        colors = listOf(Color(0xFF141722), Color(0xFF0E111A), Color(0xFF0B0D14))
                     )
                 )
                 .onGloballyPositioned { coords ->
                     rootWindowPos = coords.positionInWindow()
                 }
-                .testTag("pc_mode_ubuntu_desktop")
+                .testTag("pc_mode_desktop_shell")
         ) {
             val containerWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(8f)
             val containerHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(8f)
@@ -308,15 +365,12 @@ fun UbuntuDesktopShell(
                 cursorEngine.updateViewportBounds(containerWidthPx, containerHeightPx)
             }
 
-            // Full-Screen Advance Gesture Capture Layer on PointerEventPass.Initial:
-            // - Consumes ALL raw finger touches so zero native taps or scrolls leak to Compose UI.
-            // - Passes through ALL synthetic clicks, double-clicks, drags & scrolls cleanly via
-            //   SyntheticPointerDispatch.isActive.
+            // Full-Screen Advance Mode Gesture Capture Layer on PointerEventPass.Initial
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(pointerMode, isSearchOverlayOpen, isUrlLongPressSheetOpen, advanceRecognizer) {
-                        if (pointerMode != PcPointerMode.ADVANCE || isSearchOverlayOpen || isUrlLongPressSheetOpen) {
+                    .pointerInput(pointerMode, isUrlLongPressSheetOpen, advanceRecognizer) {
+                        if (pointerMode != PcPointerMode.ADVANCE || isUrlLongPressSheetOpen) {
                             return@pointerInput
                         }
                         awaitEachGesture {
@@ -350,301 +404,342 @@ fun UbuntuDesktopShell(
                     }
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
-                    // 1. TOP SYSTEM PANEL (30dp height)
-                    UbuntuTopSystemPanel(
-                        windowTitle = if (showWebContent) {
-                            currentTab?.title?.ifBlank { "VEYRA Desktop" } ?: "VEYRA Desktop"
-                        } else {
-                            "Xfce4 Desktop • VEYRA"
-                        },
-                        isPrivate = currentTab?.isIncognito == true,
+                    // 1. DESKTOP CHROME / EDGE TOP CHROME (Tabs + Nav + Synced Omnibox + Three-Line Menu)
+                    DesktopBrowserTopChrome(
+                        tabs = tabs,
+                        activeTab = currentTab,
+                        faviconStates = faviconStates,
+                        omniboxText = omniboxText,
+                        isOmniboxFocused = isOmniboxFocused || isHomeSearchFocused,
+                        omniboxFocusRequester = omniboxFocusRequester,
+                        isBookmarked = isBookmarked,
+                        isHamburgerMenuOpen = isHamburgerMenuOpen,
                         pointerMode = pointerMode,
-                        isApplicationsOpen = isApplicationsOpen,
                         isNetworkOnline = isNetworkOnline,
                         batteryPercent = batteryPercent,
                         timeLabel = currentTimeLabel,
-                        onToggleApplicationsMenu = {
-                            isSensitivityOpen = false
-                            isContextMenuOpen = false
-                            isApplicationsOpen = !isApplicationsOpen
+                        onOmniboxTextChange = { omniboxText = it },
+                        onOmniboxFocusChanged = { focused -> isOmniboxFocused = focused },
+                        onOmniboxSubmit = ::submitQuery,
+                        onAddressLongPress = {
+                            if (!currentTab?.url.isNullOrBlank()) {
+                                isUrlLongPressSheetOpen = true
+                            }
                         },
-                        onSelectPointerMode = { mode ->
+                        onSelectTab = { tabId ->
+                            focusManager.clearFocus()
+                            isHamburgerMenuOpen = false
+                            activeModal = DesktopModalType.NONE
+                            onSelectTab(tabId)
+                        },
+                        onCloseTab = onCloseTab,
+                        onNewTab = {
+                            focusManager.clearFocus()
+                            isHamburgerMenuOpen = false
+                            activeModal = DesktopModalType.NONE
+                            onNewTab(false)
+                        },
+                        onOpenTabSwitcher = {
+                            isHamburgerMenuOpen = false
+                            activeModal = if (activeModal == DesktopModalType.TABS) {
+                                DesktopModalType.NONE
+                            } else {
+                                DesktopModalType.TABS
+                            }
+                        },
+                        onOpenMouseSettings = {
+                            isHamburgerMenuOpen = false
+                            activeModal = if (activeModal == DesktopModalType.MOUSE_SETTINGS) {
+                                DesktopModalType.NONE
+                            } else {
+                                DesktopModalType.MOUSE_SETTINGS
+                            }
+                        },
+                        onGoBack = { onGoBack() },
+                        onGoForward = { onGoForward() },
+                        onReloadOrStop = onReloadOrStop,
+                        onGoHome = {
+                            focusManager.clearFocus()
+                            isHamburgerMenuOpen = false
+                            activeModal = DesktopModalType.NONE
+                            omniboxText = ""
+                            onGoHome()
+                        },
+                        onToggleBookmark = onToggleBookmark,
+                        onToggleHamburgerMenu = {
                             isContextMenuOpen = false
-                            onSelectPointerMode(mode)
+                            isHamburgerMenuOpen = !isHamburgerMenuOpen
                         },
                         onExitPcMode = onRequestExitPcMode
                     )
 
-                    // 2. BODY: LEFT VERTICAL DOCK (52dp) + DESKTOP WORKSPACE
-                    Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        UbuntuLeftDock(
-                            tabs = tabs,
-                            activeTabId = currentTab?.id,
-                            faviconStates = faviconStates,
-                            isSplitScreen = isSplitScreen,
-                            isSensitivityOpen = isSensitivityOpen,
-                            cursorSensitivity = cursorSensitivity,
-                            onNewTab = {
-                                isWindowMinimized = false
-                                onNewTab(false)
-                            },
-                            onSelectTab = { tabId ->
-                                isWindowMinimized = false
-                                onSelectTab(tabId)
-                            },
-                            onOpenBookmarks = { onOpenLibrary(LibrarySection.BOOKMARKS) },
-                            onOpenDownloads = { onOpenLibrary(LibrarySection.DOWNLOADS) },
-                            onOpenHistory = { onOpenLibrary(LibrarySection.HISTORY) },
-                            onToggleSplitScreen = { isSplitScreen = !isSplitScreen },
-                            onOpenSettings = onOpenSettings,
-                            onToggleSensitivityPanel = {
-                                isApplicationsOpen = false
-                                isSensitivityOpen = !isSensitivityOpen
-                            }
-                        )
-
-                        // DESKTOP WINDOW AREA
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .padding(if (isWindowMaximized || !showWebContent) 0.dp else 10.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clip(RoundedCornerShape(if (isWindowMaximized) 0.dp else 10.dp))
-                                    .border(
-                                        width = if (isWindowMaximized) 0.dp else 1.dp,
-                                        color = if (isWindowMaximized) Color.Transparent else Color.White.copy(alpha = 0.16f),
-                                        shape = RoundedCornerShape(if (isWindowMaximized) 0.dp else 10.dp)
-                                    )
-                            ) {
-                                // Desktop Browser Window Frame
-                                UbuntuBrowserWindowChrome(
-                                    tabs = tabs,
-                                    activeTab = currentTab,
-                                    faviconStates = faviconStates,
-                                    isMaximized = isWindowMaximized,
-                                    isTerminalOpen = isTerminalOpen,
-                                    onSelectTab = { tabId ->
-                                        isWindowMinimized = false
-                                        onSelectTab(tabId)
-                                    },
-                                    onCloseTab = onCloseTab,
-                                    onNewTab = {
-                                        isWindowMinimized = false
-                                        onNewTab(false)
-                                    },
-                                    onMinimizeWindow = { isWindowMinimized = !isWindowMinimized },
-                                    onMaximizeWindow = {
-                                        isWindowMinimized = false
-                                        isWindowMaximized = !isWindowMaximized
-                                    },
-                                    onCloseWindow = {
-                                        if (currentTab != null && tabs.size > 1) {
-                                            onCloseTab(currentTab.id)
-                                        } else {
-                                            isWindowMinimized = true
-                                        }
-                                    },
-                                    onGoBack = { onGoBack() },
-                                    onGoForward = { onGoForward() },
-                                    onReloadOrStop = onReloadOrStop,
-                                    onGoHome = {
-                                        isWindowMinimized = false
-                                        onGoHome()
-                                    },
-                                    onAddressClick = {
-                                        isContextMenuOpen = false
-                                        isApplicationsOpen = false
-                                        isSensitivityOpen = false
-                                        isSearchOverlayOpen = true
-                                    },
-                                    onAddressLongPress = {
-                                        if (!currentTab?.url.isNullOrBlank()) {
-                                            isUrlLongPressSheetOpen = true
-                                        }
-                                    },
-                                    onToggleTerminal = { isTerminalOpen = !isTerminalOpen }
-                                )
-
-                                // Main Content + Optional Split-Screen Side Workspace
-                                Row(
+                    // 2. FULL-WIDTH LANDSCAPE CONTENT AREA (Zero Side Toolbar!)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    ) {
+                        if (showWebContent && currentTab != null) {
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                AndroidView(
                                     modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxWidth()
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxHeight()
-                                    ) {
-                                        if (showWebContent && currentTab != null) {
-                                            Box(modifier = Modifier.fillMaxSize()) {
-                                                AndroidView(
-                                                    modifier = Modifier
-                                                        .fillMaxSize()
-                                                        .testTag("pc_mode_geckoview_surface"),
-                                                    factory = { ctx ->
-                                                        GeckoView(ctx).also { gv ->
-                                                            attachedGeckoView = gv
-                                                            gv.setOnTouchListener { _, ev ->
-                                                                if (SyntheticPointerDispatch.isActive) {
-                                                                    false
-                                                                } else if (cursorEngine.mode == PcPointerMode.ADVANCE &&
-                                                                    !latestSearchOverlayOpen &&
-                                                                    !latestLongPressSheetOpen
-                                                                ) {
-                                                                    advanceRecognizer.onAndroidMotionEvent(ev)
-                                                                    true
-                                                                } else {
-                                                                    false
-                                                                }
-                                                            }
-                                                            GeckoViewAuthConfigurator.configureForAuthAndAutofill(gv, ctx)
-                                                            onAttachGeckoView(currentTab.id, gv)
-                                                        }
-                                                    },
-                                                    update = { gv ->
-                                                        attachedGeckoView = gv
-                                                        gv.setOnTouchListener { _, ev ->
-                                                            if (SyntheticPointerDispatch.isActive) {
-                                                                false
-                                                            } else if (cursorEngine.mode == PcPointerMode.ADVANCE &&
-                                                                !latestSearchOverlayOpen &&
-                                                                !latestLongPressSheetOpen
-                                                            ) {
-                                                                advanceRecognizer.onAndroidMotionEvent(ev)
-                                                                true
-                                                            } else {
-                                                                false
-                                                            }
-                                                        }
-                                                        GeckoViewAuthConfigurator.configureForAuthAndAutofill(gv, context)
-                                                        onAttachGeckoView(currentTab.id, gv)
-                                                    },
-                                                    onRelease = { gv ->
-                                                        gv.setOnTouchListener(null)
-                                                        if (attachedGeckoView === gv) attachedGeckoView = null
-                                                        GeckoViewAuthConfigurator.clearActivityContextDelegate(gv)
-                                                        onDetachGeckoView(gv)
-                                                    }
-                                                )
-
-                                                Box(
-                                                    modifier = Modifier
-                                                        .align(Alignment.TopCenter)
-                                                        .fillMaxWidth()
+                                        .fillMaxSize()
+                                        .testTag("pc_mode_geckoview_surface"),
+                                    factory = { ctx ->
+                                        GeckoView(ctx).also { gv ->
+                                            attachedGeckoView = gv
+                                            gv.setOnTouchListener { _, ev ->
+                                                if (SyntheticPointerDispatch.isActive) {
+                                                    false
+                                                } else if (cursorEngine.mode == PcPointerMode.ADVANCE &&
+                                                    !latestLongPressSheetOpen
                                                 ) {
-                                                    VeyraLoadingIndicator(
-                                                        progress = currentTab.progress,
-                                                        visible = currentTab.isLoading
-                                                    )
-                                                }
-
-                                                currentTab.errorState?.let { err ->
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .fillMaxSize()
-                                                            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.96f)),
-                                                        contentAlignment = Alignment.Center
-                                                    ) {
-                                                        VeyraErrorState(
-                                                            title = "Page Could Not Be Loaded",
-                                                            message = "${err.description}\n${err.failingUrl}",
-                                                            retryLabel = "Reload Page",
-                                                            onRetry = onReloadOrStop
-                                                        )
-                                                    }
+                                                    advanceRecognizer.onAndroidMotionEvent(ev)
+                                                    true
+                                                } else {
+                                                    false
                                                 }
                                             }
-                                        } else {
-                                            UbuntuDesktopHomeSurface(
-                                                preferences = preferences,
-                                                faviconStates = faviconStates,
-                                                isMinimizedNotice = isWindowMinimized,
-                                                onOpenUrl = { url ->
-                                                    isWindowMinimized = false
-                                                    onOpenUrl(url)
-                                                },
-                                                onOpenSearchBar = { isSearchOverlayOpen = true }
-                                            )
+                                            GeckoViewAuthConfigurator.configureForAuthAndAutofill(gv, ctx)
+                                            onAttachGeckoView(currentTab.id, gv)
                                         }
+                                    },
+                                    update = { gv ->
+                                        attachedGeckoView = gv
+                                        gv.setOnTouchListener { _, ev ->
+                                            if (SyntheticPointerDispatch.isActive) {
+                                                false
+                                            } else if (cursorEngine.mode == PcPointerMode.ADVANCE &&
+                                                !latestLongPressSheetOpen
+                                            ) {
+                                                advanceRecognizer.onAndroidMotionEvent(ev)
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        }
+                                        GeckoViewAuthConfigurator.configureForAuthAndAutofill(gv, context)
+                                        onAttachGeckoView(currentTab.id, gv)
+                                    },
+                                    onRelease = { gv ->
+                                        gv.setOnTouchListener(null)
+                                        if (attachedGeckoView === gv) attachedGeckoView = null
+                                        GeckoViewAuthConfigurator.clearActivityContextDelegate(gv)
+                                        onDetachGeckoView(gv)
                                     }
+                                )
 
-                                    if (isSplitScreen) {
-                                        UbuntuSplitWorkspacePane(
-                                            tabs = tabs,
-                                            activeTabId = currentTab?.id,
-                                            bookmarks = bookmarks,
-                                            faviconStates = faviconStates,
-                                            onSelectTab = {
-                                                isWindowMinimized = false
-                                                onSelectTab(it)
-                                            },
-                                            onOpenUrl = {
-                                                isWindowMinimized = false
-                                                onOpenUrl(it)
-                                            },
-                                            onCloseSplit = { isSplitScreen = false }
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .fillMaxWidth()
+                                ) {
+                                    VeyraLoadingIndicator(
+                                        progress = currentTab.progress,
+                                        visible = currentTab.isLoading
+                                    )
+                                }
+
+                                currentTab.errorState?.let { err ->
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.96f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        VeyraErrorState(
+                                            title = "Page Could Not Be Loaded",
+                                            message = "${err.description}\n${err.failingUrl}",
+                                            retryLabel = "Reload Page",
+                                            onRetry = onReloadOrStop
                                         )
                                     }
                                 }
-
-                                // Collapsible Xfce4 Terminal / DevTools Drawer
-                                AnimatedVisibility(visible = isTerminalOpen) {
-                                    XfceTerminalDevToolsPanel(
-                                        currentUrl = currentTab?.url.orEmpty(),
-                                        currentTitle = currentTab?.title.orEmpty(),
-                                        adBlockerSummary = adBlockerSummary,
-                                        viewportInfo = "1280px Desktop (${pointerMode.label} Pointer)",
-                                        onReload = onReloadOrStop,
-                                        onNavigateUrl = { url ->
-                                            isWindowMinimized = false
-                                            onSubmitUrl(url)
-                                        },
-                                        onClose = { isTerminalOpen = false }
-                                    )
-                                }
                             }
+                        } else {
+                            // Centered Desktop New Tab Home Page with Synced Search Bar
+                            DesktopNewTabHomePage(
+                                preferences = preferences,
+                                searchText = omniboxText,
+                                isSearchFocused = isHomeSearchFocused,
+                                searchFocusRequester = homeSearchFocusRequester,
+                                recentSearches = recentSearches,
+                                faviconStates = faviconStates,
+                                onSearchTextChange = { omniboxText = it },
+                                onSearchFocusChanged = { focused -> isHomeSearchFocused = focused },
+                                onSubmitSearch = ::submitQuery,
+                                onVoiceSearchClick = onVoiceSearchClick,
+                                onOpenUrl = { url ->
+                                    focusManager.clearFocus()
+                                    onOpenUrl(url)
+                                }
+                            )
                         }
+                    }
+
+                    // Collapsible DevTools Console Drawer
+                    AnimatedVisibility(visible = isTerminalOpen) {
+                        DesktopDevToolsDrawer(
+                            currentUrl = currentTab?.url.orEmpty(),
+                            currentTitle = currentTab?.title.orEmpty(),
+                            adBlockerSummary = adBlockerSummary,
+                            viewportInfo = "1280px Desktop (${pointerMode.label} Pointer)",
+                            onReload = onReloadOrStop,
+                            onNavigateUrl = ::submitQuery,
+                            onClose = { isTerminalOpen = false }
+                        )
                     }
                 }
 
-                // Inline Overlay Popups (Applications Launcher & Cursor Sensitivity Slider)
-                if (isApplicationsOpen) {
-                    ApplicationsLauncherMenu(
-                        isSplitScreen = isSplitScreen,
-                        isTerminalOpen = isTerminalOpen,
-                        onNewTab = {
-                            isWindowMinimized = false
-                            onNewTab(false)
+                // 3. FLOATING DESKTOP MODAL WINDOWS (zIndex = 99800f, always below Virtual Cursor)
+                DesktopFloatingModalContainer(
+                    visible = activeModal == DesktopModalType.SETTINGS || activeModal == DesktopModalType.MOUSE_SETTINGS,
+                    title = if (activeModal == DesktopModalType.MOUSE_SETTINGS) {
+                        "Mouse & Cursor Settings"
+                    } else {
+                        "VEYRA Desktop Settings"
+                    },
+                    subtitle = "Configure virtual mouse, search, privacy & desktop preferences",
+                    icon = if (activeModal == DesktopModalType.MOUSE_SETTINGS) Icons.Default.Mouse else Icons.Default.Settings,
+                    testTag = "pc_modal_settings",
+                    onDismiss = { activeModal = DesktopModalType.NONE }
+                ) {
+                    DesktopSettingsModalContent(
+                        initialSection = if (activeModal == DesktopModalType.MOUSE_SETTINGS) {
+                            DesktopSettingsSection.MOUSE_CURSOR
+                        } else {
+                            DesktopSettingsSection.MOUSE_CURSOR
                         },
-                        onNewPrivateTab = {
-                            isWindowMinimized = false
-                            onNewTab(true)
-                        },
-                        onOpenBookmarks = { onOpenLibrary(LibrarySection.BOOKMARKS) },
-                        onOpenDownloads = { onOpenLibrary(LibrarySection.DOWNLOADS) },
-                        onOpenHistory = { onOpenLibrary(LibrarySection.HISTORY) },
-                        onToggleSplitScreen = { isSplitScreen = !isSplitScreen },
-                        onToggleTerminal = { isTerminalOpen = !isTerminalOpen },
-                        onOpenSettings = onOpenSettings,
-                        onExitPcMode = onRequestExitPcMode,
-                        onDismiss = { isApplicationsOpen = false }
-                    )
-                }
-
-                if (isSensitivityOpen) {
-                    DockSensitivityPopover(
-                        cursorSensitivity = cursorSensitivity,
+                        preferences = preferences,
+                        adBlockerSummary = adBlockerSummary,
+                        onToggleVirtualMouse = onToggleVirtualMouse,
+                        onSelectPointerMode = onSelectPointerMode,
                         onSensitivityChanged = onCursorSensitivityChanged,
-                        onDismiss = { isSensitivityOpen = false }
+                        onCursorSizeChanged = onCursorSizeChanged,
+                        onSearchEngineSelected = onSearchEngineSelected,
+                        onThemeModeSelected = onThemeModeSelected,
+                        onTrackingProtectionChanged = onTrackingProtectionChanged,
+                        onHttpsOnlyChanged = onHttpsOnlyChanged,
+                        onPageZoomChanged = onPageZoomChanged,
+                        onClearCacheOnly = onClearCacheOnly,
+                        onRequestExitPcMode = {
+                            activeModal = DesktopModalType.NONE
+                            onRequestExitPcMode()
+                        }
                     )
                 }
 
-                // Right-Click Custom Context Menu smartly clamped inside viewport bounds
+                DesktopFloatingModalContainer(
+                    visible = activeModal == DesktopModalType.HISTORY,
+                    title = "Browsing History",
+                    subtitle = "${history.size} visited page${if (history.size == 1) "" else "s"}",
+                    icon = Icons.Default.History,
+                    testTag = "pc_modal_history",
+                    onDismiss = { activeModal = DesktopModalType.NONE }
+                ) {
+                    DesktopHistoryModalContent(
+                        history = history,
+                        faviconStates = faviconStates,
+                        onOpenUrl = { url ->
+                            activeModal = DesktopModalType.NONE
+                            onOpenUrl(url)
+                        },
+                        onDeleteHistory = onDeleteHistory,
+                        onClearAllHistory = onClearAllHistory
+                    )
+                }
+
+                DesktopFloatingModalContainer(
+                    visible = activeModal == DesktopModalType.DOWNLOADS,
+                    title = "Downloads",
+                    subtitle = "Saved files & active transfers",
+                    icon = Icons.Default.Download,
+                    testTag = "pc_modal_downloads",
+                    onDismiss = { activeModal = DesktopModalType.NONE }
+                ) {
+                    DesktopDownloadsModalContent(
+                        downloads = downloads,
+                        downloadProgress = downloadProgress,
+                        onOpenDownload = onOpenDownload,
+                        onShareDownload = onShareDownload,
+                        onPauseDownload = onPauseDownload,
+                        onResumeDownload = onResumeDownload,
+                        onRetryDownload = onRetryDownload,
+                        onDeleteDownload = onDeleteDownload,
+                        onOpenSystemDownloads = onOpenSystemDownloads
+                    )
+                }
+
+                DesktopFloatingModalContainer(
+                    visible = activeModal == DesktopModalType.SAVES,
+                    title = "Saves & Bookmarks",
+                    subtitle = "${bookmarks.size} saved item${if (bookmarks.size == 1) "" else "s"}",
+                    icon = Icons.Default.Bookmark,
+                    testTag = "pc_modal_saves",
+                    onDismiss = { activeModal = DesktopModalType.NONE }
+                ) {
+                    DesktopSavesModalContent(
+                        bookmarks = bookmarks,
+                        activeTab = currentTab,
+                        isCurrentBookmarked = isBookmarked,
+                        faviconStates = faviconStates,
+                        onToggleCurrentBookmark = onToggleBookmark,
+                        onOpenUrl = { url ->
+                            activeModal = DesktopModalType.NONE
+                            onOpenUrl(url)
+                        },
+                        onDeleteBookmark = onDeleteBookmark
+                    )
+                }
+
+                DesktopFloatingModalContainer(
+                    visible = activeModal == DesktopModalType.TABS,
+                    title = "Open Tabs",
+                    subtitle = "${tabs.size} desktop tab${if (tabs.size == 1) "" else "s"} active",
+                    icon = Icons.Default.Tab,
+                    testTag = "pc_modal_tabs",
+                    onDismiss = { activeModal = DesktopModalType.NONE }
+                ) {
+                    DesktopTabSwitcherModalContent(
+                        tabs = tabs,
+                        activeTabId = currentTab?.id,
+                        closedTabs = closedTabs,
+                        faviconStates = faviconStates,
+                        onSelectTab = { id ->
+                            activeModal = DesktopModalType.NONE
+                            onSelectTab(id)
+                        },
+                        onCloseTab = onCloseTab,
+                        onNewTab = { priv ->
+                            activeModal = DesktopModalType.NONE
+                            onNewTab(priv)
+                        },
+                        onRestoreLastClosedTab = {
+                            activeModal = DesktopModalType.NONE
+                            onRestoreLastClosedTab()
+                        }
+                    )
+                }
+
+                // 4. TOP-RIGHT FLOATING THREE-LINE HAMBURGER POPUP MENU (zIndex = 99860f)
+                DesktopHamburgerMenuPopup(
+                    visible = isHamburgerMenuOpen,
+                    tabCount = tabs.size,
+                    isTerminalOpen = isTerminalOpen,
+                    onNewTab = { onNewTab(false) },
+                    onNewPrivateTab = { onNewTab(true) },
+                    onOpenTabSwitcher = { activeModal = DesktopModalType.TABS },
+                    onOpenHistory = { activeModal = DesktopModalType.HISTORY },
+                    onOpenDownloads = { activeModal = DesktopModalType.DOWNLOADS },
+                    onOpenSavesBookmarks = { activeModal = DesktopModalType.SAVES },
+                    onToggleTerminal = { isTerminalOpen = !isTerminalOpen },
+                    onOpenMouseSettings = { activeModal = DesktopModalType.MOUSE_SETTINGS },
+                    onOpenSettings = { activeModal = DesktopModalType.SETTINGS },
+                    onExitPcMode = onRequestExitPcMode,
+                    onDismiss = { isHamburgerMenuOpen = false }
+                )
+
+                // 5. RIGHT-CLICK CUSTOM CONTEXT MENU (zIndex = 99950f)
                 if (isContextMenuOpen) {
                     PcContextMenuPopup(
                         cursorPosPx = cursorEngine.pos,
@@ -681,30 +776,25 @@ fun UbuntuDesktopShell(
                                 PcModeInputEngine.dispatchCtrlShortcutToGecko(gv, KeyEvent.KEYCODE_V)
                                 Toast.makeText(context, "Pasted into page", Toast.LENGTH_SHORT).show()
                             } else if (clipText.isNotEmpty()) {
-                                isWindowMinimized = false
-                                onSubmitUrl(clipText)
+                                submitQuery(clipText)
                             } else {
                                 Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
                             }
                         },
-                        onOpenNewTab = {
-                            isWindowMinimized = false
-                            onNewTab(false)
-                        },
+                        onOpenNewTab = { onNewTab(false) },
                         onInspect = { isTerminalOpen = !isTerminalOpen },
                         onDismiss = { isContextMenuOpen = false }
                     )
                 }
 
-                // Mode 2 (Classic): Floating Glassmorphic Virtual Trackpad Widget
+                // 6. CLASSIC MODE FLOATING TRACKPAD WIDGET (zIndex = 99900f)
                 if (pointerMode == PcPointerMode.CLASSIC) {
                     VirtualTrackpadWidget(
                         cursorEngine = cursorEngine,
                         containerWidthPx = containerWidthPx,
                         containerHeightPx = containerHeightPx,
                         onOpenContextMenu = {
-                            isApplicationsOpen = false
-                            isSensitivityOpen = false
+                            isHamburgerMenuOpen = false
                             isContextMenuOpen = !isContextMenuOpen
                         },
                         onMinimizeToNormal = {
@@ -714,36 +804,10 @@ fun UbuntuDesktopShell(
                     )
                 }
 
-                // Mode 2 (Classic) & Mode 3 (Advance): Hardware-Accelerated 60fps Virtual Arrow Pointer
+                // 7. HARDWARE-ACCELERATED 60FPS VIRTUAL MOUSE CURSOR (zIndex = 2147483647f — ALWAYS TOPMOST!)
                 VirtualMouseCursorOverlay(
                     cursorEngine = cursorEngine,
                     visible = pointerMode != PcPointerMode.NORMAL
-                )
-            }
-
-            // Chrome-Style Full-Screen Search / URL Edit Overlay
-            AnimatedVisibility(
-                visible = isSearchOverlayOpen,
-                enter = fadeIn(),
-                exit = fadeOut()
-            ) {
-                ChromeStyleUrlSearchOverlay(
-                    currentUrl = currentTab?.url.orEmpty(),
-                    currentTitle = currentTab?.title.orEmpty(),
-                    isPrivate = currentTab?.isIncognito == true,
-                    searchEngineName = preferences.searchEngine.displayName,
-                    recentSearches = recentSearches,
-                    history = history,
-                    bookmarks = bookmarks,
-                    faviconStates = faviconStates,
-                    onSubmitQueryOrUrl = { query ->
-                        isWindowMinimized = false
-                        onSubmitUrl(query)
-                    },
-                    onVoiceSearchClick = onVoiceSearchClick,
-                    onRemoveRecentSearch = onRemoveRecentSearch,
-                    onClearRecentSearches = onClearRecentSearches,
-                    onDismiss = { isSearchOverlayOpen = false }
                 )
             }
         }
@@ -769,132 +833,207 @@ fun UbuntuDesktopShell(
     }
 }
 
+/**
+ * Desktop Chrome / Edge style centered New Tab Home Page featuring a prominent Search Bar
+ * right below the VEYRA logo/header that syncs live with the top URL address bar.
+ */
 @Composable
-private fun UbuntuSplitWorkspacePane(
-    tabs: List<BrowserTab>,
-    activeTabId: String?,
-    bookmarks: List<BookmarkEntity>,
+private fun DesktopNewTabHomePage(
+    preferences: BrowserPreferences,
+    searchText: String,
+    isSearchFocused: Boolean,
+    searchFocusRequester: FocusRequester,
+    recentSearches: List<String>,
     faviconStates: Map<String, FaviconState>,
-    onSelectTab: (String) -> Unit,
-    onOpenUrl: (String) -> Unit,
-    onCloseSplit: () -> Unit
+    onSearchTextChange: (String) -> Unit,
+    onSearchFocusChanged: (Boolean) -> Unit,
+    onSubmitSearch: (String) -> Unit,
+    onVoiceSearchClick: () -> Unit,
+    onOpenUrl: (String) -> Unit
 ) {
-    Surface(
-        color = Color(0xFF17171E),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+    Column(
         modifier = Modifier
-            .width(240.dp)
-            .fillMaxHeight()
-            .testTag("pc_mode_split_pane")
+            .fillMaxSize()
+            .padding(horizontal = 32.dp, vertical = 18.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(28.dp)
-                    .background(Color(0xFF23232D))
-                    .padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
+        Spacer(Modifier.height(4.dp))
+
+        // Centered Brand Logo & Header
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            VeyraLogoMark(size = 40.dp, cornerRadius = 12.dp, showBorder = true)
+            Column {
                 Text(
-                    text = "Split Workspace",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    text = "VEYRA Browser",
+                    style = MaterialTheme.typography.headlineSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 22.sp
+                    ),
                     color = Color.White
                 )
-                Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = "Close split pane",
-                    tint = Color.White.copy(alpha = 0.78f),
-                    modifier = Modifier
-                        .size(14.dp)
-                        .clickable(onClick = onCloseSplit)
+                Text(
+                    text = "Desktop Mode • ${preferences.searchEngine.displayName} Search",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.58f)
                 )
             }
-            HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
-            LazyColumn(
+        }
+
+        // Centered Desktop Search Bar (synced live with Top URL Address Bar)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 560.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = Color(0xFF1A1E29),
+                border = BorderStroke(
+                    width = if (isSearchFocused) 1.5.dp else 1.dp,
+                    color = if (isSearchFocused) DesktopAccentBlue else Color.White.copy(alpha = 0.18f)
+                ),
+                shadowElevation = 10.dp,
                 modifier = Modifier
-                    .weight(1f)
-                    .padding(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .fillMaxWidth()
+                    .height(46.dp)
+                    .pcCursorHoverHighlight(Color.White.copy(alpha = 0.06f), RoundedCornerShape(24.dp))
+                    .clickable { searchFocusRequester.requestFocus() }
+                    .testTag("pc_mode_home_search_bar")
             ) {
-                item {
-                    Text(
-                        text = "OPEN TABS (${tabs.size})",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        color = UbuntuOrange,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = "Search indicator",
+                        tint = DesktopAccentBlue,
+                        modifier = Modifier.size(20.dp)
                     )
-                }
-                items(tabs, key = { "split_tab_${it.id}" }) { tab ->
-                    val isSelected = tab.id == activeTabId
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (isSelected) UbuntuOrange.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.05f))
-                            .clickable { onSelectTab(tab.id) }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        val domainKey = FaviconDomainKey.normalize(tab.url)
-                        if (tab.url.isNotBlank() && !tab.isHomePage) {
-                            VeyraFaviconIcon(
-                                siteUrl = tab.url,
-                                siteTitle = tab.title,
-                                faviconState = domainKey?.let { faviconStates[it] },
-                                size = 16.dp,
-                                iconPadding = 2.dp,
-                                cornerRadius = 4.dp
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (searchText.isEmpty()) {
+                            Text(
+                                text = "Search the web or enter URL",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White.copy(alpha = 0.50f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                        } else {
-                            VeyraLogoMark(size = 16.dp, cornerRadius = 4.dp, showBorder = false)
                         }
-                        Text(
-                            text = tab.title.ifBlank { "New Tab" },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                if (bookmarks.isNotEmpty()) {
-                    item {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "QUICK BOOKMARKS",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = UbuntuOrange,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                        )
-                    }
-                    items(bookmarks.take(12), key = { "split_bm_${it.id}" }) { bm ->
-                        val domainKey = FaviconDomainKey.normalize(bm.url)
-                        Row(
+                        BasicTextField(
+                            value = searchText,
+                            onValueChange = onSearchTextChange,
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = Color.White),
+                            cursorBrush = SolidColor(DesktopAccentBlue),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = { onSubmitSearch(searchText) }
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color.White.copy(alpha = 0.04f))
-                                .clickable { onOpenUrl(bm.url) }
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                .focusRequester(searchFocusRequester)
+                                .onFocusChanged { onSearchFocusChanged(it.isFocused) }
+                                .testTag("pc_mode_home_search_input")
+                        )
+                    }
+                    if (searchText.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .pcCursorHoverHighlight(Color.White.copy(alpha = 0.16f), CircleShape)
+                                .clickable { onSearchTextChange("") },
+                            contentAlignment = Alignment.Center
                         ) {
-                            VeyraFaviconIcon(
-                                siteUrl = bm.url,
-                                siteTitle = bm.title,
-                                faviconState = domainKey?.let { faviconStates[it] },
-                                fallbackIconUrl = bm.faviconUrl,
-                                size = 16.dp,
-                                iconPadding = 2.dp,
-                                cornerRadius = 4.dp
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Clear search",
+                                tint = Color.White.copy(alpha = 0.72f),
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(DesktopAccentBlue)
+                                .clickable { onSubmitSearch(searchText) }
+                                .testTag("pc_mode_home_search_submit"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                contentDescription = "Go",
+                                tint = Color(0xFF0A1420),
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .pcCursorHoverHighlight(Color.White.copy(alpha = 0.14f), CircleShape)
+                                .clickable(onClick = onVoiceSearchClick)
+                                .testTag("pc_mode_home_voice_search"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Mic,
+                                contentDescription = "Voice search",
+                                tint = Color.White.copy(alpha = 0.76f),
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Compact recent search chips when focused or typing
+            val suggestions = remember(searchText, recentSearches) {
+                val q = searchText.trim().lowercase()
+                if (q.isEmpty()) recentSearches.take(4)
+                else recentSearches.filter { it.lowercase().contains(q) }.take(4)
+            }
+            if (isSearchFocused && suggestions.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    suggestions.forEach { query ->
+                        val shape = RoundedCornerShape(14.dp)
+                        Row(
+                            modifier = Modifier
+                                .clip(shape)
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .border(1.dp, Color.White.copy(alpha = 0.12f), shape)
+                                .pcCursorHoverHighlight(Color.White.copy(alpha = 0.16f), shape)
+                                .clickable { onSubmitSearch(query) }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.History,
+                                contentDescription = null,
+                                tint = DesktopAccentBlue,
+                                modifier = Modifier.size(12.dp)
                             )
                             Text(
-                                text = bm.title.ifBlank { bm.url },
+                                text = query,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.9f),
+                                color = Color.White.copy(alpha = 0.88f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -903,75 +1042,28 @@ private fun UbuntuSplitWorkspacePane(
                 }
             }
         }
-    }
-}
 
-@Composable
-private fun UbuntuDesktopHomeSurface(
-    preferences: BrowserPreferences,
-    faviconStates: Map<String, FaviconState>,
-    isMinimizedNotice: Boolean,
-    onOpenUrl: (String) -> Unit,
-    onOpenSearchBar: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 24.dp, vertical = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                VeyraLogoMark(size = 34.dp, cornerRadius = 10.dp, showBorder = true)
-                Column {
-                    Text(
-                        text = if (isMinimizedNotice) "Ubuntu Xfce Desktop" else "VEYRA Desktop Workspace",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = Color.White
-                    )
-                    Text(
-                        text = "1280px Desktop Simulation • GeckoView Engine • 60fps Virtual Mouse Engine",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.72f)
-                    )
-                }
-            }
-            Surface(
-                onClick = onOpenSearchBar,
-                shape = RoundedCornerShape(18.dp),
-                color = Color.White.copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f))
-            ) {
-                Text(
-                    text = "Search or Enter Desktop URL…",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color.White,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                )
-            }
-        }
-
+        // Centered Desktop Speed Dial Shortcuts Grid
         LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = 108.dp),
-            modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            modifier = Modifier
+                .weight(1f)
+                .widthIn(max = 680.dp)
+                .fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             items(preferences.customShortcuts, key = { it.url }) { shortcut ->
                 val domainKey = FaviconDomainKey.normalize(shortcut.url)
+                val cardShape = RoundedCornerShape(14.dp)
                 Surface(
                     onClick = { onOpenUrl(shortcut.url) },
-                    shape = RoundedCornerShape(14.dp),
-                    color = Color.Black.copy(alpha = 0.24f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
-                    modifier = Modifier.height(94.dp)
+                    shape = cardShape,
+                    color = Color.White.copy(alpha = 0.05f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+                    modifier = Modifier
+                        .height(88.dp)
+                        .pcCursorHoverHighlight(Color.White.copy(alpha = 0.13f), cardShape)
                 ) {
                     Column(
                         modifier = Modifier
@@ -985,7 +1077,7 @@ private fun UbuntuDesktopHomeSurface(
                             siteTitle = shortcut.title,
                             faviconState = domainKey?.let { faviconStates[it] },
                             fallbackIconUrl = shortcut.faviconUrl,
-                            size = 38.dp,
+                            size = 36.dp,
                             iconPadding = 6.dp,
                             cornerRadius = 10.dp
                         )
@@ -993,7 +1085,7 @@ private fun UbuntuDesktopHomeSurface(
                         Text(
                             text = shortcut.title,
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color.White,
+                            color = Color.White.copy(alpha = 0.90f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center
@@ -1006,7 +1098,7 @@ private fun UbuntuDesktopHomeSurface(
 }
 
 @Composable
-private fun XfceTerminalDevToolsPanel(
+private fun DesktopDevToolsDrawer(
     currentUrl: String,
     currentTitle: String,
     adBlockerSummary: String,
@@ -1019,10 +1111,10 @@ private fun XfceTerminalDevToolsPanel(
     var terminalLog by remember(currentUrl, viewportInfo) {
         mutableStateOf(
             listOf(
-                "veyra@ubuntu-xfce:~$ session status",
+                "veyra@desktop:~$ session status",
                 "  viewport : $viewportInfo",
                 "  adblock  : $adBlockerSummary",
-                "  page     : ${currentTitle.ifBlank { "Desktop" }} (${currentUrl.ifBlank { "about:home" }})",
+                "  page     : ${currentTitle.ifBlank { "New Tab" }} (${currentUrl.ifBlank { "about:home" }})",
                 "  commands : help | reload | open <url> | clear"
             )
         )
@@ -1034,39 +1126,39 @@ private fun XfceTerminalDevToolsPanel(
         cmdInput = ""
         val lower = trimmed.lowercase()
         when {
-            lower == "clear" -> terminalLog = listOf("veyra@ubuntu-xfce:~$ # cleared")
+            lower == "clear" -> terminalLog = listOf("veyra@desktop:~$ # cleared")
             lower == "reload" -> {
-                terminalLog = terminalLog + "veyra@ubuntu-xfce:~$ reload" + "  Reloading active GeckoSession..."
+                terminalLog = terminalLog + "veyra@desktop:~$ reload" + "  Reloading active GeckoSession..."
                 onReload()
             }
             lower == "help" -> {
-                terminalLog = terminalLog + "veyra@ubuntu-xfce:~$ help" +
+                terminalLog = terminalLog + "veyra@desktop:~$ help" +
                     "  Available: help, reload, open <url>, status, clear"
             }
             lower == "status" -> {
-                terminalLog = terminalLog + "veyra@ubuntu-xfce:~$ status" +
+                terminalLog = terminalLog + "veyra@desktop:~$ status" +
                     "  URL=$currentUrl | Viewport=$viewportInfo | AdBlock=$adBlockerSummary"
             }
             lower.startsWith("open ") -> {
                 val target = trimmed.removePrefix("open ").removePrefix("OPEN ").trim()
                 if (target.isNotEmpty()) {
-                    terminalLog = terminalLog + "veyra@ubuntu-xfce:~$ open $target"
+                    terminalLog = terminalLog + "veyra@desktop:~$ open $target"
                     onNavigateUrl(target)
                 }
             }
             else -> {
-                terminalLog = terminalLog + "veyra@ubuntu-xfce:~$ $trimmed" +
+                terminalLog = terminalLog + "veyra@desktop:~$ $trimmed" +
                     "  Unknown command. Type 'help' or 'open <url>'."
             }
         }
     }
 
     Surface(
-        color = Color(0xFF130B14),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+        color = Color(0xFF10131C),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
         modifier = Modifier
             .fillMaxWidth()
-            .height(126.dp)
+            .height(124.dp)
             .testTag("pc_mode_terminal_panel")
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -1074,22 +1166,22 @@ private fun XfceTerminalDevToolsPanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(24.dp)
-                    .background(Color(0xFF261425))
+                    .background(Color(0xFF1A1F2C))
                     .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "xfce4-terminal • VEYRA DevTools",
+                    text = "VEYRA DevTools Console",
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontFamily = JetBrainsMonoFamily,
                         fontSize = 10.5.sp
                     ),
-                    color = Color(0xFFE0E0E0)
+                    color = Color(0xFFE0E6F2)
                 )
                 Icon(
                     imageVector = Icons.Default.Close,
-                    contentDescription = "Close terminal",
+                    contentDescription = "Close DevTools",
                     tint = Color.White.copy(alpha = 0.78f),
                     modifier = Modifier
                         .size(14.dp)
@@ -1118,17 +1210,17 @@ private fun XfceTerminalDevToolsPanel(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF1A101B))
+                    .background(Color(0xFF141824))
                     .padding(horizontal = 10.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "veyra@xfce:~$ ",
+                    text = "veyra@desktop:~$ ",
                     style = MaterialTheme.typography.bodySmall.copy(
                         fontFamily = JetBrainsMonoFamily,
                         fontSize = 11.sp
                     ),
-                    color = UbuntuOrange
+                    color = DesktopAccentBlue
                 )
                 BasicTextField(
                     value = cmdInput,
@@ -1139,7 +1231,7 @@ private fun XfceTerminalDevToolsPanel(
                         fontSize = 11.sp,
                         color = Color.White
                     ),
-                    cursorBrush = SolidColor(UbuntuOrange),
+                    cursorBrush = SolidColor(DesktopAccentBlue),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = { executeCommand(cmdInput) }),
                     modifier = Modifier.weight(1f)

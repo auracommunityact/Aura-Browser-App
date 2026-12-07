@@ -127,12 +127,16 @@ class VeyraPcModeAndSettingsSearchTest {
 
         PcModeStore.setPointerMode(context, PcPointerMode.ADVANCE)
         assertEquals(PcPointerMode.ADVANCE, PcModeStore.getPointerMode(context))
+        assertEquals(PcPointerMode.ADVANCE, PcModeStore.getLastActiveVirtualPointerMode(context))
 
         PcModeStore.setPointerMode(context, PcPointerMode.NORMAL)
         assertEquals(PcPointerMode.NORMAL, PcModeStore.getPointerMode(context))
+        // Toggling Virtual Mouse OFF must still remember ADVANCE as last active virtual mode
+        assertEquals(PcPointerMode.ADVANCE, PcModeStore.getLastActiveVirtualPointerMode(context))
 
         PcModeStore.setPointerMode(context, PcPointerMode.CLASSIC)
         assertEquals(PcPointerMode.CLASSIC, PcModeStore.getPointerMode(context))
+        assertEquals(PcPointerMode.CLASSIC, PcModeStore.getLastActiveVirtualPointerMode(context))
 
         PcModeStore.setCursorSensitivity(context, 0.1f)
         assertEquals(PcModeStore.MIN_SENSITIVITY, PcModeStore.getCursorSensitivity(context), 0.001f)
@@ -142,6 +146,15 @@ class VeyraPcModeAndSettingsSearchTest {
 
         PcModeStore.setCursorSensitivity(context, 2.25f)
         assertEquals(2.25f, PcModeStore.getCursorSensitivity(context), 0.001f)
+
+        PcModeStore.setCursorSize(context, 0.2f)
+        assertEquals(PcModeStore.MIN_CURSOR_SIZE, PcModeStore.getCursorSize(context), 0.001f)
+
+        PcModeStore.setCursorSize(context, 5.0f)
+        assertEquals(PcModeStore.MAX_CURSOR_SIZE, PcModeStore.getCursorSize(context), 0.001f)
+
+        PcModeStore.setCursorSize(context, 1.35f)
+        assertEquals(1.35f, PcModeStore.getCursorSize(context), 0.001f)
     }
 
     @Test

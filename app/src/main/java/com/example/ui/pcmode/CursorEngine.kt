@@ -2,14 +2,26 @@ package com.example.ui.pcmode
 
 import android.os.SystemClock
 import android.view.View
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.unit.dp
 import com.example.settings.PcModeStore
 import com.example.settings.PcPointerMode
 import org.mozilla.geckoview.GeckoView
@@ -27,7 +39,8 @@ import kotlin.math.hypot
 @Stable
 class CursorEngineController(
     initialMode: PcPointerMode = PcPointerMode.CLASSIC,
-    initialSensitivity: Float = PcModeStore.DEFAULT_SENSITIVITY
+    initialSensitivity: Float = PcModeStore.DEFAULT_SENSITIVITY,
+    initialCursorSize: Float = PcModeStore.DEFAULT_CURSOR_SIZE
 ) {
     var mode by mutableStateOf(initialMode)
         private set
@@ -37,6 +50,11 @@ class CursorEngineController(
 
     var sensitivity by mutableFloatStateOf(
         initialSensitivity.coerceIn(PcModeStore.MIN_SENSITIVITY, PcModeStore.MAX_SENSITIVITY)
+    )
+        private set
+
+    var cursorSize by mutableFloatStateOf(
+        initialCursorSize.coerceIn(PcModeStore.MIN_CURSOR_SIZE, PcModeStore.MAX_CURSOR_SIZE)
     )
         private set
 
@@ -65,7 +83,11 @@ class CursorEngineController(
     private var isViewportOccludedRef: Boolean = false
     private var lastHoverDispatchMs: Long = 0L
 
-    fun syncConfig(newMode: PcPointerMode, newSensitivity: Float) {
+    fun syncConfig(
+        newMode: PcPointerMode,
+        newSensitivity: Float,
+        newCursorSize: Float = cursorSize
+    ) {
         if (mode != newMode) {
             if (isDragging) {
                 cancelDrag()
@@ -74,6 +96,16 @@ class CursorEngineController(
             mode = newMode
         }
         sensitivity = newSensitivity.coerceIn(PcModeStore.MIN_SENSITIVITY, PcModeStore.MAX_SENSITIVITY)
+        cursorSize = newCursorSize.coerceIn(PcModeStore.MIN_CURSOR_SIZE, PcModeStore.MAX_CURSOR_SIZE)
+    }
+
+    /**
+     * Returns true when the virtual mouse cursor is visible and hovering directly inside [boundsInRoot].
+     */
+    fun isHoveringRect(left: Float, top: Float, right: Float, bottom: Float): Boolean {
+        if (mode == PcPointerMode.NORMAL) return false
+        val p = pos
+        return p.x in left..right && p.y in top..bottom
     }
 
     fun syncHostTargets(
@@ -274,3 +306,40 @@ class CursorEngineController(
 }
 
 val LocalCursorEngine = compositionLocalOf<CursorEngineController?> { null }
+
+/**
+ * Lightweight 60fps-safe hover highlight for Desktop PC Mode buttons, menu items, and modal rows.
+ * Uses [androidx.compose.runtime.derivedStateOf] so each element only recomposes when its own
+ * hover state flips between false and true.
+ */
+@Composable
+fun Modifier.pcCursorHoverHighlight(
+    hoverColor: Color = Color.White.copy(alpha = 0.13f),
+    shape: Shape = RoundedCornerShape(8.dp)
+): Modifier {
+    val engine = LocalCursorEngine.current ?: return this
+    var rectBounds by remember { mutableStateOf<Rect?>(null) }
+    val hovered by remember(engine) {
+        derivedStateOf {
+            val r = rectBounds ?: return@derivedStateOf false
+            engine.isHoveringRect(r.left, r.top, r.right, r.bottom)
+        }
+    }
+    return this
+        .onGloballyPositioned { coords ->
+            val p = coords.positionInRoot()
+            rectBounds = Rect(
+                left = p.x,
+                top = p.y,
+                right = p.x + coords.size.width,
+                bottom = p.y + coords.size.height
+            )
+        }
+        .then(
+            if (hovered) {
+                Modifier.background(hoverColor, shape)
+            } else {
+                Modifier
+            }
+        )
+}

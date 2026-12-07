@@ -1,5 +1,11 @@
 package com.example.ui.pcmode
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -10,10 +16,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,53 +26,57 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.BatteryFull
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CropSquare
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.Minimize
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.VerticalSplit
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -78,516 +86,108 @@ import com.example.designsystem.VeyraFaviconIcon
 import com.example.designsystem.VeyraLogoMark
 import com.example.favicons.FaviconDomainKey
 import com.example.favicons.FaviconState
-import com.example.settings.PcModeStore
 import com.example.settings.PcPointerMode
 import com.example.tabs.BrowserTab
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.VeyraSuccessGreen
 import com.example.ui.theme.VeyraWarningAmber
-import java.util.Locale
-import kotlin.math.roundToInt
 
-internal val XfceTopBarBg = Color(0xE61E1E24)
-internal val XfceWindowHeaderBg = Color(0xFF23232B)
-internal val XfceNavBarBg = Color(0xFF1A1A22)
-
-/**
- * Top System Panel (`30.dp` height, `#E61E1E24`):
- * - Left: 'Applications' menu button, active page/window title, Pointer Mode Quick-Switcher (Normal | Classic | Advance).
- * - Right: Wi-Fi/Network icon, Battery status, Live Digital Clock, and red Exit PC Mode power icon.
- */
-@Composable
-fun UbuntuTopSystemPanel(
-    windowTitle: String,
-    isPrivate: Boolean,
-    pointerMode: PcPointerMode,
-    isApplicationsOpen: Boolean,
-    isNetworkOnline: Boolean,
-    batteryPercent: Int,
-    timeLabel: String,
-    onToggleApplicationsMenu: () -> Unit,
-    onSelectPointerMode: (PcPointerMode) -> Unit,
-    onExitPcMode: () -> Unit
-) {
-    Surface(
-        color = XfceTopBarBg,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(30.dp)
-            .testTag("pc_mode_top_panel")
-    ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                // Applications Menu Button
-                Surface(
-                    onClick = onToggleApplicationsMenu,
-                    shape = RoundedCornerShape(6.dp),
-                    color = if (isApplicationsOpen) UbuntuOrange else Color.White.copy(alpha = 0.09f),
-                    border = BorderStroke(
-                        1.dp,
-                        if (isApplicationsOpen) UbuntuOrange else Color.White.copy(alpha = 0.14f)
-                    ),
-                    modifier = Modifier
-                        .height(22.dp)
-                        .testTag("pc_mode_applications_button")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Apps,
-                            contentDescription = "Applications menu",
-                            tint = Color.White,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Text(
-                            text = "Applications",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            color = Color.White
-                        )
-                    }
-                }
-
-                // Active Window Title
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(if (isPrivate) Color(0xFFBA68C8) else UbuntuOrange)
-                    )
-                    Text(
-                        text = windowTitle,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium
-                        ),
-                        color = Color.White.copy(alpha = 0.90f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                // 3-Tier Pointer Mode Quick-Switcher (Normal | Classic | Advance)
-                Row(
-                    modifier = Modifier
-                        .height(22.dp)
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(Color.White.copy(alpha = 0.08f))
-                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(7.dp))
-                        .padding(2.dp)
-                        .testTag("pc_mode_pointer_switcher"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Mouse,
-                        contentDescription = "Pointer mode switcher",
-                        tint = Color.White.copy(alpha = 0.72f),
-                        modifier = Modifier
-                            .padding(start = 3.dp, end = 2.dp)
-                            .size(11.dp)
-                    )
-                    PcPointerMode.entries.forEach { mode ->
-                        val selected = mode == pointerMode
-                        Box(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(if (selected) UbuntuOrange else Color.Transparent)
-                                .clickable { onSelectPointerMode(mode) }
-                                .padding(horizontal = 7.dp)
-                                .testTag("pc_pointer_mode_${mode.storageKey}"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = mode.label,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                ),
-                                color = if (selected) Color.White else Color.White.copy(alpha = 0.75f)
-                            )
-                        }
-                    }
-                }
-
-                // System Status Tray: Wi-Fi, Battery, Clock, Exit PC Mode Power Button
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp)
-                ) {
-                    Icon(
-                        imageVector = if (isNetworkOnline) Icons.Default.Wifi else Icons.Default.WifiOff,
-                        contentDescription = if (isNetworkOnline) "Network connected" else "Network offline",
-                        tint = if (isNetworkOnline) Color(0xFF7BE8A6) else VeyraWarningAmber,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    if (batteryPercent in 0..100) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (batteryPercent <= 15) Icons.Default.BatteryAlert else Icons.Default.BatteryFull,
-                                contentDescription = "Battery $batteryPercent%",
-                                tint = if (batteryPercent <= 15) VeyraWarningAmber else Color.White.copy(alpha = 0.85f),
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                text = "$batteryPercent%",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                color = Color.White.copy(alpha = 0.88f)
-                            )
-                        }
-                    }
-                    Text(
-                        text = timeLabel,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            fontFamily = JetBrainsMonoFamily
-                        ),
-                        color = Color.White
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(21.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFFD32F2F))
-                            .border(1.dp, Color(0xFFFF8A80).copy(alpha = 0.65f), CircleShape)
-                            .clickable(onClick = onExitPcMode)
-                            .testTag("pc_mode_top_exit_power"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PowerSettingsNew,
-                            contentDescription = stringResource(R.string.pc_mode_exit_button),
-                            tint = Color.White,
-                            modifier = Modifier.size(12.dp)
-                        )
-                    }
-                }
-            }
-            HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
-        }
-    }
-}
+internal val DesktopTabStripBg = Color(0xFF14161D)
+internal val DesktopToolbarBg = Color(0xFF1E212B)
+internal val DesktopOmniboxBg = Color(0xFF11131A)
+internal val DesktopPopupBg = Color(0xFA1B1E28)
+internal val DesktopAccentBlue = Color(0xFF38BDF8)
 
 /**
- * Ubuntu-style Left Vertical Dock (`52.dp` width) with New Tab, running tab favicons,
- * Bookmarks Manager, Downloads, History, Split-Screen toggle, Settings, and Cursor Sensitivity control.
- */
-@Composable
-fun UbuntuLeftDock(
-    tabs: List<BrowserTab>,
-    activeTabId: String?,
-    faviconStates: Map<String, FaviconState>,
-    isSplitScreen: Boolean,
-    isSensitivityOpen: Boolean,
-    cursorSensitivity: Float,
-    onNewTab: () -> Unit,
-    onSelectTab: (String) -> Unit,
-    onOpenBookmarks: () -> Unit,
-    onOpenDownloads: () -> Unit,
-    onOpenHistory: () -> Unit,
-    onToggleSplitScreen: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onToggleSensitivityPanel: () -> Unit
-) {
-    Surface(
-        color = Color(0xE62C001E),
-        modifier = Modifier
-            .width(52.dp)
-            .fillMaxHeight()
-            .testTag("pc_mode_left_dock")
-    ) {
-        Row(modifier = Modifier.fillMaxSize()) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .padding(vertical = 7.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(7.dp)
-            ) {
-                DockActionButton(
-                    icon = Icons.Default.Add,
-                    contentDescription = "New Tab",
-                    tint = Color.White,
-                    bgColor = UbuntuOrange,
-                    isActive = false,
-                    onClick = onNewTab,
-                    testTag = "pc_dock_new_tab"
-                )
-
-                HorizontalDivider(
-                    color = Color.White.copy(alpha = 0.14f),
-                    modifier = Modifier.padding(horizontal = 10.dp)
-                )
-
-                // Open Tab App Icons
-                LazyColumn(
-                    modifier = Modifier.weight(1f),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(7.dp),
-                    contentPadding = PaddingValues(vertical = 2.dp)
-                ) {
-                    items(tabs, key = { it.id }) { tab ->
-                        val isActive = tab.id == activeTabId
-                        val domainKey = FaviconDomainKey.normalize(tab.url)
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(
-                                    if (isActive) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.05f)
-                                )
-                                .border(
-                                    width = if (isActive) 1.5.dp else 0.dp,
-                                    color = if (isActive) UbuntuOrange else Color.Transparent,
-                                    shape = RoundedCornerShape(10.dp)
-                                )
-                                .clickable { onSelectTab(tab.id) }
-                                .testTag("pc_dock_tab_${tab.id}"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (tab.url.isNotBlank() && !tab.isHomePage) {
-                                VeyraFaviconIcon(
-                                    siteUrl = tab.url,
-                                    siteTitle = tab.title,
-                                    faviconState = domainKey?.let { faviconStates[it] },
-                                    size = 26.dp,
-                                    iconPadding = 3.dp,
-                                    cornerRadius = 7.dp
-                                )
-                            } else {
-                                VeyraLogoMark(size = 24.dp, cornerRadius = 7.dp, showBorder = false)
-                            }
-                            if (isActive) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.CenterStart)
-                                        .width(3.dp)
-                                        .height(14.dp)
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(UbuntuOrange)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                HorizontalDivider(
-                    color = Color.White.copy(alpha = 0.14f),
-                    modifier = Modifier.padding(horizontal = 10.dp)
-                )
-
-                DockActionButton(
-                    icon = Icons.Default.Bookmark,
-                    contentDescription = "Bookmarks Manager",
-                    tint = Color.White.copy(alpha = 0.92f),
-                    bgColor = Color.White.copy(alpha = 0.08f),
-                    isActive = false,
-                    onClick = onOpenBookmarks,
-                    testTag = "pc_dock_bookmarks"
-                )
-                DockActionButton(
-                    icon = Icons.Default.Download,
-                    contentDescription = "Downloads",
-                    tint = Color.White.copy(alpha = 0.92f),
-                    bgColor = Color.White.copy(alpha = 0.08f),
-                    isActive = false,
-                    onClick = onOpenDownloads,
-                    testTag = "pc_dock_downloads"
-                )
-                DockActionButton(
-                    icon = Icons.Default.History,
-                    contentDescription = "History",
-                    tint = Color.White.copy(alpha = 0.92f),
-                    bgColor = Color.White.copy(alpha = 0.08f),
-                    isActive = false,
-                    onClick = onOpenHistory,
-                    testTag = "pc_dock_history"
-                )
-                DockActionButton(
-                    icon = Icons.Default.VerticalSplit,
-                    contentDescription = "Split-Screen / Window Mode",
-                    tint = if (isSplitScreen) Color.White else Color.White.copy(alpha = 0.92f),
-                    bgColor = if (isSplitScreen) UbuntuOrange else Color.White.copy(alpha = 0.08f),
-                    isActive = isSplitScreen,
-                    onClick = onToggleSplitScreen,
-                    testTag = "pc_dock_split_screen"
-                )
-                DockActionButton(
-                    icon = Icons.Default.Settings,
-                    contentDescription = stringResource(R.string.settings_title),
-                    tint = Color.White.copy(alpha = 0.92f),
-                    bgColor = Color.White.copy(alpha = 0.08f),
-                    isActive = false,
-                    onClick = onOpenSettings,
-                    testTag = "pc_dock_settings"
-                )
-
-                // Cursor Sensitivity quick-slider button
-                Box(
-                    modifier = Modifier
-                        .size(width = 38.dp, height = 38.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (isSensitivityOpen) UbuntuOrange else Color.White.copy(alpha = 0.10f))
-                        .border(
-                            width = 1.dp,
-                            color = if (isSensitivityOpen) Color.White.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.16f),
-                            shape = RoundedCornerShape(10.dp)
-                        )
-                        .clickable(onClick = onToggleSensitivityPanel)
-                        .testTag("pc_dock_sensitivity"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            imageVector = Icons.Default.Tune,
-                            contentDescription = "Cursor Sensitivity",
-                            tint = Color.White,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = String.format(Locale.US, "%.1fx", cursorSensitivity),
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
-                            color = Color.White.copy(alpha = 0.92f)
-                        )
-                    }
-                }
-            }
-            Box(
-                modifier = Modifier
-                    .width(1.dp)
-                    .fillMaxHeight()
-                    .background(Color.White.copy(alpha = 0.12f))
-            )
-        }
-    }
-}
-
-@Composable
-private fun DockActionButton(
-    icon: ImageVector,
-    contentDescription: String,
-    tint: Color,
-    bgColor: Color,
-    isActive: Boolean,
-    onClick: () -> Unit,
-    testTag: String
-) {
-    Box(
-        modifier = Modifier
-            .size(36.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(bgColor)
-            .border(
-                width = if (isActive) 1.dp else 0.dp,
-                color = if (isActive) Color.White.copy(alpha = 0.45f) else Color.Transparent,
-                shape = RoundedCornerShape(10.dp)
-            )
-            .clickable(onClick = onClick)
-            .testTag(testTag),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = tint,
-            modifier = Modifier.size(18.dp)
-        )
-    }
-}
-
-/**
- * Desktop Browser Window Frame Chrome:
- * - Row 1: Browser Tab Strip (titles, favicons, close buttons) + Window Controls (Minimize, Maximize/Restore, Close).
- * - Row 2: Back, Forward, Reload/Stop, Home, Desktop Address Bar (1280px simulation badge), and DevTools toggle.
+ * Genuine Desktop Chrome / Edge style Top Browser Chrome (ZERO side toolbar — full landscape width):
+ * - Row 1 (`34.dp`): Desktop Tab Strip + New Tab `+` + Tab Switcher Pill + Pointer Mode Quick Badge + Status + Exit PC Mode.
+ * - Row 2 (`42.dp`): Back, Forward, Reload/Stop, Home, Live Synced Desktop Omnibox Address Bar, Bookmark Star,
+ *   and Three-Line Hamburger Menu (`☰`) immediately to the right of the URL bar.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun UbuntuBrowserWindowChrome(
+fun DesktopBrowserTopChrome(
     tabs: List<BrowserTab>,
     activeTab: BrowserTab?,
     faviconStates: Map<String, FaviconState>,
-    isMaximized: Boolean,
-    isTerminalOpen: Boolean,
+    omniboxText: String,
+    isOmniboxFocused: Boolean,
+    omniboxFocusRequester: FocusRequester,
+    isBookmarked: Boolean,
+    isHamburgerMenuOpen: Boolean,
+    pointerMode: PcPointerMode,
+    isNetworkOnline: Boolean,
+    batteryPercent: Int,
+    timeLabel: String,
+    onOmniboxTextChange: (String) -> Unit,
+    onOmniboxFocusChanged: (Boolean) -> Unit,
+    onOmniboxSubmit: (String) -> Unit,
+    onAddressLongPress: () -> Unit,
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
     onNewTab: () -> Unit,
-    onMinimizeWindow: () -> Unit,
-    onMaximizeWindow: () -> Unit,
-    onCloseWindow: () -> Unit,
+    onOpenTabSwitcher: () -> Unit,
+    onOpenMouseSettings: () -> Unit,
     onGoBack: () -> Unit,
     onGoForward: () -> Unit,
     onReloadOrStop: () -> Unit,
     onGoHome: () -> Unit,
-    onAddressClick: () -> Unit,
-    onAddressLongPress: () -> Unit,
-    onToggleTerminal: () -> Unit
+    onToggleBookmark: () -> Unit,
+    onToggleHamburgerMenu: () -> Unit,
+    onExitPcMode: () -> Unit
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .testTag("pc_mode_window_chrome")
+            .background(DesktopToolbarBg)
+            .testTag("pc_mode_desktop_top_chrome")
     ) {
-        // Desktop Tab Strip + Xfce Window Controls
+        // ROW 1: Desktop Tab Strip (Chrome / Edge style)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(30.dp)
-                .background(XfceWindowHeaderBg)
-                .padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .height(34.dp)
+                .background(DesktopTabStripBg)
+                .padding(start = 8.dp, end = 8.dp, top = 4.dp),
+            verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Row(
                 modifier = Modifier
                     .weight(1f)
                     .horizontalScroll(rememberScrollState()),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 tabs.forEach { tab ->
                     val isSelected = tab.id == activeTab?.id
                     val domainKey = FaviconDomainKey.normalize(tab.url)
+                    val tabShape = RoundedCornerShape(topStart = 9.dp, topEnd = 9.dp)
                     Row(
                         modifier = Modifier
-                            .widthIn(min = 98.dp, max = 165.dp)
-                            .height(24.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(
-                                if (isSelected) XfceNavBarBg else Color.White.copy(alpha = 0.06f)
-                            )
-                            .border(
-                                1.dp,
-                                if (isSelected) UbuntuOrange.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.08f),
-                                RoundedCornerShape(6.dp)
+                            .widthIn(min = 112.dp, max = 186.dp)
+                            .height(30.dp)
+                            .clip(tabShape)
+                            .background(if (isSelected) DesktopToolbarBg else Color.White.copy(alpha = 0.045f))
+                            .then(
+                                if (!isSelected) {
+                                    Modifier.pcCursorHoverHighlight(
+                                        hoverColor = Color.White.copy(alpha = 0.10f),
+                                        shape = tabShape
+                                    )
+                                } else {
+                                    Modifier.border(
+                                        width = 1.dp,
+                                        color = Color.White.copy(alpha = 0.12f),
+                                        shape = tabShape
+                                    )
+                                }
                             )
                             .clickable { onSelectTab(tab.id) }
-                            .padding(horizontal = 6.dp)
+                            .padding(horizontal = 8.dp)
                             .testTag("pc_window_tab_${tab.id}"),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         if (tab.url.isNotBlank() && !tab.isHomePage) {
                             VeyraFaviconIcon(
@@ -603,7 +203,10 @@ fun UbuntuBrowserWindowChrome(
                         }
                         Text(
                             text = tab.title.ifBlank { "New Tab" },
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                            ),
                             color = if (isSelected) Color.White else Color.White.copy(alpha = 0.72f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -611,8 +214,9 @@ fun UbuntuBrowserWindowChrome(
                         )
                         Box(
                             modifier = Modifier
-                                .size(16.dp)
+                                .size(18.dp)
                                 .clip(CircleShape)
+                                .pcCursorHoverHighlight(Color.White.copy(alpha = 0.18f), CircleShape)
                                 .clickable { onCloseTab(tab.id) }
                                 .testTag("pc_window_close_tab_${tab.id}"),
                             contentAlignment = Alignment.Center
@@ -620,65 +224,185 @@ fun UbuntuBrowserWindowChrome(
                             Icon(
                                 imageVector = Icons.Default.Close,
                                 contentDescription = "Close tab",
-                                tint = Color.White.copy(alpha = 0.70f),
-                                modifier = Modifier.size(10.dp)
+                                tint = Color.White.copy(alpha = 0.72f),
+                                modifier = Modifier.size(11.dp)
                             )
                         }
                     }
                 }
+
+                // New Tab '+' button right next to tabs
                 Box(
                     modifier = Modifier
-                        .size(22.dp)
+                        .padding(bottom = 3.dp)
+                        .size(24.dp)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.08f))
+                        .background(Color.White.copy(alpha = 0.06f))
+                        .pcCursorHoverHighlight(Color.White.copy(alpha = 0.18f), CircleShape)
                         .clickable(onClick = onNewTab)
                         .testTag("pc_window_new_tab"),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Default.Add,
-                        contentDescription = "New browser tab",
-                        tint = Color.White,
-                        modifier = Modifier.size(13.dp)
+                        contentDescription = "New Tab",
+                        tint = Color.White.copy(alpha = 0.90f),
+                        modifier = Modifier.size(14.dp)
                     )
                 }
             }
 
-            // Classic Window Controls
+            // Right Compact Status & Desktop Controls
             Row(
+                modifier = Modifier.padding(bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                WindowControlDot(
-                    icon = Icons.Default.Minimize,
-                    contentDescription = "Minimize window",
-                    bgColor = Color(0xFF47474F),
-                    onClick = onMinimizeWindow,
-                    testTag = "pc_mode_window_minimize"
+                // Windowed Tab Switcher Pill
+                Surface(
+                    onClick = onOpenTabSwitcher,
+                    shape = RoundedCornerShape(7.dp),
+                    color = Color.White.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                    modifier = Modifier
+                        .height(22.dp)
+                        .pcCursorHoverHighlight(Color.White.copy(alpha = 0.16f), RoundedCornerShape(7.dp))
+                        .testTag("pc_mode_tab_switcher_pill")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Tab,
+                            contentDescription = "Open Tab Switcher",
+                            tint = Color.White.copy(alpha = 0.86f),
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = "${tabs.size}",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = JetBrainsMonoFamily
+                            ),
+                            color = Color.White
+                        )
+                    }
+                }
+
+                // Virtual Mouse Quick Pill -> opens Mouse & Cursor Settings Modal
+                val mouseBadgeLabel = when (pointerMode) {
+                    PcPointerMode.NORMAL -> "Mouse: Off"
+                    PcPointerMode.CLASSIC -> "Trackpad"
+                    PcPointerMode.ADVANCE -> "Touch Cursor"
+                }
+                Surface(
+                    onClick = onOpenMouseSettings,
+                    shape = RoundedCornerShape(7.dp),
+                    color = if (pointerMode != PcPointerMode.NORMAL) {
+                        DesktopAccentBlue.copy(alpha = 0.18f)
+                    } else {
+                        Color.White.copy(alpha = 0.08f)
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (pointerMode != PcPointerMode.NORMAL) {
+                            DesktopAccentBlue.copy(alpha = 0.55f)
+                        } else {
+                            Color.White.copy(alpha = 0.14f)
+                        }
+                    ),
+                    modifier = Modifier
+                        .height(22.dp)
+                        .pcCursorHoverHighlight(DesktopAccentBlue.copy(alpha = 0.25f), RoundedCornerShape(7.dp))
+                        .testTag("pc_mode_mouse_status_pill")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Mouse,
+                            contentDescription = "Mouse & Cursor Settings",
+                            tint = if (pointerMode != PcPointerMode.NORMAL) DesktopAccentBlue else Color.White.copy(alpha = 0.72f),
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = mouseBadgeLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = Color.White.copy(alpha = 0.92f)
+                        )
+                    }
+                }
+
+                // Live Wi-Fi, Battery & Clock
+                Icon(
+                    imageVector = if (isNetworkOnline) Icons.Default.Wifi else Icons.Default.WifiOff,
+                    contentDescription = if (isNetworkOnline) "Connected" else "Offline",
+                    tint = if (isNetworkOnline) Color(0xFF7BE8A6) else VeyraWarningAmber,
+                    modifier = Modifier.size(13.dp)
                 )
-                WindowControlDot(
-                    icon = Icons.Default.CropSquare,
-                    contentDescription = if (isMaximized) "Restore window" else "Maximize window",
-                    bgColor = Color(0xFF47474F),
-                    onClick = onMaximizeWindow,
-                    testTag = "pc_mode_window_maximize"
+                if (batteryPercent in 0..100) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (batteryPercent <= 15) Icons.Default.BatteryAlert else Icons.Default.BatteryFull,
+                            contentDescription = "Battery $batteryPercent%",
+                            tint = if (batteryPercent <= 15) VeyraWarningAmber else Color.White.copy(alpha = 0.80f),
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "$batteryPercent%",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = Color.White.copy(alpha = 0.84f)
+                        )
+                    }
+                }
+                Text(
+                    text = timeLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = JetBrainsMonoFamily
+                    ),
+                    color = Color.White.copy(alpha = 0.92f)
                 )
-                WindowControlDot(
-                    icon = Icons.Default.Close,
-                    contentDescription = "Close window",
-                    bgColor = UbuntuOrange,
-                    onClick = onCloseWindow,
-                    testTag = "pc_mode_window_close"
-                )
+
+                // Compact Exit PC Mode Power Button
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFD32F2F))
+                        .pcCursorHoverHighlight(Color(0xFFFF5252), CircleShape)
+                        .clickable(onClick = onExitPcMode)
+                        .testTag("pc_mode_top_exit_power"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PowerSettingsNew,
+                        contentDescription = stringResource(R.string.pc_mode_exit_button),
+                        tint = Color.White,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
             }
         }
 
-        // Desktop Navigation + Address Bar
+        // ROW 2: Desktop Navigation Toolbar + Synced Address Bar + Three-Line Menu (`☰`)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(36.dp)
-                .background(XfceNavBarBg)
+                .height(42.dp)
+                .background(DesktopToolbarBg)
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -688,30 +412,30 @@ fun UbuntuBrowserWindowChrome(
             val isLoading = activeTab?.isLoading == true
             val isPrivate = activeTab?.isIncognito == true
             val isSecure = activeTab?.isSecure == true
-            val url = activeTab?.url.orEmpty()
+            val hasWebUrl = activeTab != null && !activeTab.isHomePage && activeTab.url.isNotBlank()
 
-            NavBarIconButton(
+            DesktopToolbarIconButton(
                 icon = Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = "Back",
                 enabled = canGoBack,
                 onClick = onGoBack,
                 testTag = "pc_nav_back"
             )
-            NavBarIconButton(
+            DesktopToolbarIconButton(
                 icon = Icons.AutoMirrored.Filled.ArrowForward,
                 contentDescription = "Forward",
                 enabled = canGoForward,
                 onClick = onGoForward,
                 testTag = "pc_nav_forward"
             )
-            NavBarIconButton(
+            DesktopToolbarIconButton(
                 icon = if (isLoading) Icons.Default.Close else Icons.Default.Refresh,
                 contentDescription = if (isLoading) "Stop" else "Reload",
                 enabled = true,
                 onClick = onReloadOrStop,
                 testTag = "pc_nav_reload"
             )
-            NavBarIconButton(
+            DesktopToolbarIconButton(
                 icon = Icons.Default.Home,
                 contentDescription = "Home",
                 enabled = true,
@@ -719,73 +443,155 @@ fun UbuntuBrowserWindowChrome(
                 testTag = "pc_nav_home"
             )
 
-            // Address Bar
+            // Synced Desktop Omnibox Address Bar
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .height(26.dp)
-                    .clip(RoundedCornerShape(13.dp))
-                    .background(Color.White.copy(alpha = 0.09f))
-                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(13.dp))
+                    .height(31.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(DesktopOmniboxBg)
+                    .border(
+                        width = 1.dp,
+                        color = if (isOmniboxFocused) {
+                            DesktopAccentBlue.copy(alpha = 0.85f)
+                        } else {
+                            Color.White.copy(alpha = 0.14f)
+                        },
+                        shape = RoundedCornerShape(16.dp)
+                    )
                     .combinedClickable(
-                        onClick = onAddressClick,
+                        onClick = { omniboxFocusRequester.requestFocus() },
                         onLongClick = onAddressLongPress
                     )
-                    .padding(horizontal = 10.dp)
+                    .padding(horizontal = 11.dp)
                     .testTag("pc_mode_url_bar"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 Icon(
-                    imageVector = if (isPrivate) Icons.Default.Shield else if (isSecure) Icons.Default.Lock else Icons.Default.LockOpen,
+                    imageVector = when {
+                        isPrivate -> Icons.Default.Shield
+                        !hasWebUrl -> Icons.Default.Search
+                        isSecure -> Icons.Default.Lock
+                        else -> Icons.Default.LockOpen
+                    },
                     contentDescription = null,
-                    tint = if (isSecure) VeyraSuccessGreen else VeyraWarningAmber,
-                    modifier = Modifier.size(13.dp)
+                    tint = when {
+                        isPrivate -> Color(0xFFCE93D8)
+                        !hasWebUrl -> DesktopAccentBlue
+                        isSecure -> VeyraSuccessGreen
+                        else -> VeyraWarningAmber
+                    },
+                    modifier = Modifier.size(14.dp)
                 )
-                Text(
-                    text = url.ifBlank { "Search or enter desktop website URL…" },
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 11.sp
-                    ),
-                    color = if (url.isNotBlank()) Color.White else Color.White.copy(alpha = 0.55f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(UbuntuOrange.copy(alpha = 0.24f))
-                        .padding(horizontal = 5.dp, vertical = 1.dp)
-                ) {
-                    Text(
-                        text = "1280px",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 9.sp,
-                            fontFamily = JetBrainsMonoFamily
+
+                Box(modifier = Modifier.weight(1f)) {
+                    if (omniboxText.isEmpty()) {
+                        Text(
+                            text = "Search the web or enter URL",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                            color = Color.White.copy(alpha = 0.48f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    BasicTextField(
+                        value = omniboxText,
+                        onValueChange = onOmniboxTextChange,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = if (hasWebUrl && !isOmniboxFocused) JetBrainsMonoFamily else MaterialTheme.typography.bodySmall.fontFamily,
+                            fontSize = 12.sp,
+                            color = Color.White
                         ),
-                        color = Color(0xFFFFD8C8)
+                        cursorBrush = SolidColor(DesktopAccentBlue),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                        keyboardActions = KeyboardActions(
+                            onGo = {
+                                if (omniboxText.isNotBlank()) {
+                                    onOmniboxSubmit(omniboxText)
+                                }
+                            }
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(omniboxFocusRequester)
+                            .onFocusChanged { onOmniboxFocusChanged(it.isFocused) }
+                            .testTag("pc_mode_omnibox_input")
                     )
+                }
+
+                if (omniboxText.isNotEmpty() && isOmniboxFocused) {
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .pcCursorHoverHighlight(Color.White.copy(alpha = 0.16f), CircleShape)
+                            .clickable { onOmniboxTextChange("") }
+                            .testTag("pc_mode_omnibox_clear"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Clear address bar",
+                            tint = Color.White.copy(alpha = 0.72f),
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+                }
+
+                if (hasWebUrl) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(DesktopAccentBlue.copy(alpha = 0.16f))
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            text = "1280px",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 9.sp,
+                                fontFamily = JetBrainsMonoFamily
+                            ),
+                            color = DesktopAccentBlue
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .pcCursorHoverHighlight(Color.White.copy(alpha = 0.14f), CircleShape)
+                            .clickable(onClick = onToggleBookmark)
+                            .testTag("pc_mode_bookmark_star"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                            contentDescription = if (isBookmarked) "Remove bookmark" else "Save bookmark",
+                            tint = if (isBookmarked) DesktopAccentBlue else Color.White.copy(alpha = 0.72f),
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
                 }
             }
 
-            // DevTools / Terminal toggle
-            NavBarIconButton(
-                icon = Icons.Default.Terminal,
-                contentDescription = "Toggle DevTools Terminal",
+            // Three-Line Hamburger Menu (`☰`) positioned immediately to the right of the URL address bar
+            DesktopToolbarIconButton(
+                icon = Icons.Default.Menu,
+                contentDescription = "Browser Menu",
                 enabled = true,
-                active = isTerminalOpen,
-                onClick = onToggleTerminal,
-                testTag = "pc_nav_terminal"
+                active = isHamburgerMenuOpen,
+                onClick = onToggleHamburgerMenu,
+                testTag = "pc_mode_hamburger_menu_button"
             )
         }
-        HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+
+        HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
     }
 }
 
 @Composable
-private fun NavBarIconButton(
+private fun DesktopToolbarIconButton(
     icon: ImageVector,
     contentDescription: String,
     enabled: Boolean,
@@ -793,11 +599,24 @@ private fun NavBarIconButton(
     onClick: () -> Unit,
     testTag: String
 ) {
+    val shape = CircleShape
     Box(
         modifier = Modifier
-            .size(26.dp)
-            .clip(RoundedCornerShape(7.dp))
-            .background(if (active) UbuntuOrange.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.06f))
+            .size(30.dp)
+            .clip(shape)
+            .background(
+                when {
+                    active -> DesktopAccentBlue.copy(alpha = 0.24f)
+                    else -> Color.Transparent
+                }
+            )
+            .then(
+                if (enabled) {
+                    Modifier.pcCursorHoverHighlight(Color.White.copy(alpha = 0.15f), shape)
+                } else {
+                    Modifier
+                }
+            )
             .clickable(enabled = enabled, onClick = onClick)
             .testTag(testTag),
         contentAlignment = Alignment.Center
@@ -806,107 +625,156 @@ private fun NavBarIconButton(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = when {
-                !enabled -> Color.White.copy(alpha = 0.26f)
-                active -> Color.White
-                else -> Color.White.copy(alpha = 0.88f)
+                !enabled -> Color.White.copy(alpha = 0.25f)
+                active -> DesktopAccentBlue
+                else -> Color.White.copy(alpha = 0.90f)
             },
-            modifier = Modifier.size(15.dp)
-        )
-    }
-}
-
-@Composable
-private fun WindowControlDot(
-    icon: ImageVector,
-    contentDescription: String,
-    bgColor: Color,
-    onClick: () -> Unit,
-    testTag: String
-) {
-    Box(
-        modifier = Modifier
-            .size(18.dp)
-            .clip(CircleShape)
-            .background(bgColor)
-            .clickable(onClick = onClick)
-            .testTag(testTag),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = Color.White,
-            modifier = Modifier.size(11.dp)
+            modifier = Modifier.size(17.dp)
         )
     }
 }
 
 /**
- * Inline Xfce Applications Launcher Menu anchored below the top-left Applications button.
- * Stays inside the desktop root Box so PcModeInputEngine cursor clicks interact with it seamlessly.
+ * Compact, Chrome / Edge style Floating Popup Dropdown Menu anchored to the top-right corner
+ * right below the Three-Line Hamburger Menu button.
+ * Includes virtual mouse hover highlights and desktop keyboard-shortcut alignment.
  */
 @Composable
-fun ApplicationsLauncherMenu(
-    isSplitScreen: Boolean,
+fun DesktopHamburgerMenuPopup(
+    visible: Boolean,
+    tabCount: Int,
     isTerminalOpen: Boolean,
     onNewTab: () -> Unit,
     onNewPrivateTab: () -> Unit,
-    onOpenBookmarks: () -> Unit,
-    onOpenDownloads: () -> Unit,
+    onOpenTabSwitcher: () -> Unit,
     onOpenHistory: () -> Unit,
-    onToggleSplitScreen: () -> Unit,
+    onOpenDownloads: () -> Unit,
+    onOpenSavesBookmarks: () -> Unit,
     onToggleTerminal: () -> Unit,
+    onOpenMouseSettings: () -> Unit,
     onOpenSettings: () -> Unit,
     onExitPcMode: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    Box(
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(140)) + scaleIn(
+            initialScale = 0.94f,
+            transformOrigin = TransformOrigin(1f, 0f),
+            animationSpec = tween(160)
+        ),
+        exit = fadeOut(tween(120)) + scaleOut(
+            targetScale = 0.95f,
+            transformOrigin = TransformOrigin(1f, 0f),
+            animationSpec = tween(120)
+        ),
         modifier = Modifier
             .fillMaxSize()
-            .zIndex(99850f)
-            .clickable(onClick = onDismiss)
-            .testTag("pc_mode_applications_backdrop")
+            .zIndex(99860f)
     ) {
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = Color(0xF51E1E24),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
-            shadowElevation = 16.dp,
+        Box(
             modifier = Modifier
-                .offset(x = 8.dp, y = 34.dp)
-                .width(236.dp)
-                .clickable(enabled = false) {}
-                .testTag("pc_mode_applications_menu")
+                .fillMaxSize()
+                .clickable(onClick = onDismiss)
+                .testTag("pc_mode_hamburger_backdrop")
         ) {
-            Column(modifier = Modifier.padding(vertical = 8.dp)) {
-                Text(
-                    text = "Xfce Applications",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = UbuntuOrange,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
-                )
-                HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
-                LauncherMenuRow(Icons.Default.Add, "New Desktop Tab") { onDismiss(); onNewTab() }
-                LauncherMenuRow(Icons.Default.Shield, "New Private Window") { onDismiss(); onNewPrivateTab() }
-                LauncherMenuRow(Icons.Default.Bookmark, "Bookmarks Manager") { onDismiss(); onOpenBookmarks() }
-                LauncherMenuRow(Icons.Default.Download, "Downloads") { onDismiss(); onOpenDownloads() }
-                LauncherMenuRow(Icons.Default.History, "History") { onDismiss(); onOpenHistory() }
-                LauncherMenuRow(
-                    Icons.Default.VerticalSplit,
-                    if (isSplitScreen) "Exit Split-Screen Mode" else "Split-Screen Workspace"
-                ) { onDismiss(); onToggleSplitScreen() }
-                LauncherMenuRow(
-                    Icons.Default.Terminal,
-                    if (isTerminalOpen) "Close Xfce Terminal" else "Open Xfce Terminal"
-                ) { onDismiss(); onToggleTerminal() }
-                LauncherMenuRow(Icons.Default.Settings, "VEYRA Settings") { onDismiss(); onOpenSettings() }
-                HorizontalDivider(
-                    color = Color.White.copy(alpha = 0.10f),
-                    modifier = Modifier.padding(vertical = 4.dp)
-                )
-                LauncherMenuRow(Icons.Default.PowerSettingsNew, "Exit PC Mode", tint = Color(0xFFFF8A80)) {
-                    onDismiss()
-                    onExitPcMode()
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = DesktopPopupBg,
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                shadowElevation = 20.dp,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = (-10).dp, y = 78.dp)
+                    .width(268.dp)
+                    .clickable(enabled = false) {}
+                    .testTag("pc_mode_hamburger_menu_popup")
+            ) {
+                Column(modifier = Modifier.padding(vertical = 6.dp)) {
+                    DesktopDropdownItem(
+                        icon = Icons.Default.Add,
+                        label = "New Tab",
+                        shortcut = "Ctrl+T",
+                        testTag = "pc_menu_new_tab",
+                        onClick = { onDismiss(); onNewTab() }
+                    )
+                    DesktopDropdownItem(
+                        icon = Icons.Default.Shield,
+                        label = "New Private Window",
+                        shortcut = "Ctrl+Shift+N",
+                        testTag = "pc_menu_private_tab",
+                        onClick = { onDismiss(); onNewPrivateTab() }
+                    )
+                    DesktopDropdownItem(
+                        icon = Icons.Default.Tab,
+                        label = "Open Tabs ($tabCount)",
+                        shortcut = "Ctrl+Tab",
+                        testTag = "pc_menu_tab_switcher",
+                        onClick = { onDismiss(); onOpenTabSwitcher() }
+                    )
+                    HorizontalDivider(
+                        color = Color.White.copy(alpha = 0.10f),
+                        modifier = Modifier.padding(vertical = 4.dp)
+                    )
+                    DesktopDropdownItem(
+                        icon = Icons.Default.History,
+                        label = "History",
+                        shortcut = "Ctrl+H",
+                        testTag = "pc_menu_history",
+                        onClick = { onDismiss(); onOpenHistory() }
+                    )
+                    DesktopDropdownItem(
+                        icon = Icons.Default.Download,
+                        label = "Downloads",
+                        shortcut = "Ctrl+J",
+                        testTag = "pc_menu_downloads",
+                        onClick = { onDismiss(); onOpenDownloads() }
+                    )
+                    DesktopDropdownItem(
+                        icon = Icons.Default.Bookmark,
+                        label = "Saves & Bookmarks",
+                        shortcut = "Ctrl+Shift+O",
+                        testTag = "pc_menu_saves",
+                        onClick = { onDismiss(); onOpenSavesBookmarks() }
+                    )
+                    HorizontalDivider(
+                        color = Color.White.copy(alpha = 0.10f),
+                        modifier = Modifier.padding(vertical = 4.dp)
+                    )
+                    DesktopDropdownItem(
+                        icon = Icons.Default.Mouse,
+                        label = "Mouse & Cursor Settings",
+                        shortcut = "Alt+M",
+                        accentTint = DesktopAccentBlue,
+                        testTag = "pc_menu_mouse_settings",
+                        onClick = { onDismiss(); onOpenMouseSettings() }
+                    )
+                    DesktopDropdownItem(
+                        icon = Icons.Default.Settings,
+                        label = "Settings",
+                        shortcut = "Ctrl+,",
+                        testTag = "pc_menu_settings",
+                        onClick = { onDismiss(); onOpenSettings() }
+                    )
+                    DesktopDropdownItem(
+                        icon = Icons.Default.Terminal,
+                        label = if (isTerminalOpen) "Hide DevTools Console" else "DevTools Console",
+                        shortcut = "F12",
+                        testTag = "pc_menu_devtools",
+                        onClick = { onDismiss(); onToggleTerminal() }
+                    )
+                    HorizontalDivider(
+                        color = Color.White.copy(alpha = 0.10f),
+                        modifier = Modifier.padding(vertical = 4.dp)
+                    )
+                    DesktopDropdownItem(
+                        icon = Icons.Default.PowerSettingsNew,
+                        label = "Exit PC Mode",
+                        shortcut = "Alt+F4",
+                        accentTint = Color(0xFFFF8A80),
+                        testTag = "pc_menu_exit_pc_mode",
+                        onClick = { onDismiss(); onExitPcMode() }
+                    )
                 }
             }
         }
@@ -914,111 +782,51 @@ fun ApplicationsLauncherMenu(
 }
 
 @Composable
-private fun LauncherMenuRow(
+private fun DesktopDropdownItem(
     icon: ImageVector,
     label: String,
-    tint: Color = UbuntuOrange,
+    shortcut: String,
+    accentTint: Color = Color.White.copy(alpha = 0.85f),
+    testTag: String,
     onClick: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = 6.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .pcCursorHoverHighlight(Color.White.copy(alpha = 0.13f), RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Icon(imageVector = icon, contentDescription = label, tint = tint, modifier = Modifier.size(16.dp))
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = accentTint,
+            modifier = Modifier.size(16.dp)
+        )
         Text(
             text = label,
-            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-            color = Color.White
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium
+            ),
+            color = Color.White.copy(alpha = 0.94f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
         )
-    }
-}
-
-/**
- * Inline Cursor Sensitivity Popover anchored beside the Left Dock sensitivity button.
- * Includes clickable preset chips (`0.8x`..`2.5x`) and a Slider so it works via touch OR cursor.
- */
-@Composable
-fun DockSensitivityPopover(
-    cursorSensitivity: Float,
-    onSensitivityChanged: (Float) -> Unit,
-    onDismiss: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .zIndex(99840f)
-            .clickable(onClick = onDismiss)
-            .testTag("pc_mode_sensitivity_backdrop")
-    ) {
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = Color(0xF51E1E24),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
-            shadowElevation = 16.dp,
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .offset(x = 60.dp, y = (-12).dp)
-                .width(248.dp)
-                .clickable(enabled = false) {}
-                .testTag("pc_mode_sensitivity_popover")
-        ) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Cursor Sensitivity",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = Color.White
-                    )
-                    Text(
-                        text = String.format(Locale.US, "%.2fx", cursorSensitivity),
-                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
-                        color = UbuntuOrange
-                    )
-                }
-                Slider(
-                    value = cursorSensitivity,
-                    onValueChange = { onSensitivityChanged((it * 20f).roundToInt() / 20f) },
-                    valueRange = PcModeStore.MIN_SENSITIVITY..PcModeStore.MAX_SENSITIVITY,
-                    colors = SliderDefaults.colors(
-                        thumbColor = UbuntuOrange,
-                        activeTrackColor = UbuntuOrange
-                    )
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    listOf(0.8f, 1.2f, 1.6f, 2.2f, 2.8f).forEach { preset ->
-                        val selected = kotlin.math.abs(cursorSensitivity - preset) < 0.08f
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(26.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(if (selected) UbuntuOrange else Color.White.copy(alpha = 0.10f))
-                                .clickable { onSensitivityChanged(preset) },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = String.format(Locale.US, "%.1fx", preset),
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                color = Color.White
-                            )
-                        }
-                    }
-                }
-            }
-        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = shortcut,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 10.sp,
+                fontFamily = JetBrainsMonoFamily
+            ),
+            color = Color.White.copy(alpha = 0.44f)
+        )
     }
 }

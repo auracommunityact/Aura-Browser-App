@@ -1151,6 +1151,17 @@ class BrowserViewModel(
     fun updatePcCursorSensitivity(sensitivity: Float) = viewModelScope.launch {
         settingsRepo.setPcCursorSensitivity(sensitivity)
     }
+    fun updatePcCursorSize(size: Float) = viewModelScope.launch {
+        settingsRepo.setPcCursorSize(size)
+    }
+    fun setPcVirtualMouseEnabled(enabled: Boolean) = viewModelScope.launch {
+        val targetMode = if (enabled) {
+            com.example.settings.PcModeStore.getLastActiveVirtualPointerMode(appContext)
+        } else {
+            com.example.settings.PcPointerMode.NORMAL
+        }
+        settingsRepo.setPcPointerMode(targetMode)
+    }
     fun updatePageZoomPercent(percent: Int) = viewModelScope.launch { settingsRepo.setPageZoomPercent(percent) }
     fun updateAskBeforeDownload(enabled: Boolean) = viewModelScope.launch { settingsRepo.setAskBeforeDownload(enabled) }
     fun updateAutoplayAllowed(allowed: Boolean) = viewModelScope.launch { settingsRepo.setAutoplayAllowed(allowed) }

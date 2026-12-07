@@ -101,8 +101,9 @@ fun VirtualMouseCursorOverlay(
     if (!visible) return
 
     val density = LocalDensity.current
-    val canvasSizeDp = 72.dp
-    val hotspotPx = with(density) { 28.dp.toPx() }
+    val cursorScale = cursorEngine.cursorSize
+    val canvasSizeDp = (76f * cursorScale.coerceAtLeast(1f)).dp
+    val hotspotPx = with(density) { (30f * cursorScale.coerceAtLeast(1f)).dp.toPx() }
 
     val leftPulse = remember { Animatable(1f) }
     val doublePulse = remember { Animatable(1f) }
@@ -152,7 +153,7 @@ fun VirtualMouseCursorOverlay(
                 val p = leftPulse.value
                 drawCircle(
                     color = Color(0xFF9CEBFF).copy(alpha = (1f - p) * 0.85f),
-                    radius = 4.dp.toPx() + 18.dp.toPx() * p,
+                    radius = (4.dp.toPx() + 18.dp.toPx() * p) * cursorScale,
                     center = tip,
                     style = Stroke(width = 2.dp.toPx())
                 )
@@ -163,7 +164,7 @@ fun VirtualMouseCursorOverlay(
                 val p = doublePulse.value
                 drawCircle(
                     color = Color.White.copy(alpha = (1f - p) * 0.78f),
-                    radius = 7.dp.toPx() + 24.dp.toPx() * p,
+                    radius = (7.dp.toPx() + 24.dp.toPx() * p) * cursorScale,
                     center = tip,
                     style = Stroke(width = 1.6.dp.toPx())
                 )
@@ -174,36 +175,34 @@ fun VirtualMouseCursorOverlay(
                 val p = rightPulse.value
                 drawCircle(
                     color = Color(0xFFFF9800).copy(alpha = (1f - p) * 0.90f),
-                    radius = 5.dp.toPx() + 21.dp.toPx() * p,
+                    radius = (5.dp.toPx() + 21.dp.toPx() * p) * cursorScale,
                     center = tip,
                     style = Stroke(width = 2.4.dp.toPx())
                 )
             }
 
             if (isDragging) {
-                // Active grab ring + crisp Ubuntu/macOS grabbing hand icon
+                // Active grab ring + crisp Ubuntu/macOS grabbing hand icon scaled by cursorSize
                 drawCircle(
                     color = UbuntuOrange.copy(alpha = 0.24f),
-                    radius = 15.dp.toPx(),
+                    radius = 15.dp.toPx() * cursorScale,
                     center = tip
                 )
                 drawCircle(
                     color = UbuntuOrange.copy(alpha = 0.85f),
-                    radius = 15.dp.toPx(),
+                    radius = 15.dp.toPx() * cursorScale,
                     center = tip,
                     style = Stroke(width = 1.6.dp.toPx())
                 )
 
-                val s = 1.1.dp.toPx()
+                val s = 1.1.dp.toPx() * cursorScale
                 translate(left = tip.x - 6.5f * s, top = tip.y - 6.5f * s) {
-                    // Shadow
                     drawRoundRect(
                         color = Color.Black.copy(alpha = 0.42f),
                         topLeft = Offset(1.5f * s, 4.5f * s),
                         size = Size(12.5f * s, 10.5f * s),
                         cornerRadius = CornerRadius(4.5f * s, 4.5f * s)
                     )
-                    // Grabbing closed-hand palm
                     drawRoundRect(
                         color = Color.White,
                         topLeft = Offset(0.5f * s, 3.5f * s),
@@ -217,7 +216,6 @@ fun VirtualMouseCursorOverlay(
                         cornerRadius = CornerRadius(4.2f * s, 4.2f * s),
                         style = Stroke(width = 1.4.dp.toPx())
                     )
-                    // Curled finger grooves
                     for (fx in listOf(3.8f, 6.8f, 9.8f)) {
                         drawLine(
                             color = Color(0xFF101014),
@@ -229,8 +227,8 @@ fun VirtualMouseCursorOverlay(
                     }
                 }
             } else {
-                // Crisp Ubuntu / macOS style vector Arrow Pointer anchored at exact hotspot tip
-                val scale = 1.18.dp.toPx()
+                // Crisp Desktop Arrow Pointer scaled cleanly by cursorSize
+                val scale = 1.18.dp.toPx() * cursorScale
                 val arrowPath = Path().apply {
                     moveTo(0f, 0f)
                     lineTo(0f, 18.8f * scale)
@@ -242,12 +240,10 @@ fun VirtualMouseCursorOverlay(
                     close()
                 }
 
-                // Soft drop shadow
                 translate(left = tip.x + 1.4.dp.toPx(), top = tip.y + 1.9.dp.toPx()) {
                     drawPath(path = arrowPath, color = Color.Black.copy(alpha = 0.45f))
                 }
 
-                // Pure white arrow with crisp dark outline
                 translate(left = tip.x, top = tip.y) {
                     drawPath(path = arrowPath, color = Color.White)
                     drawPath(
@@ -777,8 +773,17 @@ private fun PcContextMenuItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = 5.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .then(
+                if (enabled) {
+                    Modifier.pcCursorHoverHighlight(Color.White.copy(alpha = 0.14f), RoundedCornerShape(8.dp))
+                } else {
+                    Modifier
+                }
+            )
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 9.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
