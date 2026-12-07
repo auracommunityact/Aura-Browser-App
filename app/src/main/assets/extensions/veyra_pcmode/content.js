@@ -51,6 +51,15 @@
   let pendingClientX = 0;
   let pendingClientY = 0;
   let lastTouchEndTime = 0;
+  let isDispatchingSyntheticKey = false;
+  let stickyModifiers = {
+    ctrl: false,
+    alt: false,
+    shift: false,
+    ctrlLocked: false,
+    altLocked: false,
+    shiftLocked: false
+  };
 
   function safePost(msg) {
     if (!bgPort) return;
@@ -261,13 +270,230 @@
   }
 
   // =========================================================================
-  // 3. DYNAMIC PC MULTI-STATE VIRTUAL CURSOR (document.elementFromPoint)
+  // 3. STRICT ACTIVE MODAL / POPUP LAYER ISOLATION + DYNAMIC CURSOR DETECTION
   // =========================================================================
+
+  const CLICKABLE_CLOSEST_SELECTOR =
+    'a, button, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="option"], [role="switch"], [role="checkbox"], [role="radio"], [onclick], label, select, summary';
+
+  const POPUP_LAYER_SELECTOR =
+    'dialog[open], [aria-modal="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-modal="true"], [data-popup="true"]';
+
+  const SELECTABLE_TEXT_TAGS = new Set([
+    "P",
+    "SPAN",
+    "H1",
+    "H2",
+    "H3",
+    "H4",
+    "H5",
+    "H6",
+    "LI",
+    "TD",
+    "TH",
+    "BLOCKQUOTE",
+    "PRE",
+    "CODE",
+    "DD",
+    "DT",
+    "FIGCAPTION",
+    "EM",
+    "STRONG",
+    "B",
+    "I",
+    "SMALL",
+    "MARK",
+    "Q",
+    "CITE"
+  ]);
+
+  function getParentAcrossShadow(node) {
+    if (!node) return null;
+    if (node.parentElement) return node.parentElement;
+    const root = typeof node.getRootNode === "function" ? node.getRootNode() : null;
+    if (root && root.host) return root.host;
+    return null;
+  }
+
+  function isElementVisible(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.hidden || el.getAttribute("aria-hidden") === "true" || el.hasAttribute("inert")) {
+      return false;
+    }
+    try {
+      const style = window.getComputedStyle(el);
+      if (!style) return false;
+      if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") {
+        return false;
+      }
+      if (parseFloat(style.opacity || "1") <= 0.05) return false;
+      if (style.pointerEvents === "none") return false;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 20 || rect.height < 20) return false;
+      // Must intersect the visible viewport
+      if (
+        rect.bottom < 0 ||
+        rect.right < 0 ||
+        rect.top > window.innerHeight ||
+        rect.left > window.innerWidth
+      ) {
+        return false;
+      }
+      return true;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  function computeEffectiveZIndex(el) {
+    let maxZ = 0;
+    let node = el;
+    let steps = 0;
+    while (node && node.nodeType === 1 && steps < 25) {
+      try {
+        const st = window.getComputedStyle(node);
+        const z = parseInt(st && st.zIndex, 10);
+        if (!Number.isNaN(z) && z > maxZ) {
+          maxZ = z;
+        }
+      } catch (_e) {}
+      node = getParentAcrossShadow(node);
+      steps++;
+    }
+    return maxZ;
+  }
+
+  /**
+   * Finds the single topmost visible modal, dialog, dropdown menu, or popup overlay
+   * currently open in the document. Returns null when no overlay is active.
+   */
+  function findTopmostActivePopupContainer() {
+    const candidates = [];
+    try {
+      const list = document.querySelectorAll(POPUP_LAYER_SELECTOR);
+      for (let i = 0; i < list.length; i++) {
+        candidates.push(list[i]);
+      }
+    } catch (_e) {}
+
+    // Also include native HTML Popover API elements (`:popover-open`) when supported
+    try {
+      const popovers = document.querySelectorAll(":popover-open");
+      for (let i = 0; i < popovers.length; i++) {
+        if (candidates.indexOf(popovers[i]) === -1) {
+          candidates.push(popovers[i]);
+        }
+      }
+    } catch (_e) {}
+
+    let bestEl = null;
+    let bestScore = -1;
+
+    for (let i = 0; i < candidates.length; i++) {
+      const el = candidates[i];
+      if (!el || el === document.body || el === document.documentElement) continue;
+      if (!isElementVisible(el)) continue;
+
+      const tag = el.tagName ? el.tagName.toUpperCase() : "";
+      const role = (el.getAttribute("role") || "").toLowerCase();
+      const isModal =
+        tag === "DIALOG" ||
+        el.getAttribute("aria-modal") === "true" ||
+        role === "dialog" ||
+        role === "alertdialog";
+
+      const z = computeEffectiveZIndex(el);
+      // Native top-layer <dialog open> / :popover-open and aria-modal dialogs take highest priority
+      const layerBoost = tag === "DIALOG" ? 100000000 : isModal ? 50000000 : 10000000;
+      const score = layerBoost + Math.max(0, z) * 100 + i;
+
+      if (score >= bestScore) {
+        bestScore = score;
+        bestEl = el;
+      }
+    }
+
+    return bestEl;
+  }
+
+  function isNodeInsideContainer(container, node) {
+    if (!container || !node) return false;
+    let cur = node;
+    let guard = 0;
+    while (cur && guard < 60) {
+      if (cur === container) return true;
+      if (cur.nodeType === 1 && container.contains(cur)) return true;
+      cur = getParentAcrossShadow(cur);
+      guard++;
+    }
+    return false;
+  }
+
+  /**
+   * Deeply resolves the true hovered element under `(clientX, clientY)`, descending through
+   * open Shadow DOM roots and same-origin iframes so nested links/buttons are never missed.
+   */
+  function deepElementFromPoint(doc, x, y) {
+    let curDoc = doc;
+    let curX = x;
+    let curY = y;
+    let el = null;
+    try {
+      el = curDoc.elementFromPoint(curX, curY);
+    } catch (_e) {
+      return null;
+    }
+    if (!el) return null;
+
+    let depth = 0;
+    while (el && depth < 12) {
+      depth++;
+      // Descend into open Shadow DOM
+      if (el.shadowRoot && typeof el.shadowRoot.elementFromPoint === "function") {
+        let shadowEl = null;
+        try {
+          shadowEl = el.shadowRoot.elementFromPoint(curX, curY);
+        } catch (_e) {
+          shadowEl = null;
+        }
+        if (shadowEl && shadowEl !== el) {
+          el = shadowEl;
+          continue;
+        }
+      }
+      // Descend into same-origin iframe
+      if (el.tagName && el.tagName.toUpperCase() === "IFRAME") {
+        try {
+          const frameDoc = el.contentDocument;
+          if (frameDoc && typeof frameDoc.elementFromPoint === "function") {
+            const rect = el.getBoundingClientRect();
+            const fx = curX - rect.left;
+            const fy = curY - rect.top;
+            const innerEl = frameDoc.elementFromPoint(fx, fy);
+            if (innerEl) {
+              curDoc = frameDoc;
+              curX = fx;
+              curY = fy;
+              el = innerEl;
+              continue;
+            }
+          }
+        } catch (_crossOrigin) {
+          // Cross-origin iframe has its own content.js instance listening to pointermove
+        }
+      }
+      break;
+    }
+
+    return { el, doc: curDoc, x: curX, y: curY };
+  }
 
   function normalizeCssCursor(rawCursor) {
     if (!rawCursor) return null;
     const c = rawCursor.trim().toLowerCase();
-    if (c === "auto" || c === "default" || c === "inherit" || c === "initial") return null;
+    if (c === "auto" || c === "default" || c === "inherit" || c === "initial" || c === "none") {
+      return null;
+    }
     if (c === "pointer") return "pointer";
     if (c === "text" || c === "vertical-text") return "text";
     if (c === "move" || c === "all-scroll" || c === "grab" || c === "grabbing") return "move";
@@ -286,10 +512,21 @@
     return null;
   }
 
+  function isMultiArrowCursor(token) {
+    return (
+      token === "move" ||
+      token === "ew-resize" ||
+      token === "ns-resize" ||
+      token === "nwse-resize" ||
+      token === "nesw-resize"
+    );
+  }
+
   function detectResizeBorderCursor(el, clientX, clientY) {
     if (!el || el.nodeType !== 1) return null;
     try {
-      const style = window.getComputedStyle(el);
+      const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+      const style = win.getComputedStyle(el);
       const resizeProp = (style && style.resize ? style.resize : "none").toLowerCase();
       if (resizeProp !== "none") {
         const rect = el.getBoundingClientRect();
@@ -327,20 +564,59 @@
     return null;
   }
 
-  function isDirectlyOverText(el, clientX, clientY) {
+  function isElementSemanticallyClickable(node) {
+    if (!node || node.nodeType !== 1) return false;
+    const tag = node.tagName ? node.tagName.toUpperCase() : "";
+    if (
+      tag === "A" ||
+      tag === "BUTTON" ||
+      tag === "SUMMARY" ||
+      tag === "SELECT" ||
+      tag === "LABEL"
+    ) {
+      return true;
+    }
+    if (tag === "INPUT") {
+      const inputType = (node.getAttribute("type") || "text").toLowerCase();
+      return NON_TEXT_INPUT_TYPES.has(inputType);
+    }
+    const role = (node.getAttribute("role") || "").toLowerCase();
+    if (
+      role === "button" ||
+      role === "link" ||
+      role === "tab" ||
+      role === "menuitem" ||
+      role === "option" ||
+      role === "switch" ||
+      role === "checkbox" ||
+      role === "radio"
+    ) {
+      return true;
+    }
+    if (node.hasAttribute("onclick") || typeof node.onclick === "function") {
+      return true;
+    }
+    if (node.hasAttribute("data-href") || node.hasAttribute("data-action")) {
+      return true;
+    }
+    return false;
+  }
+
+  function hasSelectableDirectText(el, targetDoc, clientX, clientY) {
     if (!el || el.nodeType !== 1) return false;
     try {
-      const style = window.getComputedStyle(el);
+      const win = (targetDoc && targetDoc.defaultView) || window;
+      const style = win.getComputedStyle(el);
       const userSelect = (style.userSelect || style.webkitUserSelect || "auto").toLowerCase();
       if (userSelect === "none") return false;
 
-      // Exact hit-test against text nodes using caretPositionFromPoint / caretRangeFromPoint
-      if (typeof document.caretPositionFromPoint === "function") {
-        const caret = document.caretPositionFromPoint(clientX, clientY);
+      // 1. Exact text-node caret hit test
+      if (targetDoc && typeof targetDoc.caretPositionFromPoint === "function") {
+        const caret = targetDoc.caretPositionFromPoint(clientX, clientY);
         if (caret && caret.offsetNode && caret.offsetNode.nodeType === 3) {
           const text = caret.offsetNode.nodeValue || "";
           if (text.trim().length > 0) {
-            const range = document.createRange();
+            const range = targetDoc.createRange();
             range.selectNodeContents(caret.offsetNode);
             const rects = range.getClientRects();
             for (let i = 0; i < rects.length; i++) {
@@ -357,6 +633,15 @@
           }
         }
       }
+
+      // 2. Semantic text elements (`p`, `span`, `h1`-`h6`, `li`, `td`, etc.) with visible text
+      const tag = el.tagName ? el.tagName.toUpperCase() : "";
+      if (SELECTABLE_TEXT_TAGS.has(tag)) {
+        const directText = (el.textContent || "").trim();
+        if (directText.length > 0) {
+          return true;
+        }
+      }
     } catch (_e) {
       // Ignore
     }
@@ -364,83 +649,103 @@
   }
 
   function resolveCursorAtPoint(clientX, clientY) {
-    const el = document.elementFromPoint(clientX, clientY);
-    if (!el) return "default";
-
-    // 1. Check explicit CSS cursor & resize/draggable handles on hovered element
-    try {
-      const directStyle = window.getComputedStyle(el);
-      const explicit = normalizeCssCursor(directStyle && directStyle.cursor);
-      if (explicit) return explicit;
-    } catch (_e) {}
-
-    const borderResize = detectResizeBorderCursor(el, clientX, clientY);
-    if (borderResize) return borderResize;
-
-    // 2. Editable inputs -> I-beam
-    if (isTextEditableElement(el)) return "text";
-
-    // 3. Climb up to 5 ancestors for interactive links, buttons, roles, or explicit CSS cursors
-    let node = el;
-    for (let depth = 0; depth < 6 && node && node.nodeType === 1; depth++) {
-      const tag = node.tagName ? node.tagName.toUpperCase() : "";
-      if (tag === "A" && node.hasAttribute("href")) return "pointer";
-      if (tag === "BUTTON" || tag === "SUMMARY" || tag === "SELECT" || tag === "LABEL") {
-        return "pointer";
-      }
-      if (tag === "INPUT") {
-        const inputType = (node.getAttribute("type") || "text").toLowerCase();
-        return NON_TEXT_INPUT_TYPES.has(inputType) ? "pointer" : "text";
-      }
-      if (tag === "TEXTAREA" || node.isContentEditable) return "text";
-
-      const role = (node.getAttribute("role") || "").toLowerCase();
-      if (
-        role === "button" ||
-        role === "link" ||
-        role === "tab" ||
-        role === "menuitem" ||
-        role === "switch" ||
-        role === "checkbox" ||
-        role === "radio"
-      ) {
-        return "pointer";
-      }
-      if (role === "textbox" || role === "searchbox") return "text";
-
-      if (node.hasAttribute("onclick") || typeof node.onclick === "function") {
-        return "pointer";
-      }
-
-      if (depth > 0) {
-        try {
-          const st = window.getComputedStyle(node);
-          const inherited = normalizeCssCursor(st && st.cursor);
-          if (inherited) return inherited;
-        } catch (_e) {}
-      }
-      node = node.parentElement;
+    // 1. Strict Active Modal / Popup Layer Isolation:
+    //    When a dialog/modal/dropdown/popup is open, background elements outside it ALWAYS stay "default".
+    const activePopup = findTopmostActivePopupContainer();
+    const topEl = document.elementFromPoint(clientX, clientY);
+    if (!topEl) return "default";
+    if (activePopup && !isNodeInsideContainer(activePopup, topEl)) {
+      return "default";
     }
 
-    // 4. Selectable text directly underneath coordinates -> I-beam
-    if (isDirectlyOverText(el, clientX, clientY)) {
+    const hit = deepElementFromPoint(document, clientX, clientY);
+    if (!hit || !hit.el) return "default";
+    const el = hit.el;
+    const hitDoc = hit.doc || document;
+    const hitWin = (hitDoc && hitDoc.defaultView) || window;
+    const hitX = hit.x;
+    const hitY = hit.y;
+
+    // 2. Direct resize border / drag handle on the hovered element
+    const directResize = detectResizeBorderCursor(el, hitX, hitY);
+    if (directResize) return directResize;
+
+    // 3. Direct editable text inputs (<input>, <textarea>, [contenteditable]) -> I-Beam immediately
+    //    (takes precedence even if an <input> is nested inside a <label>)
+    if (isTextEditableElement(el)) return "text";
+
+    // 4. Fast native el.closest() check for semantic clickable links/buttons/controls
+    let closestClickable = null;
+    try {
+      if (typeof el.closest === "function") {
+        closestClickable = el.closest(CLICKABLE_CLOSEST_SELECTOR);
+      }
+    } catch (_e) {}
+
+    // 5. Walk full ancestor chain (crossing Shadow DOM boundaries) to detect:
+    //    - Multi-arrow resize/move computed CSS cursors
+    //    - Hand Pointer (`cursor: pointer` OR semantic clickable tags/roles/onclick)
+    //    - Text I-Beam (`cursor: text` or editable ancestor)
+    let foundPointer = Boolean(closestClickable);
+    let foundTextCursor = false;
+    let node = el;
+    let steps = 0;
+
+    while (node && node.nodeType === 1 && steps < 32) {
+      try {
+        const st = hitWin.getComputedStyle(node);
+        const cssCursor = normalizeCssCursor(st && st.cursor);
+        if (cssCursor) {
+          if (isMultiArrowCursor(cssCursor)) {
+            return cssCursor;
+          }
+          if (cssCursor === "pointer") {
+            foundPointer = true;
+          } else if (cssCursor === "text") {
+            foundTextCursor = true;
+          }
+        }
+      } catch (_e) {}
+
+      if (steps > 0) {
+        const ancestorResize = detectResizeBorderCursor(node, hitX, hitY);
+        if (ancestorResize) return ancestorResize;
+      }
+
+      if (isTextEditableElement(node)) {
+        return "text";
+      }
+
+      if (!foundPointer && isElementSemanticallyClickable(node)) {
+        foundPointer = true;
+      }
+
+      node = getParentAcrossShadow(node);
+      steps++;
+    }
+
+    // Clickable links, buttons, nav items, and custom pointer elements ALWAYS win over text inside them
+    if (foundPointer) return "pointer";
+
+    // Explicit `cursor: text` or selectable text nodes (p, span, h1-h6, li, td) not inside a link/button
+    if (foundTextCursor || hasSelectableDirectText(el, hitDoc, hitX, hitY)) {
       return "text";
     }
 
     return "default";
   }
 
-  function scheduleCursorProbe(clientX, clientY) {
+  function scheduleCursorProbe(clientX, clientY, forceEmit) {
     if (!pcModeEnabled) return;
     pendingClientX = clientX;
     pendingClientY = clientY;
-    if (cursorRafPending) return;
+    if (cursorRafPending && !forceEmit) return;
     cursorRafPending = true;
     window.requestAnimationFrame(() => {
       cursorRafPending = false;
       if (!pcModeEnabled) return;
       const next = resolveCursorAtPoint(pendingClientX, pendingClientY);
-      if (next !== lastCursorSent) {
+      if (forceEmit || next !== lastCursorSent) {
         lastCursorSent = next;
         safePost({ type: "cursor_change", cursor: next });
       }
@@ -451,11 +756,55 @@
   // EVENT LISTENERS (Capture Phase for Zero Leaks Across Pages & Iframes)
   // =========================================================================
 
+  // Block background webpage clicks & hover events whenever a modal/dialog/menu overlay is open
+  function blockBackgroundInteractionIfModalOpen(e) {
+    if (!pcModeEnabled) return false;
+    const activePopup = findTopmostActivePopupContainer();
+    if (!activePopup) return false;
+    if (isNodeInsideContainer(activePopup, e.target)) return false;
+
+    // Strictly prevent virtual cursor / pointer from interacting with dimmed/background webpage elements
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    return true;
+  }
+
+  ["mousedown", "click", "dblclick", "auxclick", "contextmenu"].forEach((evtName) => {
+    document.addEventListener(
+      evtName,
+      (e) => {
+        blockBackgroundInteractionIfModalOpen(e);
+      },
+      true
+    );
+  });
+
+  document.addEventListener(
+    "mouseover",
+    (e) => {
+      if (!pcModeEnabled) return;
+      const activePopup = findTopmostActivePopupContainer();
+      if (activePopup && !isNodeInsideContainer(activePopup, e.target)) {
+        e.stopImmediatePropagation();
+      }
+    },
+    true
+  );
+
   document.addEventListener(
     "pointermove",
     (e) => {
       if (!pcModeEnabled) return;
-      scheduleCursorProbe(e.clientX, e.clientY);
+      const activePopup = findTopmostActivePopupContainer();
+      if (activePopup && !isNodeInsideContainer(activePopup, e.target)) {
+        e.stopImmediatePropagation();
+        if (lastCursorSent !== "default") {
+          lastCursorSent = "default";
+          safePost({ type: "cursor_change", cursor: "default" });
+        }
+        return;
+      }
+      scheduleCursorProbe(e.clientX, e.clientY, false);
     },
     true
   );
@@ -464,15 +813,38 @@
     "mousemove",
     (e) => {
       if (!pcModeEnabled) return;
-      scheduleCursorProbe(e.clientX, e.clientY);
+      const activePopup = findTopmostActivePopupContainer();
+      if (activePopup && !isNodeInsideContainer(activePopup, e.target)) {
+        e.stopImmediatePropagation();
+        if (lastCursorSent !== "default") {
+          lastCursorSent = "default";
+          safePost({ type: "cursor_change", cursor: "default" });
+        }
+        return;
+      }
+      scheduleCursorProbe(e.clientX, e.clientY, false);
     },
     true
+  );
+
+  // Re-evaluate cursor immediately when page scrolls underneath a stationary cursor
+  window.addEventListener(
+    "scroll",
+    () => {
+      if (!pcModeEnabled) return;
+      if (pendingClientX > 0 || pendingClientY > 0) {
+        scheduleCursorProbe(pendingClientX, pendingClientY, false);
+      }
+    },
+    { passive: true, capture: true }
   );
 
   document.addEventListener(
     "pointerdown",
     (e) => {
-      if (!pcModeEnabled || keyboardUnlocked) return;
+      if (!pcModeEnabled) return;
+      if (blockBackgroundInteractionIfModalOpen(e)) return;
+      if (keyboardUnlocked) return;
       const target = e.target;
       if (target && isTextEditableElement(target)) {
         lockSingleEditable(target);
@@ -611,17 +983,255 @@
     }
   });
 
+  // =========================================================================
+  // 4. REAL PC KEYBOARD EVENT SIMULATION & STICKY MODIFIER INHERITANCE
+  // =========================================================================
+
+  function createKeyboardEventWithLegacyKeyCode(type, init) {
+    const evt = new KeyboardEvent(type, {
+      key: init.key,
+      code: init.code,
+      keyCode: init.keyCode,
+      which: init.keyCode,
+      charCode: type === "keypress" ? init.keyCode : 0,
+      ctrlKey: Boolean(init.ctrlKey),
+      altKey: Boolean(init.altKey),
+      shiftKey: Boolean(init.shiftKey),
+      metaKey: Boolean(init.metaKey),
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      view: window
+    });
+    // Ensure legacy keyCode / which / charCode getters match exact PC hardware values across web apps
+    try {
+      Object.defineProperty(evt, "keyCode", { get: () => init.keyCode });
+      Object.defineProperty(evt, "which", { get: () => init.keyCode });
+      if (type === "keypress") {
+        Object.defineProperty(evt, "charCode", { get: () => init.keyCode });
+      }
+    } catch (_e) {}
+    return evt;
+  }
+
+  function applyDefaultPcKeyFallback(target, init) {
+    const k = init.key;
+    const ctrl = Boolean(init.ctrlKey);
+    const editable = isTextEditableElement(target);
+
+    if (ctrl && !init.altKey && !init.metaKey) {
+      const lower = (k || "").toLowerCase();
+      if (lower === "a") {
+        try {
+          if (editable && typeof target.select === "function") {
+            target.select();
+          } else {
+            document.execCommand("selectAll");
+          }
+        } catch (_e) {}
+        return;
+      }
+      if (lower === "z") {
+        try {
+          document.execCommand("undo");
+        } catch (_e) {}
+        return;
+      }
+    }
+
+    if (!editable) {
+      if (k === "PageDown") {
+        window.scrollBy({ top: Math.round(window.innerHeight * 0.85), behavior: "smooth" });
+      } else if (k === "PageUp") {
+        window.scrollBy({ top: -Math.round(window.innerHeight * 0.85), behavior: "smooth" });
+      } else if (k === "Home") {
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      } else if (k === "End") {
+        window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" });
+      } else if (k === "ArrowDown") {
+        window.scrollBy({ top: 72, behavior: "auto" });
+      } else if (k === "ArrowUp") {
+        window.scrollBy({ top: -72, behavior: "auto" });
+      } else if (k === "ArrowRight") {
+        window.scrollBy({ left: 72, behavior: "auto" });
+      } else if (k === "ArrowLeft") {
+        window.scrollBy({ left: -72, behavior: "auto" });
+      }
+    } else if (k === "Delete" && typeof target.selectionStart === "number") {
+      try {
+        const s = target.selectionStart;
+        const e = target.selectionEnd;
+        const val = target.value || "";
+        if (s !== e) {
+          target.value = val.slice(0, s) + val.slice(e);
+          target.setSelectionRange(s, s);
+          target.dispatchEvent(new Event("input", { bubbles: true }));
+        } else if (s < val.length) {
+          target.value = val.slice(0, s) + val.slice(s + 1);
+          target.setSelectionRange(s, s);
+          target.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      } catch (_e) {}
+    } else if (k === "Home" && typeof target.setSelectionRange === "function") {
+      try {
+        target.setSelectionRange(0, 0);
+      } catch (_e) {}
+    } else if (k === "End" && typeof target.setSelectionRange === "function") {
+      try {
+        const len = (target.value || "").length;
+        target.setSelectionRange(len, len);
+      } catch (_e) {}
+    }
+  }
+
+  function dispatchSimulatedPcKey(msg) {
+    if (!pcModeEnabled) return;
+    // Only dispatch in the focused frame (or top frame if nothing has explicit focus)
+    const isTop = window === window.top;
+    const hasActiveEditable =
+      document.activeElement &&
+      document.activeElement !== document.body &&
+      document.activeElement !== document.documentElement;
+    if (!document.hasFocus() && !isTop && !hasActiveEditable) return;
+
+    const target =
+      (document.activeElement && document.activeElement !== document.documentElement
+        ? document.activeElement
+        : null) ||
+      (lastEditableEl && document.contains(lastEditableEl) ? lastEditableEl : null) ||
+      document.body ||
+      document.documentElement;
+
+    if (!target) return;
+
+    const init = {
+      key: msg.key || "",
+      code: msg.code || "",
+      keyCode: Number(msg.keyCode) || 0,
+      ctrlKey: Boolean(msg.ctrlKey),
+      altKey: Boolean(msg.altKey),
+      shiftKey: Boolean(msg.shiftKey),
+      metaKey: Boolean(msg.metaKey)
+    };
+
+    isDispatchingSyntheticKey = true;
+    try {
+      const downEvt = createKeyboardEventWithLegacyKeyCode("keydown", init);
+      const notPrevented = target.dispatchEvent(downEvt);
+      if (msg.sendKeyPress || (init.key.length === 1 && !init.ctrlKey && !init.altKey && !init.metaKey)) {
+        const pressEvt = createKeyboardEventWithLegacyKeyCode("keypress", init);
+        target.dispatchEvent(pressEvt);
+      }
+      if (notPrevented) {
+        applyDefaultPcKeyFallback(target, init);
+      }
+      const upEvt = createKeyboardEventWithLegacyKeyCode("keyup", init);
+      target.dispatchEvent(upEvt);
+    } finally {
+      isDispatchingSyntheticKey = false;
+    }
+  }
+
+  // Intercept mobile keyboard presses when a sticky Ctrl/Alt/Shift modifier is armed on the PC Keypad
+  document.addEventListener(
+    "keydown",
+    (e) => {
+      if (!pcModeEnabled || isDispatchingSyntheticKey) return;
+      const hasSticky = stickyModifiers.ctrl || stickyModifiers.alt || stickyModifiers.shift;
+      if (!hasSticky) return;
+      const k = e.key || "";
+      if (k === "Control" || k === "Alt" || k === "Shift" || k === "Meta" || k === "Unidentified") {
+        return;
+      }
+
+      const merged = {
+        key: k,
+        code: e.code || (k.length === 1 ? "Key" + k.toUpperCase() : k),
+        keyCode: e.keyCode || (k.length === 1 ? k.toUpperCase().charCodeAt(0) : 0),
+        ctrlKey: e.ctrlKey || stickyModifiers.ctrl,
+        altKey: e.altKey || stickyModifiers.alt,
+        shiftKey: e.shiftKey || stickyModifiers.shift,
+        metaKey: e.metaKey
+      };
+
+      e.preventDefault();
+      e.stopImmediatePropagation();
+
+      const target = e.target || document.activeElement || document.body;
+      isDispatchingSyntheticKey = true;
+      try {
+        const downEvt = createKeyboardEventWithLegacyKeyCode("keydown", merged);
+        const notPrevented = target.dispatchEvent(downEvt);
+        if (k.length === 1 && !merged.ctrlKey && !merged.altKey && !merged.metaKey) {
+          target.dispatchEvent(createKeyboardEventWithLegacyKeyCode("keypress", merged));
+        }
+        if (notPrevented) {
+          applyDefaultPcKeyFallback(target, merged);
+        }
+        target.dispatchEvent(createKeyboardEventWithLegacyKeyCode("keyup", merged));
+      } finally {
+        isDispatchingSyntheticKey = false;
+      }
+
+      // Reset non-locked sticky modifiers and sync back to Kotlin PC Keypad UI
+      let changed = false;
+      if (stickyModifiers.ctrl && !stickyModifiers.ctrlLocked) {
+        stickyModifiers.ctrl = false;
+        changed = true;
+      }
+      if (stickyModifiers.alt && !stickyModifiers.altLocked) {
+        stickyModifiers.alt = false;
+        changed = true;
+      }
+      if (stickyModifiers.shift && !stickyModifiers.shiftLocked) {
+        stickyModifiers.shift = false;
+        changed = true;
+      }
+      if (changed) {
+        safePost({ type: "sticky_consumed" });
+      }
+    },
+    true
+  );
+
+  function applyStickyModifiers(mods) {
+    if (!mods || typeof mods !== "object") return;
+    stickyModifiers = {
+      ctrl: Boolean(mods.ctrl),
+      alt: Boolean(mods.alt),
+      shift: Boolean(mods.shift),
+      ctrlLocked: Boolean(mods.ctrlLocked),
+      altLocked: Boolean(mods.altLocked),
+      shiftLocked: Boolean(mods.shiftLocked)
+    };
+  }
+
   function connectBackground() {
     try {
       bgPort = browser.runtime.connect({ name: "veyra_pc_frame" });
       bgPort.onMessage.addListener((msg) => {
         if (!msg || typeof msg !== "object") return;
         if (msg.type === "pc_state") {
+          applyStickyModifiers(msg.stickyModifiers);
           applyPcModeState(msg.enabled, msg.keyboardUnlocked);
         } else if (msg.type === "unlock_keyboard") {
           unlockActiveEditableForManualTyping();
         } else if (msg.type === "lock_keyboard") {
           relockAllEditables();
+        } else if (msg.type === "sticky_modifiers") {
+          applyStickyModifiers(msg.stickyModifiers);
+        } else if (msg.type === "dispatch_pc_key") {
+          dispatchSimulatedPcKey(msg);
+        } else if (msg.type === "probe_cursor") {
+          if (pcModeEnabled && window === window.top) {
+            const nx = Number(msg.nx);
+            const ny = Number(msg.ny);
+            if (Number.isFinite(nx) && Number.isFinite(ny)) {
+              const cx = Math.max(0, Math.min(window.innerWidth - 1, nx * window.innerWidth));
+              const cy = Math.max(0, Math.min(window.innerHeight - 1, ny * window.innerHeight));
+              scheduleCursorProbe(cx, cy, false);
+            }
+          }
         }
       });
       bgPort.onDisconnect.addListener(() => {

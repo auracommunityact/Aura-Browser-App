@@ -30,11 +30,35 @@ import org.mozilla.geckoview.GeckoView
 import kotlin.math.hypot
 
 /**
+ * UI stacking layers for strict Active Topmost Popup / Modal isolation.
+ * When any popup, dropdown menu, or modal is open, virtual cursor hover and click feedback
+ * is strictly restricted to zones at or above [CursorEngineController.activeTopLayer].
+ */
+enum class CursorUiLayer(val priority: Int) {
+    BASE_CONTENT(0),
+    MODAL(10),
+    DROPDOWN_MENU(20),
+    CONTEXT_MENU(30),
+    FLOATING_TOOL(40)
+}
+
+data class ComposeCursorZoneEntry(
+    val rect: Rect,
+    val cursorType: PcCursorType,
+    val layer: CursorUiLayer
+)
+
+val LocalCursorUiLayer = compositionLocalOf { CursorUiLayer.BASE_CONTENT }
+
+/**
  * Dedicated Global Cursor State & 60fps Controller for VEYRA PC Mode.
  * Manages:
  * - [mode]: `NORMAL`, `CLASSIC`, or `ADVANCE`
  * - [pos]: `(x, y)` clamped strictly within `0..(viewportWidth - 4)` and `0..(viewportHeight - 4)`
  * - [sensitivity]: `0.8f..3.0f` (default `1.6f`) with smooth velocity acceleration
+ * - [cursorSizePx]: `16px..48px` (default `24px`) for dynamic vector scaling
+ * - [activeTopLayer]: enforces strict topmost popup/modal layer isolation
+ * - [floatingBallRect] / [floatingBallMenuRect]: direct-finger-only exclusion regions ignored by the virtual arrow
  * - [isDragging]: active click-and-drag state for text selection, sliders, scrollbars & windows
  * - Visual feedback triggers: [leftClickPulse], [doubleClickPulse], [rightClickPulse]
  */
@@ -42,7 +66,7 @@ import kotlin.math.hypot
 class CursorEngineController(
     initialMode: PcPointerMode = PcPointerMode.CLASSIC,
     initialSensitivity: Float = PcModeStore.DEFAULT_SENSITIVITY,
-    initialCursorSizePercent: Int = PcModeStore.DEFAULT_CURSOR_SIZE_PERCENT
+    initialCursorSizePx: Int = PcModeStore.DEFAULT_CURSOR_SIZE_PX
 ) {
     var mode by mutableStateOf(initialMode)
         private set
@@ -55,13 +79,13 @@ class CursorEngineController(
     )
         private set
 
-    var cursorSizePercent by mutableIntStateOf(
-        initialCursorSizePercent.coerceIn(PcModeStore.MIN_CURSOR_SIZE_PERCENT, PcModeStore.MAX_CURSOR_SIZE_PERCENT)
+    var cursorSizePx by mutableIntStateOf(
+        initialCursorSizePx.coerceIn(PcModeStore.MIN_CURSOR_SIZE_PX, PcModeStore.MAX_CURSOR_SIZE_PX)
     )
         private set
 
     val cursorScale: Float
-        get() = PcModeStore.cursorSizePercentToScale(cursorSizePercent)
+        get() = PcModeStore.cursorSizePxToScale(cursorSizePx)
 
     var isDragging by mutableStateOf(false)
         private set
@@ -69,33 +93,61 @@ class CursorEngineController(
     var webCursorType by mutableStateOf(PcCursorType.DEFAULT)
         private set
 
-    private val composeCursorZones = mutableStateMapOf<Int, Pair<Rect, PcCursorType>>()
+    var activeTopLayer by mutableStateOf(CursorUiLayer.BASE_CONTENT)
+        private set
+
+    var isFloatingBallMenuOpen by mutableStateOf(false)
+        private set
+
+    var floatingBallRect by mutableStateOf<Rect?>(null)
+        private set
+
+    var floatingBallMenuRect by mutableStateOf<Rect?>(null)
+        private set
+
+    private val composeCursorZones = mutableStateMapOf<Int, ComposeCursorZoneEntry>()
     private var nextZoneId = 1
 
     /**
-     * Resolves the active cursor icon dynamically:
-     * 1. Native Compose UI hover zones (address bar I-beam, toolbar buttons hand pointer,
-     *    draggable headers move arrows) take priority when the cursor is over them.
-     * 2. Otherwise, when over the unoccluded GeckoView webpage/iframe, uses the real-time
-     *    DOM cursor type reported via `document.elementFromPoint(x, y)`.
+     * Resolves the active cursor icon dynamically while strictly respecting:
+     * 1. Direct-finger-only Floating Ball exclusion (virtual arrow ignores ball & its menu).
+     * 2. Active Topmost Layer isolation (background layers never affect cursor behind an open popup/modal).
+     * 3. Native Compose UI hover zones at or above [activeTopLayer].
+     * 4. Real-time DOM cursor type from `document.elementFromPoint(x, y)` when unoccluded over GeckoView.
      */
     val activeCursorType: PcCursorType
         get() {
             if (mode == PcPointerMode.NORMAL) return PcCursorType.DEFAULT
+            if (isFloatingBallMenuOpen) return PcCursorType.DEFAULT
             val p = pos
+            val minPriority = activeTopLayer.priority
             var matchedCompose: PcCursorType? = null
+            var matchedPriority = Int.MIN_VALUE
+
             for ((_, entry) in composeCursorZones) {
-                val rect = entry.first
+                if (entry.layer.priority < minPriority) continue
+                val rect = entry.rect
                 if (p.x in rect.left..rect.right && p.y in rect.top..rect.bottom) {
-                    matchedCompose = entry.second
-                    // Specific non-default zones (TEXT/MOVE/RESIZE) override generic POINTER
-                    if (matchedCompose != PcCursorType.POINTER && matchedCompose != PcCursorType.DEFAULT) {
-                        break
+                    val isHigherLayer = entry.layer.priority > matchedPriority
+                    val isSameLayerHigherSpecificity =
+                        entry.layer.priority == matchedPriority &&
+                            (matchedCompose == null ||
+                                matchedCompose == PcCursorType.DEFAULT ||
+                                (matchedCompose == PcCursorType.POINTER &&
+                                    entry.cursorType != PcCursorType.POINTER &&
+                                    entry.cursorType != PcCursorType.DEFAULT))
+                    if (isHigherLayer || isSameLayerHigherSpecificity) {
+                        matchedCompose = entry.cursorType
+                        matchedPriority = entry.layer.priority
                     }
                 }
             }
             if (matchedCompose != null) return matchedCompose
-            return if (isViewportOccludedRef) PcCursorType.DEFAULT else webCursorType
+            return if (isViewportOccludedRef || activeTopLayer != CursorUiLayer.BASE_CONTENT) {
+                PcCursorType.DEFAULT
+            } else {
+                webCursorType
+            }
         }
 
     var leftClickPulse by mutableIntStateOf(0)
@@ -115,12 +167,35 @@ class CursorEngineController(
 
     fun allocateZoneId(): Int = nextZoneId++
 
-    fun updateComposeCursorZone(zoneId: Int, rect: Rect, cursorType: PcCursorType) {
-        composeCursorZones[zoneId] = rect to cursorType
+    fun updateComposeCursorZone(
+        zoneId: Int,
+        rect: Rect,
+        cursorType: PcCursorType,
+        layer: CursorUiLayer = CursorUiLayer.BASE_CONTENT
+    ) {
+        composeCursorZones[zoneId] = ComposeCursorZoneEntry(rect, cursorType, layer)
     }
 
     fun removeComposeCursorZone(zoneId: Int) {
         composeCursorZones.remove(zoneId)
+    }
+
+    fun updateFloatingBallBounds(ballRect: Rect?, menuRect: Rect?, menuOpen: Boolean) {
+        floatingBallRect = ballRect
+        floatingBallMenuRect = if (menuOpen) menuRect else null
+        isFloatingBallMenuOpen = menuOpen
+    }
+
+    fun isPointOverFloatingBall(point: Offset): Boolean {
+        val r = floatingBallRect ?: return false
+        return point.x in r.left..r.right && point.y in r.top..r.bottom
+    }
+
+    fun isPointOverFloatingBallOrMenu(point: Offset): Boolean {
+        if (isPointOverFloatingBall(point)) return true
+        if (!isFloatingBallMenuOpen) return false
+        val mr = floatingBallMenuRect ?: return false
+        return point.x in mr.left..mr.right && point.y in mr.top..mr.bottom
     }
 
     fun syncWebCursorType(cursorType: PcCursorType) {
@@ -139,7 +214,7 @@ class CursorEngineController(
     fun syncConfig(
         newMode: PcPointerMode,
         newSensitivity: Float,
-        newCursorSizePercent: Int = cursorSizePercent
+        newCursorSizePx: Int = cursorSizePx
     ) {
         if (mode != newMode) {
             if (isDragging) {
@@ -149,17 +224,27 @@ class CursorEngineController(
             mode = newMode
         }
         sensitivity = newSensitivity.coerceIn(PcModeStore.MIN_SENSITIVITY, PcModeStore.MAX_SENSITIVITY)
-        cursorSizePercent = newCursorSizePercent.coerceIn(
-            PcModeStore.MIN_CURSOR_SIZE_PERCENT,
-            PcModeStore.MAX_CURSOR_SIZE_PERCENT
+        cursorSizePx = newCursorSizePx.coerceIn(
+            PcModeStore.MIN_CURSOR_SIZE_PX,
+            PcModeStore.MAX_CURSOR_SIZE_PX
         )
     }
 
     /**
-     * Returns true when the virtual mouse cursor is visible and hovering directly inside [boundsInRoot].
+     * Returns true ONLY when the virtual mouse cursor is visible, hovering directly inside
+     * [left]..[right] / [top]..[bottom], the Floating Ball Menu is not blocking, AND [layer]
+     * is not occluded by a higher-priority active modal/popup layer.
      */
-    fun isHoveringRect(left: Float, top: Float, right: Float, bottom: Float): Boolean {
+    fun isHoveringRect(
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+        layer: CursorUiLayer = CursorUiLayer.BASE_CONTENT
+    ): Boolean {
         if (mode == PcPointerMode.NORMAL) return false
+        if (isFloatingBallMenuOpen) return false
+        if (layer.priority < activeTopLayer.priority) return false
         val p = pos
         return p.x in left..right && p.y in top..bottom
     }
@@ -168,12 +253,16 @@ class CursorEngineController(
         rootView: View?,
         geckoView: GeckoView?,
         rootWindowPos: Offset,
-        isViewportOccluded: Boolean
+        isViewportOccluded: Boolean,
+        topLayer: CursorUiLayer = CursorUiLayer.BASE_CONTENT
     ) {
         rootViewRef = rootView
         geckoViewRef = geckoView
         rootWindowPosRef = rootWindowPos
         isViewportOccludedRef = isViewportOccluded
+        if (activeTopLayer != topLayer) {
+            activeTopLayer = topLayer
+        }
     }
 
     fun updateViewportBounds(widthPx: Float, heightPx: Float) {
@@ -205,14 +294,14 @@ class CursorEngineController(
                 cursorRootPx = next
             )
         } else {
-            // Throttle hover dispatch to ~60Hz while position updates smoothly every frame
+            // Throttle hover dispatch & live DOM cursor probing to ~60Hz while position updates every frame
             val now = SystemClock.uptimeMillis()
             if (now - lastHoverDispatchMs >= 14L) {
                 lastHoverDispatchMs = now
                 PcModeInputEngine.dispatchHoverAt(
                     rootView = rootViewRef,
                     geckoView = geckoViewRef,
-                    isViewportOccluded = isViewportOccludedRef,
+                    isViewportOccluded = isViewportOccludedRef || activeTopLayer != CursorUiLayer.BASE_CONTENT,
                     rootWindowPos = rootWindowPosRef,
                     cursorRootPx = next
                 )
@@ -221,43 +310,60 @@ class CursorEngineController(
     }
 
     fun triggerLeftClick(): Boolean {
+        if (isFloatingBallMenuOpen) return false
         if (isDragging) {
             endDrag()
             return true
+        }
+        val occluded = isViewportOccludedRef || activeTopLayer != CursorUiLayer.BASE_CONTENT
+        val underBall = isPointOverFloatingBall(pos)
+        // If virtual cursor is positioned directly under the Floating Ball over Compose UI
+        // (no webpage beneath), ignore so the Floating Ball is NEVER triggered by the virtual arrow.
+        if (underBall && (occluded || geckoViewRef == null)) {
+            return false
         }
         leftClickPulse++
         return PcModeInputEngine.dispatchLeftClickAt(
             rootView = rootViewRef,
             geckoView = geckoViewRef,
-            isViewportOccluded = isViewportOccludedRef,
+            isViewportOccluded = occluded,
+            bypassFloatingBallToGecko = underBall,
             rootWindowPos = rootWindowPosRef,
             cursorRootPx = pos
         )
     }
 
     fun triggerDoubleClick(): Boolean {
+        if (isFloatingBallMenuOpen) return false
         if (isDragging) {
             cancelDrag()
+        }
+        val occluded = isViewportOccludedRef || activeTopLayer != CursorUiLayer.BASE_CONTENT
+        val underBall = isPointOverFloatingBall(pos)
+        if (underBall && (occluded || geckoViewRef == null)) {
+            return false
         }
         leftClickPulse++
         doubleClickPulse++
         return PcModeInputEngine.dispatchDoubleClickAt(
             rootView = rootViewRef,
             geckoView = geckoViewRef,
-            isViewportOccluded = isViewportOccludedRef,
+            isViewportOccluded = occluded,
+            bypassFloatingBallToGecko = underBall,
             rootWindowPos = rootWindowPosRef,
             cursorRootPx = pos
         )
     }
 
     fun triggerRightClick(onOpenContextMenu: () -> Unit) {
+        if (isFloatingBallMenuOpen) return
         if (isDragging) {
             cancelDrag()
         }
         rightClickPulse++
         PcModeInputEngine.dispatchRightClickAt(
             geckoView = geckoViewRef,
-            isViewportOccluded = isViewportOccludedRef,
+            isViewportOccluded = isViewportOccludedRef || activeTopLayer != CursorUiLayer.BASE_CONTENT,
             rootWindowPos = rootWindowPosRef,
             cursorRootPx = pos
         )
@@ -265,10 +371,17 @@ class CursorEngineController(
     }
 
     fun beginDrag() {
-        if (isDragging) return
+        if (isFloatingBallMenuOpen || isDragging) return
+        val occluded = isViewportOccludedRef || activeTopLayer != CursorUiLayer.BASE_CONTENT
+        val underBall = isPointOverFloatingBall(pos)
+        if (underBall && (occluded || geckoViewRef == null)) {
+            return
+        }
         val started = PcModeInputEngine.startDragAt(
             rootView = rootViewRef,
             geckoView = geckoViewRef,
+            isViewportOccluded = occluded,
+            bypassFloatingBallToGecko = underBall,
             rootWindowPos = rootWindowPosRef,
             cursorRootPx = pos
         )
@@ -296,10 +409,11 @@ class CursorEngineController(
     }
 
     fun scrollContinuous(deltaX: Float, deltaY: Float) {
+        if (isFloatingBallMenuOpen) return
         PcModeInputEngine.dispatchContinuousScrollAt(
             rootView = rootViewRef,
             geckoView = geckoViewRef,
-            isViewportOccluded = isViewportOccludedRef,
+            isViewportOccluded = isViewportOccludedRef || activeTopLayer != CursorUiLayer.BASE_CONTENT,
             rootWindowPos = rootWindowPosRef,
             cursorRootPx = pos,
             deltaX = deltaX,
@@ -312,10 +426,11 @@ class CursorEngineController(
     }
 
     fun scrollWheel(verticalUnits: Float, horizontalUnits: Float = 0f) {
+        if (isFloatingBallMenuOpen) return
         PcModeInputEngine.dispatchWheelScrollAt(
             rootView = rootViewRef,
             geckoView = geckoViewRef,
-            isViewportOccluded = isViewportOccludedRef,
+            isViewportOccluded = isViewportOccludedRef || activeTopLayer != CursorUiLayer.BASE_CONTENT,
             rootWindowPos = rootWindowPosRef,
             cursorRootPx = pos,
             verticalScrollUnits = verticalUnits,
@@ -365,7 +480,7 @@ val LocalCursorEngine = compositionLocalOf<CursorEngineController?> { null }
 
 /**
  * Lightweight 60fps-safe hover highlight + dynamic cursor shape registration for Desktop PC Mode
- * buttons, menu items, and modal rows.
+ * buttons, menu items, and modal rows — strictly obeying [LocalCursorUiLayer] isolation.
  */
 @Composable
 fun Modifier.pcCursorHoverHighlight(
@@ -374,6 +489,7 @@ fun Modifier.pcCursorHoverHighlight(
     cursorType: PcCursorType = PcCursorType.POINTER
 ): Modifier {
     val engine = LocalCursorEngine.current ?: return this
+    val layer = LocalCursorUiLayer.current
     val zoneId = remember(engine) { engine.allocateZoneId() }
     var rectBounds by remember { mutableStateOf<Rect?>(null) }
 
@@ -381,10 +497,10 @@ fun Modifier.pcCursorHoverHighlight(
         onDispose { engine.removeComposeCursorZone(zoneId) }
     }
 
-    val hovered by remember(engine) {
+    val hovered by remember(engine, layer) {
         derivedStateOf {
             val r = rectBounds ?: return@derivedStateOf false
-            engine.isHoveringRect(r.left, r.top, r.right, r.bottom)
+            engine.isHoveringRect(r.left, r.top, r.right, r.bottom, layer)
         }
     }
     return this
@@ -397,7 +513,7 @@ fun Modifier.pcCursorHoverHighlight(
                 bottom = p.y + coords.size.height
             )
             rectBounds = rect
-            engine.updateComposeCursorZone(zoneId, rect, cursorType)
+            engine.updateComposeCursorZone(zoneId, rect, cursorType, layer)
         }
         .then(
             if (hovered) {
@@ -410,13 +526,15 @@ fun Modifier.pcCursorHoverHighlight(
 
 /**
  * Registers a Compose area (e.g., Address Bar I-Beam text field or Draggable Header move handle)
- * so the virtual cursor switches icon cleanly when hovering over native desktop chrome.
+ * so the virtual cursor switches icon cleanly when hovering over native desktop chrome,
+ * strictly obeying [LocalCursorUiLayer] isolation.
  */
 @Composable
 fun Modifier.pcCursorZone(
     cursorType: PcCursorType
 ): Modifier {
     val engine = LocalCursorEngine.current ?: return this
+    val layer = LocalCursorUiLayer.current
     val zoneId = remember(engine) { engine.allocateZoneId() }
 
     DisposableEffect(engine, zoneId) {
@@ -431,6 +549,6 @@ fun Modifier.pcCursorZone(
             right = p.x + coords.size.width,
             bottom = p.y + coords.size.height
         )
-        engine.updateComposeCursorZone(zoneId, rect, cursorType)
+        engine.updateComposeCursorZone(zoneId, rect, cursorType, layer)
     }
 }

@@ -379,4 +379,157 @@ class VeyraPcModeAndSettingsSearchTest {
         )
         assertTrue(mobileSettings.doubleTapZoomingEnabled)
     }
+
+    @Test
+    fun `sticky modifiers arm on single tap lock on double tap and consume armed without clearing locked`() {
+        var state = com.example.ui.pcmode.StickyModifiersState()
+        assertFalse(state.hasAnyActive)
+
+        // Single tap Ctrl -> ARMED
+        state = state.onModifierTapped(com.example.ui.pcmode.StickyModifierKey.CTRL, nowMs = 1000L)
+        assertEquals(com.example.ui.pcmode.ModifierLatchState.ARMED, state.ctrl)
+        assertTrue(state.hasAnyActive)
+
+        // Double tap Ctrl within 380ms -> LOCKED
+        state = state.onModifierTapped(com.example.ui.pcmode.StickyModifierKey.CTRL, nowMs = 1200L)
+        assertEquals(com.example.ui.pcmode.ModifierLatchState.LOCKED, state.ctrl)
+
+        // Single tap Shift -> ARMED
+        state = state.onModifierTapped(com.example.ui.pcmode.StickyModifierKey.SHIFT, nowMs = 1500L)
+        assertEquals(com.example.ui.pcmode.ModifierLatchState.ARMED, state.shift)
+
+        // Consume after key press: Shift resets to OFF while LOCKED Ctrl stays LOCKED
+        state = state.consumeArmed()
+        assertEquals(com.example.ui.pcmode.ModifierLatchState.LOCKED, state.ctrl)
+        assertEquals(com.example.ui.pcmode.ModifierLatchState.OFF, state.shift)
+
+        // Tap LOCKED Ctrl again -> OFF
+        state = state.onModifierTapped(com.example.ui.pcmode.StickyModifierKey.CTRL, nowMs = 2000L)
+        assertEquals(com.example.ui.pcmode.ModifierLatchState.OFF, state.ctrl)
+        assertFalse(state.hasAnyActive)
+    }
+
+    @Test
+    fun `pc shortcut keypad catalog provides all required hardware keys with accurate dom codes`() {
+        assertEquals("Escape", com.example.ui.pcmode.PcHardwareKeyCatalog.ESC.domKey)
+        assertEquals(27, com.example.ui.pcmode.PcHardwareKeyCatalog.ESC.keyCode)
+        assertEquals("Tab", com.example.ui.pcmode.PcHardwareKeyCatalog.TAB.domKey)
+        assertEquals(9, com.example.ui.pcmode.PcHardwareKeyCatalog.TAB.keyCode)
+        assertEquals("Meta", com.example.ui.pcmode.PcHardwareKeyCatalog.WIN.domKey)
+        assertEquals("Delete", com.example.ui.pcmode.PcHardwareKeyCatalog.DEL.domKey)
+        assertEquals(46, com.example.ui.pcmode.PcHardwareKeyCatalog.DEL.keyCode)
+
+        assertEquals(8, com.example.ui.pcmode.PcHardwareKeyCatalog.ROW_2_NAVIGATION.size)
+        assertEquals(12, com.example.ui.pcmode.PcHardwareKeyCatalog.ROW_3_FUNCTION_KEYS.size)
+        assertEquals("F1", com.example.ui.pcmode.PcHardwareKeyCatalog.ROW_3_FUNCTION_KEYS.first().domKey)
+        assertEquals(112, com.example.ui.pcmode.PcHardwareKeyCatalog.ROW_3_FUNCTION_KEYS.first().keyCode)
+        assertEquals("F12", com.example.ui.pcmode.PcHardwareKeyCatalog.ROW_3_FUNCTION_KEYS.last().domKey)
+        assertEquals(123, com.example.ui.pcmode.PcHardwareKeyCatalog.ROW_3_FUNCTION_KEYS.last().keyCode)
+
+        val shortcuts = com.example.ui.pcmode.PcHardwareKeyCatalog.ROW_4_SHORTCUTS
+        assertEquals(listOf("Ctrl+C", "Ctrl+V", "Ctrl+Z", "Ctrl+A", "Ctrl+F", "Ctrl+S"), shortcuts.map { it.label })
+        assertTrue(shortcuts.all { it.ctrlKey })
+    }
+
+    @Test
+    fun `pc arrow size px persists with 16px to 48px bounds and accurate 24px baseline scaling`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertEquals(24, PcModeStore.DEFAULT_CURSOR_SIZE_PX)
+        assertEquals(16, PcModeStore.MIN_CURSOR_SIZE_PX)
+        assertEquals(48, PcModeStore.MAX_CURSOR_SIZE_PX)
+
+        PcModeStore.setCursorSizePx(context, 4)
+        assertEquals(16, PcModeStore.getCursorSizePx(context))
+
+        PcModeStore.setCursorSizePx(context, 96)
+        assertEquals(48, PcModeStore.getCursorSizePx(context))
+
+        PcModeStore.setCursorSizePx(context, 32)
+        assertEquals(32, PcModeStore.getCursorSizePx(context))
+
+        assertEquals(16f / 24f, PcModeStore.cursorSizePxToScale(16), 0.001f)
+        assertEquals(1.0f, PcModeStore.cursorSizePxToScale(24), 0.001f)
+        assertEquals(2.0f, PcModeStore.cursorSizePxToScale(48), 0.001f)
+    }
+
+    @Test
+    fun `active topmost popup layer isolates virtual cursor hover and icon detection from background`() {
+        val controller = CursorEngineController(
+            initialMode = com.example.settings.PcPointerMode.CLASSIC,
+            initialCursorSizePx = 24
+        )
+        controller.updateViewportBounds(1280f, 720f)
+        val p = controller.pos
+
+        val bgZoneId = controller.allocateZoneId()
+        val modalZoneId = controller.allocateZoneId()
+        val bgRect = androidx.compose.ui.geometry.Rect(p.x - 100f, p.y - 100f, p.x + 100f, p.y + 100f)
+        val modalRect = androidx.compose.ui.geometry.Rect(p.x - 60f, p.y - 60f, p.x + 60f, p.y + 60f)
+
+        controller.updateComposeCursorZone(
+            zoneId = bgZoneId,
+            rect = bgRect,
+            cursorType = com.example.ui.pcmode.PcCursorType.POINTER,
+            layer = com.example.ui.pcmode.CursorUiLayer.BASE_CONTENT
+        )
+
+        // Base layer active: background zone hovers and shows POINTER
+        controller.syncHostTargets(
+            rootView = null,
+            geckoView = null,
+            rootWindowPos = Offset.Zero,
+            isViewportOccluded = false,
+            topLayer = com.example.ui.pcmode.CursorUiLayer.BASE_CONTENT
+        )
+        assertTrue(controller.isHoveringRect(bgRect.left, bgRect.top, bgRect.right, bgRect.bottom, com.example.ui.pcmode.CursorUiLayer.BASE_CONTENT))
+        assertEquals(com.example.ui.pcmode.PcCursorType.POINTER, controller.activeCursorType)
+
+        // Open modal layer: background zone is strictly blocked, cursor resets to DEFAULT outside modal
+        controller.syncHostTargets(
+            rootView = null,
+            geckoView = null,
+            rootWindowPos = Offset.Zero,
+            isViewportOccluded = true,
+            topLayer = com.example.ui.pcmode.CursorUiLayer.MODAL
+        )
+        assertFalse(controller.isHoveringRect(bgRect.left, bgRect.top, bgRect.right, bgRect.bottom, com.example.ui.pcmode.CursorUiLayer.BASE_CONTENT))
+        assertEquals(com.example.ui.pcmode.PcCursorType.DEFAULT, controller.activeCursorType)
+
+        // Register zone inside active MODAL: hover and TEXT cursor work strictly inside modal
+        controller.updateComposeCursorZone(
+            zoneId = modalZoneId,
+            rect = modalRect,
+            cursorType = com.example.ui.pcmode.PcCursorType.TEXT,
+            layer = com.example.ui.pcmode.CursorUiLayer.MODAL
+        )
+        assertTrue(controller.isHoveringRect(modalRect.left, modalRect.top, modalRect.right, modalRect.bottom, com.example.ui.pcmode.CursorUiLayer.MODAL))
+        assertEquals(com.example.ui.pcmode.PcCursorType.TEXT, controller.activeCursorType)
+    }
+
+    @Test
+    fun `floating ball and its menu are strictly excluded from virtual pc arrow interaction`() {
+        val controller = CursorEngineController(
+            initialMode = com.example.settings.PcPointerMode.ADVANCE,
+            initialCursorSizePx = 28
+        )
+        controller.updateViewportBounds(1280f, 720f)
+        val p = controller.pos
+        val ballRect = androidx.compose.ui.geometry.Rect(p.x - 26f, p.y - 26f, p.x + 26f, p.y + 26f)
+        val menuRect = androidx.compose.ui.geometry.Rect(p.x - 240f, p.y - 120f, p.x - 36f, p.y + 120f)
+
+        controller.updateFloatingBallBounds(ballRect = ballRect, menuRect = menuRect, menuOpen = false)
+        assertTrue(controller.isPointOverFloatingBall(p))
+        assertTrue(controller.isPointOverFloatingBallOrMenu(p))
+        // When menu is closed, menu rect does not match and clicking directly over ball with no GeckoView is ignored
+        assertFalse(controller.isPointOverFloatingBallOrMenu(Offset(menuRect.center.x, menuRect.center.y)))
+        assertFalse(controller.triggerLeftClick())
+
+        // Menu open -> both ball & menu match direct-touch exclusion and virtual arrow hover/click is blocked
+        controller.updateFloatingBallBounds(ballRect = ballRect, menuRect = menuRect, menuOpen = true)
+        assertTrue(controller.isPointOverFloatingBallOrMenu(Offset(menuRect.center.x, menuRect.center.y)))
+        assertFalse(controller.isHoveringRect(ballRect.left, ballRect.top, ballRect.right, ballRect.bottom, com.example.ui.pcmode.CursorUiLayer.BASE_CONTENT))
+        assertFalse(controller.triggerLeftClick())
+        assertEquals(com.example.ui.pcmode.PcCursorType.DEFAULT, controller.activeCursorType)
+    }
 }
+

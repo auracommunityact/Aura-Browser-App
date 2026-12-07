@@ -57,6 +57,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -128,6 +129,7 @@ fun DesktopFloatingModalContainer(
             .fillMaxSize()
             .zIndex(99800f)
     ) {
+        CompositionLocalProvider(LocalCursorUiLayer provides CursorUiLayer.MODAL) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -216,6 +218,7 @@ fun DesktopFloatingModalContainer(
                     }
                 }
             }
+        }
         }
     }
 }

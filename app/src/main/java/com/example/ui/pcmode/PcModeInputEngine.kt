@@ -89,6 +89,14 @@ object PcModeInputEngine {
                 isHoveringGeckoView = true
             }
             dispatchMouseHoverEvent(gv, MotionEvent.ACTION_HOVER_MOVE, gvLocal, now)
+            // Directly probe DOM elementFromPoint at exact normalized GeckoView coordinates
+            // so dynamic cursor icon switching stays 100% immediate even if Gecko coalesces hover events.
+            if (gv.width > 0 && gv.height > 0) {
+                GeckoPcModeBridge.probeWebCursorAt(
+                    normX = (gvLocal.x / gv.width.toFloat()).coerceIn(0f, 1f),
+                    normY = (gvLocal.y / gv.height.toFloat()).coerceIn(0f, 1f)
+                )
+            }
         } else if (isHoveringGeckoView) {
             if (geckoView != null) {
                 val exitCoords = Offset(
@@ -97,6 +105,7 @@ object PcModeInputEngine {
                 )
                 dispatchMouseHoverEvent(geckoView, MotionEvent.ACTION_HOVER_EXIT, exitCoords, now)
             }
+            GeckoPcModeBridge.resetWebCursor()
             isHoveringGeckoView = false
         }
     }
@@ -146,20 +155,47 @@ object PcModeInputEngine {
         }
     }
 
+    private fun resolveClickTarget(
+        rootView: View?,
+        geckoView: GeckoView?,
+        isViewportOccluded: Boolean,
+        bypassFloatingBallToGecko: Boolean,
+        rootWindowPos: Offset,
+        cursorRootPx: Offset
+    ): Pair<View, Offset>? {
+        if (bypassFloatingBallToGecko && !isViewportOccluded && geckoView != null) {
+            val gvLocal = toViewLocalCoords(geckoView, rootWindowPos, cursorRootPx)
+            if (gvLocal != null) {
+                return geckoView to gvLocal
+            }
+        }
+        val target = rootView ?: geckoView ?: return null
+        val local = toViewLocalCoords(target, rootWindowPos, cursorRootPx) ?: return null
+        return target to local
+    }
+
     /**
      * Dispatches a complete synthetic Left-Click (`ACTION_DOWN` -> `ACTION_UP` + focus)
-     * at the exact arrow tip `(pos.x, pos.y)` through the root hierarchy.
+     * at the exact arrow tip `(pos.x, pos.y)` through the root hierarchy (or directly to
+     * [geckoView] when bypassing the direct-touch Floating Ball).
      */
     fun dispatchLeftClickAt(
         rootView: View?,
         geckoView: GeckoView?,
         isViewportOccluded: Boolean,
+        bypassFloatingBallToGecko: Boolean = false,
         rootWindowPos: Offset,
         cursorRootPx: Offset
     ): Boolean {
         endContinuousScroll()
-        val target = rootView ?: geckoView ?: return false
-        val local = toViewLocalCoords(target, rootWindowPos, cursorRootPx) ?: return false
+        val (target, local) = resolveClickTarget(
+            rootView = rootView,
+            geckoView = geckoView,
+            isViewportOccluded = isViewportOccluded,
+            bypassFloatingBallToGecko = bypassFloatingBallToGecko,
+            rootWindowPos = rootWindowPos,
+            cursorRootPx = cursorRootPx
+        ) ?: return false
 
         val downTime = SystemClock.uptimeMillis()
         val dispatched = dispatchSyntheticTouch(target, downTime, downTime, MotionEvent.ACTION_DOWN, local)
@@ -183,12 +219,19 @@ object PcModeInputEngine {
         rootView: View?,
         geckoView: GeckoView?,
         isViewportOccluded: Boolean,
+        bypassFloatingBallToGecko: Boolean = false,
         rootWindowPos: Offset,
         cursorRootPx: Offset
     ): Boolean {
         endContinuousScroll()
-        val target = rootView ?: geckoView ?: return false
-        val local = toViewLocalCoords(target, rootWindowPos, cursorRootPx) ?: return false
+        val (target, local) = resolveClickTarget(
+            rootView = rootView,
+            geckoView = geckoView,
+            isViewportOccluded = isViewportOccluded,
+            bypassFloatingBallToGecko = bypassFloatingBallToGecko,
+            rootWindowPos = rootWindowPos,
+            cursorRootPx = cursorRootPx
+        ) ?: return false
 
         val down1 = SystemClock.uptimeMillis()
         val dispatched = dispatchSyntheticTouch(target, down1, down1, MotionEvent.ACTION_DOWN, local)
@@ -286,6 +329,8 @@ object PcModeInputEngine {
     fun startDragAt(
         rootView: View?,
         geckoView: GeckoView?,
+        isViewportOccluded: Boolean = false,
+        bypassFloatingBallToGecko: Boolean = false,
         rootWindowPos: Offset,
         cursorRootPx: Offset
     ): Boolean {
@@ -293,8 +338,14 @@ object PcModeInputEngine {
         if (activeDragTarget != null) {
             cancelDragAt(rootWindowPos, cursorRootPx)
         }
-        val target = rootView ?: geckoView ?: return false
-        val local = toViewLocalCoords(target, rootWindowPos, cursorRootPx) ?: return false
+        val (target, local) = resolveClickTarget(
+            rootView = rootView,
+            geckoView = geckoView,
+            isViewportOccluded = isViewportOccluded,
+            bypassFloatingBallToGecko = bypassFloatingBallToGecko,
+            rootWindowPos = rootWindowPos,
+            cursorRootPx = cursorRootPx
+        ) ?: return false
 
         val now = SystemClock.uptimeMillis()
         activeDragDownTime = now

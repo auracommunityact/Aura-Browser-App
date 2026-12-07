@@ -88,7 +88,7 @@ fun DesktopSettingsModalContent(
     onToggleVirtualMouse: (Boolean) -> Unit,
     onSelectPointerMode: (PcPointerMode) -> Unit,
     onSensitivityChanged: (Float) -> Unit,
-    onCursorSizePercentChanged: (Int) -> Unit,
+    onCursorSizePxChanged: (Int) -> Unit,
     onSearchEngineSelected: (SearchEngineType) -> Unit,
     onThemeModeSelected: (ThemeMode) -> Unit,
     onTrackingProtectionChanged: (Boolean) -> Unit,
@@ -228,7 +228,7 @@ fun DesktopSettingsModalContent(
                         }
                     }
 
-                    // 3. Cursor Arrow Size Slider (1% - 100%) with Real-Time Vector Preview
+                    // 3. PC Arrow Size Slider (16px - 48px, default 24px) with Real-Time Vector Preview
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -238,11 +238,11 @@ fun DesktopSettingsModalContent(
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        val sizePercent = preferences.pcCursorSizePercent.coerceIn(
-                            PcModeStore.MIN_CURSOR_SIZE_PERCENT,
-                            PcModeStore.MAX_CURSOR_SIZE_PERCENT
+                        val sizePx = preferences.pcCursorSizePx.coerceIn(
+                            PcModeStore.MIN_CURSOR_SIZE_PX,
+                            PcModeStore.MAX_CURSOR_SIZE_PX
                         )
-                        val previewScale = PcModeStore.cursorSizePercentToScale(sizePercent)
+                        val previewScale = PcModeStore.cursorSizePxToScale(sizePx)
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -251,12 +251,12 @@ fun DesktopSettingsModalContent(
                         ) {
                             Column {
                                 Text(
-                                    text = "Cursor Arrow Size",
+                                    text = "PC Arrow Size",
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                     color = Color.White
                                 )
                                 Text(
-                                    text = "Smooth vector scaling (1% – 100%, zero pixelation)",
+                                    text = "Cursor Scale (16px – 48px • Default 24px • Saved automatically)",
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                     color = Color.White.copy(alpha = 0.56f)
                                 )
@@ -267,7 +267,7 @@ fun DesktopSettingsModalContent(
                                 border = BorderStroke(1.dp, DesktopAccentBlue.copy(alpha = 0.55f))
                             ) {
                                 Text(
-                                    text = "$sizePercent%",
+                                    text = "${sizePx}px",
                                     style = MaterialTheme.typography.labelMedium.copy(
                                         fontFamily = JetBrainsMonoFamily,
                                         fontWeight = FontWeight.Bold
@@ -289,7 +289,7 @@ fun DesktopSettingsModalContent(
                             // Live Vector Arrow Preview Stage
                             Box(
                                 modifier = Modifier
-                                    .size(width = 96.dp, height = 66.dp)
+                                    .size(width = 96.dp, height = 74.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(
                                         Brush.radialGradient(
@@ -316,8 +316,9 @@ fun DesktopSettingsModalContent(
                                     }
 
                                     // Center the vector arrow cleanly inside the preview stage
-                                    val arrowWidth = 13.5f * 1.18.dp.toPx() * previewScale
-                                    val arrowHeight = 21.5f * 1.18.dp.toPx() * previewScale
+                                    val unitPx = (24f / 21.5f).dp.toPx() * previewScale
+                                    val arrowWidth = 13.5f * unitPx
+                                    val arrowHeight = 21.5f * unitPx
                                     val tip = Offset(
                                         x = (size.width - arrowWidth) * 0.5f,
                                         y = (size.height - arrowHeight) * 0.44f
@@ -340,17 +341,17 @@ fun DesktopSettingsModalContent(
 
                             Column(modifier = Modifier.weight(1f)) {
                                 Slider(
-                                    value = sizePercent.toFloat(),
+                                    value = sizePx.toFloat(),
                                     onValueChange = { raw ->
-                                        onCursorSizePercentChanged(
+                                        onCursorSizePxChanged(
                                             raw.roundToInt().coerceIn(
-                                                PcModeStore.MIN_CURSOR_SIZE_PERCENT,
-                                                PcModeStore.MAX_CURSOR_SIZE_PERCENT
+                                                PcModeStore.MIN_CURSOR_SIZE_PX,
+                                                PcModeStore.MAX_CURSOR_SIZE_PX
                                             )
                                         )
                                     },
-                                    valueRange = PcModeStore.MIN_CURSOR_SIZE_PERCENT.toFloat()..
-                                        PcModeStore.MAX_CURSOR_SIZE_PERCENT.toFloat(),
+                                    valueRange = PcModeStore.MIN_CURSOR_SIZE_PX.toFloat()..
+                                        PcModeStore.MAX_CURSOR_SIZE_PX.toFloat(),
                                     colors = SliderDefaults.colors(
                                         thumbColor = DesktopAccentBlue,
                                         activeTrackColor = DesktopAccentBlue
@@ -362,7 +363,7 @@ fun DesktopSettingsModalContent(
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text(
-                                        text = "1%",
+                                        text = "16px",
                                         style = MaterialTheme.typography.labelSmall.copy(
                                             fontSize = 9.5.sp,
                                             fontFamily = JetBrainsMonoFamily
@@ -370,7 +371,7 @@ fun DesktopSettingsModalContent(
                                         color = Color.White.copy(alpha = 0.48f)
                                     )
                                     Text(
-                                        text = "50%",
+                                        text = "24px",
                                         style = MaterialTheme.typography.labelSmall.copy(
                                             fontSize = 9.5.sp,
                                             fontFamily = JetBrainsMonoFamily
@@ -378,7 +379,7 @@ fun DesktopSettingsModalContent(
                                         color = Color.White.copy(alpha = 0.48f)
                                     )
                                     Text(
-                                        text = "100%",
+                                        text = "48px",
                                         style = MaterialTheme.typography.labelSmall.copy(
                                             fontSize = 9.5.sp,
                                             fontFamily = JetBrainsMonoFamily
@@ -393,11 +394,11 @@ fun DesktopSettingsModalContent(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            listOf(1 to "1%", 25 to "25%", 50 to "50%", 75 to "75%", 100 to "100%").forEach { (pct, label) ->
+                            listOf(16 to "16px", 24 to "24px", 32 to "32px", 40 to "40px", 48 to "48px").forEach { (pxVal, label) ->
                                 PresetChip(
                                     label = label,
-                                    selected = abs(sizePercent - pct) <= 2,
-                                    onClick = { onCursorSizePercentChanged(pct) },
+                                    selected = abs(sizePx - pxVal) <= 1,
+                                    onClick = { onCursorSizePxChanged(pxVal) },
                                     modifier = Modifier.weight(1f)
                                 )
                             }

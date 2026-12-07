@@ -2,6 +2,7 @@ package com.example.ui.settings
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -88,6 +89,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
@@ -103,6 +106,7 @@ import com.example.browser.GeckoEngineInfo
 import com.example.browser.PasskeyCapabilityReport
 import com.example.browser.WebAuthDiagnostics
 import com.example.designsystem.VeyraLogoMark
+import com.example.ui.pcmode.drawDesktopArrowPointer
 import com.example.designsystem.VeyraPrimaryButton
 import com.example.designsystem.VeyraSettingsItem
 import com.example.designsystem.VeyraTopBar
@@ -143,6 +147,7 @@ private enum class SettingsDialogType {
     LARGE_FILE_THRESHOLD,
     CLEAR_DATA,
     PC_POINTER_MODE,
+    PC_CURSOR_SIZE,
     PC_CURSOR_SENSITIVITY,
     PASSKEYS_AND_AUTOFILL,
     ENGINE_INFO,
@@ -178,6 +183,7 @@ fun SettingsScreen(
     onDesktopModeDefaultChanged: (Boolean) -> Unit,
     onPcModeToggled: (Boolean) -> Unit = {},
     onPcPointerModeSelected: (PcPointerMode) -> Unit = {},
+    onPcCursorSizePxChanged: (Int) -> Unit = {},
     onPcCursorSensitivityChanged: (Float) -> Unit = {},
     onPageZoomChanged: (Int) -> Unit,
     onAskBeforeDownloadChanged: (Boolean) -> Unit,
@@ -281,6 +287,26 @@ fun SettingsScreen(
                     trailingText = preferences.pcPointerMode.label,
                     onClick = { activeDialog = SettingsDialogType.PC_POINTER_MODE },
                     modifier = Modifier.testTag("settings_pc_pointer_mode")
+                )
+            }
+        )
+        add(
+            SearchableSettingRow(
+                entry = SettingsSearchEntry(
+                    id = "pc_cursor_size",
+                    section = "PC MODE",
+                    title = "PC Arrow Size",
+                    subtitle = "Virtual cursor scale (16px – 48px, default 24px) with live preview",
+                    keywords = "pc arrow size cursor scale pointer size mouse arrow 16px 24px 48px"
+                )
+            ) {
+                VeyraSettingsItem(
+                    icon = Icons.Default.Mouse,
+                    title = "PC Arrow Size",
+                    subtitle = "Virtual cursor scale (16px – 48px • Default 24px)",
+                    trailingText = "${preferences.pcCursorSizePx}px",
+                    onClick = { activeDialog = SettingsDialogType.PC_CURSOR_SIZE },
+                    modifier = Modifier.testTag("settings_pc_arrow_size")
                 )
             }
         )
@@ -1607,6 +1633,93 @@ fun SettingsScreen(
                     activeDialog = SettingsDialogType.NONE
                 },
                 onDismiss = { activeDialog = SettingsDialogType.NONE }
+            )
+        }
+
+        SettingsDialogType.PC_CURSOR_SIZE -> {
+            var sizePxSlider by remember { mutableStateOf(preferences.pcCursorSizePx) }
+            val previewScale = PcModeStore.cursorSizePxToScale(sizePxSlider)
+            AlertDialog(
+                onDismissRequest = { activeDialog = SettingsDialogType.NONE },
+                title = { Text("PC Arrow Size") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 88.dp, height = 74.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        Brush.radialGradient(
+                                            colors = listOf(Color(0xFF1E2638), Color(0xFF111520))
+                                        )
+                                    )
+                                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                                    .testTag("settings_pc_arrow_size_preview"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val unitPx = (24f / 21.5f).dp.toPx() * previewScale
+                                    val arrowW = 13.5f * unitPx
+                                    val arrowH = 21.5f * unitPx
+                                    val tip = Offset(
+                                        x = (size.width - arrowW) * 0.5f,
+                                        y = (size.height - arrowH) * 0.46f
+                                    )
+                                    drawDesktopArrowPointer(tip = tip, cursorScale = previewScale)
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${sizePxSlider}px",
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Slider(
+                                    value = sizePxSlider.toFloat(),
+                                    onValueChange = { raw ->
+                                        sizePxSlider = raw.roundToInt().coerceIn(
+                                            PcModeStore.MIN_CURSOR_SIZE_PX,
+                                            PcModeStore.MAX_CURSOR_SIZE_PX
+                                        )
+                                    },
+                                    valueRange = PcModeStore.MIN_CURSOR_SIZE_PX.toFloat()..
+                                        PcModeStore.MAX_CURSOR_SIZE_PX.toFloat(),
+                                    modifier = Modifier.testTag("settings_pc_arrow_size_slider")
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("16px", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("24px", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("48px", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                        Text(
+                            text = "Dynamically scales the PC Mode virtual cursor arrow (16px to 48px, default 24px) and saves across sessions.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                confirmButton = {
+                    VeyraPrimaryButton(
+                        text = "Apply",
+                        onClick = {
+                            onPcCursorSizePxChanged(sizePxSlider)
+                            activeDialog = SettingsDialogType.NONE
+                        }
+                    )
+                },
+                dismissButton = {
+                    TextButton(onClick = { activeDialog = SettingsDialogType.NONE }) { Text("Cancel") }
+                }
             )
         }
 

@@ -1158,6 +1158,9 @@ class BrowserViewModel(
     fun updatePcCursorSizePercent(percent: Int) = viewModelScope.launch {
         settingsRepo.setPcCursorSizePercent(percent)
     }
+    fun updatePcCursorSizePx(sizePx: Int) = viewModelScope.launch {
+        settingsRepo.setPcCursorSizePx(sizePx)
+    }
     fun setPcVirtualMouseEnabled(enabled: Boolean) = viewModelScope.launch {
         val targetMode = if (enabled) {
             com.example.settings.PcModeStore.getLastActiveVirtualPointerMode(appContext)

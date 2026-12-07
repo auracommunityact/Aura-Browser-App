@@ -13,7 +13,6 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +29,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.KeyboardCommandKey
 import androidx.compose.material.icons.filled.KeyboardHide
 import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.PowerSettingsNew
@@ -41,7 +41,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -54,11 +56,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -158,13 +163,57 @@ object FloatingBallSnapMath {
 }
 
 /**
+ * Direct-finger-touch-only tap modifier.
+ * Strictly accepts ONLY real physical finger touch events (`!SyntheticPointerDispatch.isActive &&
+ * PointerType.Touch`) and completely ignores all synthetic virtual PC arrow pointer events.
+ */
+@Composable
+private fun Modifier.directFingerTouchOnlyTap(
+    onTap: () -> Unit
+): Modifier {
+    val latestOnTap by rememberUpdatedState(onTap)
+    val slopPx = with(LocalDensity.current) { 12.dp.toPx() }
+    return this.pointerInput(slopPx) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
+            if (SyntheticPointerDispatch.isActive || down.type != PointerType.Touch) {
+                return@awaitEachGesture
+            }
+            down.consume()
+            val startPos = down.position
+            var movedTooFar = false
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Main)
+                if (SyntheticPointerDispatch.isActive) return@awaitEachGesture
+                val change = event.changes.firstOrNull { it.id == down.id }
+                    ?: event.changes.firstOrNull()
+                if (change == null) break
+                if (!change.pressed) {
+                    change.consume()
+                    val dist = hypot(change.position.x - startPos.x, change.position.y - startPos.y)
+                    val insideBounds = change.position.x in 0f..size.width.toFloat() &&
+                        change.position.y in 0f..size.height.toFloat()
+                    if (!movedTooFar && dist <= slopPx && insideBounds) {
+                        latestOnTap()
+                    }
+                    break
+                }
+                val dist = hypot(change.position.x - startPos.x, change.position.y - startPos.y)
+                if (dist > slopPx) movedTooFar = true
+            }
+        }
+    }
+}
+
+/**
  * Veyra Draggable Floating Action Ball (52dp x 52dp) & Inward Floating Menu for PC Mode:
- * - Freely draggable via touch or virtual mouse with automatic smooth spring corner snapping
- *   to the nearest corner (Top-Left, Top-Right, Bottom-Left, Bottom-Right) with a 16dp margin.
- * - Tapping without dragging opens a sleek dark floating menu anchored inward next to the ball
- *   containing the explicit **"Open Keyboard" / "Close Keyboard"** toggle + quick PC controls.
- * - Positioned above all webpages, modals, hamburger menu, and Classic trackpad (`zIndex = 99980f`),
- *   directly underneath the topmost Virtual Cursor (`2147483647f`).
+ * - Controlled STRICTLY by direct physical finger touch (`!SyntheticPointerDispatch.isActive &&
+ *   PointerType.Touch`). Completely ignores the custom virtual PC arrow so the virtual arrow
+ *   glides underneath the ball (`zIndex = 100100f` vs virtual cursor `100000f`) and never hovers,
+ *   drags, or triggers the ball or its menu.
+ * - Freely draggable via real finger touch with smooth spring corner snapping to the nearest
+ *   corner (Top-Left, Top-Right, Bottom-Left, Bottom-Right) with a 16dp margin.
+ * - Tapping with a finger opens the inward floating menu with **"Open Keyboard"** & **"PC Keys"**.
  */
 @Composable
 fun VeyraFloatingActionBallOverlay(
@@ -172,10 +221,12 @@ fun VeyraFloatingActionBallOverlay(
     containerHeightPx: Float,
     isMenuOpen: Boolean,
     isManualKeyboardOpen: Boolean,
+    isPcKeypadOpen: Boolean,
     hasFocusedTextInput: Boolean,
     pointerMode: PcPointerMode,
     onMenuOpenChanged: (Boolean) -> Unit,
     onToggleManualKeyboard: () -> Unit,
+    onTogglePcKeypad: () -> Unit,
     onCyclePointerMode: () -> Unit,
     onOpenMouseSettings: () -> Unit,
     onReloadPage: () -> Unit,
@@ -185,6 +236,7 @@ fun VeyraFloatingActionBallOverlay(
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
+    val cursorEngine = LocalCursorEngine.current
 
     val ballSizeDp = 52.dp
     val cornerMarginDp = 16.dp
@@ -229,37 +281,66 @@ fun VeyraFloatingActionBallOverlay(
     val latestOnMenuOpenChanged by rememberUpdatedState(onMenuOpenChanged)
 
     val defaultMenuWidthPx = with(density) { menuWidthDp.toPx() }.roundToInt()
-    val defaultMenuHeightPx = with(density) { 268.dp.toPx() }.roundToInt()
+    val defaultMenuHeightPx = with(density) { 330.dp.toPx() }.roundToInt()
     var measuredMenuWidthPx by remember { mutableIntStateOf(defaultMenuWidthPx) }
     var measuredMenuHeightPx by remember { mutableIntStateOf(defaultMenuHeightPx) }
+
+    val menuPos = FloatingBallSnapMath.computeInwardMenuPosition(
+        corner = snappedCorner,
+        ballTopLeft = ballAnim.value,
+        ballSizePx = ballSizePx,
+        menuWidthPx = measuredMenuWidthPx.toFloat(),
+        menuHeightPx = measuredMenuHeightPx.toFloat(),
+        viewportWidth = containerWidthPx,
+        viewportHeight = containerHeightPx,
+        gapPx = gapPx,
+        safeMarginPx = safeMarginPx
+    )
+
+    // Sync exact live Floating Ball + Menu exclusion bounds into CursorEngineController
+    // so Advance Mode lets direct finger touches through to the ball/menu while the virtual
+    // cursor strictly ignores and never drags/clicks the Floating Ball or its Menu.
+    val currentBallPos = ballAnim.value
+    SideEffect {
+        val bRect = Rect(
+            left = currentBallPos.x,
+            top = currentBallPos.y,
+            right = currentBallPos.x + ballSizePx,
+            bottom = currentBallPos.y + ballSizePx
+        )
+        val mRect = if (isMenuOpen) {
+            Rect(
+                left = menuPos.x,
+                top = menuPos.y,
+                right = menuPos.x + measuredMenuWidthPx.toFloat(),
+                bottom = menuPos.y + measuredMenuHeightPx.toFloat()
+            )
+        } else {
+            null
+        }
+        cursorEngine?.updateFloatingBallBounds(bRect, mRect, isMenuOpen)
+    }
+
+    DisposableEffect(cursorEngine) {
+        onDispose {
+            cursorEngine?.updateFloatingBallBounds(null, null, false)
+        }
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .zIndex(99980f)
+            .zIndex(100100f)
     ) {
-        // Click-outside dismiss scrim when menu is expanded
+        // Direct-finger-only dismiss scrim when menu is expanded (completely ignores virtual arrow)
         if (isMenuOpen) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .clickable { onMenuOpenChanged(false) }
+                    .directFingerTouchOnlyTap { onMenuOpenChanged(false) }
                     .testTag("pc_floating_ball_menu_backdrop")
             )
         }
-
-        // Sleek Inward-Anchored Floating Menu
-        val menuPos = FloatingBallSnapMath.computeInwardMenuPosition(
-            corner = snappedCorner,
-            ballTopLeft = ballAnim.value,
-            ballSizePx = ballSizePx,
-            menuWidthPx = measuredMenuWidthPx.toFloat(),
-            menuHeightPx = measuredMenuHeightPx.toFloat(),
-            viewportWidth = containerWidthPx,
-            viewportHeight = containerHeightPx,
-            gapPx = gapPx,
-            safeMarginPx = safeMarginPx
-        )
 
         val originX = when (snappedCorner) {
             FloatingBallCorner.TOP_LEFT, FloatingBallCorner.BOTTOM_LEFT -> 0f
@@ -305,7 +386,16 @@ fun VeyraFloatingActionBallOverlay(
                         if (sz.width > 0) measuredMenuWidthPx = sz.width
                         if (sz.height > 0) measuredMenuHeightPx = sz.height
                     }
-                    .clickable(enabled = false) {}
+                    .pointerInput(Unit) {
+                        // Consume direct finger touches on empty menu padding so they don't dismiss the menu,
+                        // while strictly ignoring synthetic virtual arrow events.
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            if (!SyntheticPointerDispatch.isActive && down.type == PointerType.Touch) {
+                                down.consume()
+                            }
+                        }
+                    }
                     .testTag("pc_floating_ball_menu")
             ) {
                 Column(modifier = Modifier.padding(vertical = 8.dp)) {
@@ -349,13 +439,8 @@ fun VeyraFloatingActionBallOverlay(
                         modifier = Modifier.padding(vertical = 6.dp)
                     )
 
-                    // Primary Action: Manual Open / Close Keyboard Toggle
+                    // Primary Action: Manual Open / Close Keyboard Toggle (Direct Finger Touch ONLY)
                     Surface(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onMenuOpenChanged(false)
-                            onToggleManualKeyboard()
-                        },
                         shape = RoundedCornerShape(10.dp),
                         color = if (isManualKeyboardOpen) {
                             Color(0xFFE53935).copy(alpha = 0.22f)
@@ -373,10 +458,11 @@ fun VeyraFloatingActionBallOverlay(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 8.dp)
-                            .pcCursorHoverHighlight(
-                                hoverColor = DesktopAccentBlue.copy(alpha = 0.30f),
-                                shape = RoundedCornerShape(10.dp)
-                            )
+                            .directFingerTouchOnlyTap {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onMenuOpenChanged(false)
+                                onToggleManualKeyboard()
+                            }
                             .testTag("pc_floating_ball_keyboard_toggle")
                     ) {
                         Row(
@@ -406,6 +492,82 @@ fun VeyraFloatingActionBallOverlay(
                                     color = Color.White.copy(alpha = 0.66f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    // Secondary Primary Action: PC Keys Hardware Shortcut Keypad Toggle (Direct Finger Touch ONLY)
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isPcKeypadOpen) {
+                            VeyraSuccessGreen.copy(alpha = 0.20f)
+                        } else {
+                            Color.White.copy(alpha = 0.06f)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (isPcKeypadOpen) {
+                                VeyraSuccessGreen.copy(alpha = 0.65f)
+                            } else {
+                                Color.White.copy(alpha = 0.16f)
+                            }
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 8.dp, end = 8.dp, top = 6.dp)
+                            .directFingerTouchOnlyTap {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onMenuOpenChanged(false)
+                                onTogglePcKeypad()
+                            }
+                            .testTag("pc_floating_ball_pc_keys_toggle")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.KeyboardCommandKey,
+                                contentDescription = if (isPcKeypadOpen) "Close PC Keys" else "Open PC Keys",
+                                tint = if (isPcKeypadOpen) VeyraSuccessGreen else Color(0xFFB3C7FF),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "PC Keys",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = if (isPcKeypadOpen) {
+                                        "Shortcut keypad active"
+                                    } else {
+                                        "Esc, Ctrl, Alt, Arrows, F1–F12"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                    color = Color.White.copy(alpha = 0.66f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(
+                                        if (isPcKeypadOpen) VeyraSuccessGreen.copy(alpha = 0.22f)
+                                        else Color.White.copy(alpha = 0.08f)
+                                    )
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = if (isPcKeypadOpen) "ON" else "OFF",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = if (isPcKeypadOpen) VeyraSuccessGreen else Color.White.copy(alpha = 0.65f)
                                 )
                             }
                         }
@@ -462,7 +624,8 @@ fun VeyraFloatingActionBallOverlay(
             }
         }
 
-        // 52dp x 52dp Circular Draggable Floating Action Ball with Glowing Border & Corner Snap
+        // 52dp x 52dp Circular Draggable Floating Action Ball (STRICTLY DIRECT FINGER TOUCH ONLY)
+        // Intentionally has NO pcCursorHoverHighlight so virtual arrow completely ignores it.
         Box(
             modifier = Modifier
                 .offset {
@@ -500,14 +663,13 @@ fun VeyraFloatingActionBallOverlay(
                     ),
                     shape = CircleShape
                 )
-                .pcCursorHoverHighlight(
-                    hoverColor = DesktopAccentBlue.copy(alpha = 0.22f),
-                    shape = CircleShape,
-                    cursorType = if (isBeingDragged) PcCursorType.MOVE else PcCursorType.POINTER
-                )
                 .pointerInput(containerWidthPx, containerHeightPx, ballSizePx, marginPx) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        // Strictly ignore all synthetic virtual-arrow clicks/drags & non-touch pointers!
+                        if (SyntheticPointerDispatch.isActive || down.type != PointerType.Touch) {
+                            return@awaitEachGesture
+                        }
                         down.consume()
                         var totalMoved = 0f
                         var didDrag = false
@@ -517,12 +679,14 @@ fun VeyraFloatingActionBallOverlay(
 
                         while (true) {
                             val event = awaitPointerEvent()
+                            if (SyntheticPointerDispatch.isActive) return@awaitEachGesture
                             val change = event.changes.firstOrNull { it.id == down.id }
                                 ?: event.changes.firstOrNull()
                             if (change == null || !change.pressed) {
                                 change?.consume()
                                 break
                             }
+                            if (change.type != PointerType.Touch) continue
                             val delta = change.position - change.previousPosition
                             val stepDist = hypot(delta.x, delta.y)
                             if (stepDist > 0.1f) {
@@ -577,7 +741,7 @@ fun VeyraFloatingActionBallOverlay(
                                 )
                             }
                         } else {
-                            // Clean tap without drag -> toggle inward floating menu
+                            // Clean physical finger tap without drag -> toggle inward floating menu
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             latestOnMenuOpenChanged(!latestMenuOpen)
                         }
@@ -617,8 +781,7 @@ private fun FloatingBallMenuRow(
             .fillMaxWidth()
             .padding(horizontal = 6.dp)
             .clip(RoundedCornerShape(8.dp))
-            .pcCursorHoverHighlight(Color.White.copy(alpha = 0.13f), RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
+            .directFingerTouchOnlyTap(onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp)
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically,

@@ -10,7 +10,15 @@
 
   const state = {
     pcModeEnabled: false,
-    keyboardUnlocked: false
+    keyboardUnlocked: false,
+    stickyModifiers: {
+      ctrl: false,
+      alt: false,
+      shift: false,
+      ctrlLocked: false,
+      altLocked: false,
+      shiftLocked: false
+    }
   };
 
   let nativePort = null;
@@ -44,7 +52,8 @@
       broadcastToFrames({
         type: "pc_state",
         enabled: state.pcModeEnabled,
-        keyboardUnlocked: state.keyboardUnlocked
+        keyboardUnlocked: state.keyboardUnlocked,
+        stickyModifiers: state.stickyModifiers
       });
     } else if (msg.type === "unlock_keyboard") {
       state.keyboardUnlocked = true;
@@ -52,6 +61,37 @@
     } else if (msg.type === "lock_keyboard") {
       state.keyboardUnlocked = false;
       broadcastToFrames({ type: "lock_keyboard" });
+    } else if (msg.type === "sticky_modifiers") {
+      state.stickyModifiers = {
+        ctrl: Boolean(msg.ctrl),
+        alt: Boolean(msg.alt),
+        shift: Boolean(msg.shift),
+        ctrlLocked: Boolean(msg.ctrlLocked),
+        altLocked: Boolean(msg.altLocked),
+        shiftLocked: Boolean(msg.shiftLocked)
+      };
+      broadcastToFrames({
+        type: "sticky_modifiers",
+        stickyModifiers: state.stickyModifiers
+      });
+    } else if (msg.type === "dispatch_pc_key") {
+      broadcastToFrames({
+        type: "dispatch_pc_key",
+        key: msg.key || "",
+        code: msg.code || "",
+        keyCode: Number(msg.keyCode) || 0,
+        ctrlKey: Boolean(msg.ctrlKey),
+        altKey: Boolean(msg.altKey),
+        shiftKey: Boolean(msg.shiftKey),
+        metaKey: Boolean(msg.metaKey),
+        sendKeyPress: Boolean(msg.sendKeyPress)
+      });
+    } else if (msg.type === "probe_cursor") {
+      broadcastToFrames({
+        type: "probe_cursor",
+        nx: Number(msg.nx),
+        ny: Number(msg.ny)
+      });
     }
   }
 
@@ -77,7 +117,8 @@
       port.postMessage({
         type: "pc_state",
         enabled: state.pcModeEnabled,
-        keyboardUnlocked: state.keyboardUnlocked
+        keyboardUnlocked: state.keyboardUnlocked,
+        stickyModifiers: state.stickyModifiers
       });
     } catch (_e) {
       framePorts.delete(port);
@@ -100,6 +141,11 @@
       } else if (msg.type === "keyboard_relocked") {
         state.keyboardUnlocked = false;
         postToNative({ type: "keyboard_relocked" });
+      } else if (msg.type === "sticky_consumed") {
+        if (!state.stickyModifiers.ctrlLocked) state.stickyModifiers.ctrl = false;
+        if (!state.stickyModifiers.altLocked) state.stickyModifiers.alt = false;
+        if (!state.stickyModifiers.shiftLocked) state.stickyModifiers.shift = false;
+        postToNative({ type: "sticky_consumed" });
       }
     });
 

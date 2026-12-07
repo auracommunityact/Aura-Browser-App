@@ -52,15 +52,29 @@ object PcModeStore {
     private const val KEY_LAST_VIRTUAL_POINTER_MODE = "pcLastVirtualPointerMode"
     private const val KEY_CURSOR_SENSITIVITY = "pcCursorSensitivity"
     private const val KEY_CURSOR_SIZE_PERCENT = "pcCursorSizePercent"
+    private const val KEY_CURSOR_SIZE_PX = "pcCursorSizePx"
     private const val KEY_PENDING_BOOT_SPLASH = "pc_mode_pending_boot_splash"
 
     const val DEFAULT_SENSITIVITY = 1.6f
     const val MIN_SENSITIVITY = 0.8f
     const val MAX_SENSITIVITY = 3.0f
 
+    const val DEFAULT_CURSOR_SIZE_PX = 24
+    const val MIN_CURSOR_SIZE_PX = 16
+    const val MAX_CURSOR_SIZE_PX = 48
+
     const val DEFAULT_CURSOR_SIZE_PERCENT = 50
     const val MIN_CURSOR_SIZE_PERCENT = 1
     const val MAX_CURSOR_SIZE_PERCENT = 100
+
+    /**
+     * Converts the user-selected PC Arrow Size (`16px`..`48px`, default `24px`) directly into a
+     * crisp vector Canvas scale multiplier (`0.667x` at 16px -> `1.000x` at 24px -> `2.000x` at 48px).
+     */
+    fun cursorSizePxToScale(sizePx: Int): Float {
+        val clamped = sizePx.coerceIn(MIN_CURSOR_SIZE_PX, MAX_CURSOR_SIZE_PX)
+        return clamped.toFloat() / DEFAULT_CURSOR_SIZE_PX.toFloat()
+    }
 
     /**
      * Maps a user-facing 1%..100% slider percentage smoothly to a crisp vector Canvas scale factor
@@ -126,6 +140,21 @@ object PcModeStore {
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putFloat(KEY_CURSOR_SENSITIVITY, sensitivity.coerceIn(MIN_SENSITIVITY, MAX_SENSITIVITY))
+            .apply()
+    }
+
+    fun getCursorSizePx(context: Context): Int {
+        return context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getInt(KEY_CURSOR_SIZE_PX, DEFAULT_CURSOR_SIZE_PX)
+            .coerceIn(MIN_CURSOR_SIZE_PX, MAX_CURSOR_SIZE_PX)
+    }
+
+    fun setCursorSizePx(context: Context, sizePx: Int) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_CURSOR_SIZE_PX, sizePx.coerceIn(MIN_CURSOR_SIZE_PX, MAX_CURSOR_SIZE_PX))
             .apply()
     }
 

@@ -162,11 +162,11 @@ fun UbuntuDesktopShell(
     adBlockerSummary: String,
     pointerMode: PcPointerMode,
     cursorSensitivity: Float,
-    cursorSizePercent: Int,
+    cursorSizePx: Int,
     onToggleVirtualMouse: (Boolean) -> Unit,
     onSelectPointerMode: (PcPointerMode) -> Unit,
     onCursorSensitivityChanged: (Float) -> Unit,
-    onCursorSizePercentChanged: (Int) -> Unit,
+    onCursorSizePxChanged: (Int) -> Unit,
     onSearchEngineSelected: (SearchEngineType) -> Unit,
     onThemeModeSelected: (ThemeMode) -> Unit,
     onTrackingProtectionChanged: (Boolean) -> Unit,
@@ -210,6 +210,8 @@ fun UbuntuDesktopShell(
 
     var isHamburgerMenuOpen by remember { mutableStateOf(false) }
     var isFloatingBallMenuOpen by remember { mutableStateOf(false) }
+    var isPcKeypadOpen by remember { mutableStateOf(false) }
+    var stickyModifiers by remember { mutableStateOf(StickyModifiersState()) }
     var activeModal by remember { mutableStateOf(DesktopModalType.NONE) }
     var isTerminalOpen by remember { mutableStateOf(false) }
     var isUrlLongPressSheetOpen by remember { mutableStateOf(false) }
@@ -237,17 +239,24 @@ fun UbuntuDesktopShell(
     val webCursorType by GeckoPcModeBridge.webCursorType.collectAsStateWithLifecycle()
     val hasFocusedWebInput by GeckoPcModeBridge.hasFocusedWebInput.collectAsStateWithLifecycle()
     val keyboardRelockedCounter by GeckoPcModeBridge.keyboardRelockedCounter.collectAsStateWithLifecycle()
+    val stickyConsumedCounter by GeckoPcModeBridge.stickyConsumedCounter.collectAsStateWithLifecycle()
 
     val cursorEngine = remember {
         CursorEngineController(
             initialMode = pointerMode,
             initialSensitivity = cursorSensitivity,
-            initialCursorSizePercent = cursorSizePercent
+            initialCursorSizePx = cursorSizePx
         )
     }
 
     val currentTab = activeTab
     val showWebContent = currentTab != null && !currentTab.isHomePage
+    val activeTopLayer = when {
+        isContextMenuOpen -> CursorUiLayer.CONTEXT_MENU
+        isHamburgerMenuOpen -> CursorUiLayer.DROPDOWN_MENU
+        activeModal != DesktopModalType.NONE -> CursorUiLayer.MODAL
+        else -> CursorUiLayer.BASE_CONTENT
+    }
     val isViewportOccluded = isHamburgerMenuOpen ||
         isFloatingBallMenuOpen ||
         activeModal != DesktopModalType.NONE ||
@@ -361,22 +370,64 @@ fun UbuntuDesktopShell(
         }
     }
 
+    // Sync sticky Ctrl/Alt/Shift modifier states to WebExtension so mobile keyboard inherits them
+    LaunchedEffect(stickyModifiers) {
+        GeckoPcModeBridge.syncStickyModifiers(stickyModifiers)
+    }
+
+    // When a mobile keyboard press consumes an armed (non-locked) sticky modifier in content.js,
+    // reset the highlighted keycap on the PC Shortcut Keypad immediately
+    LaunchedEffect(stickyConsumedCounter) {
+        if (stickyConsumedCounter > 0) {
+            stickyModifiers = stickyModifiers.consumeArmed()
+        }
+    }
+
+    fun dispatchPcKeypadHardwareKey(spec: PcHardwareKeySpec) {
+        val effectiveCtrl = spec.ctrlKey || stickyModifiers.ctrl.isActive
+        val effectiveAlt = spec.altKey || stickyModifiers.alt.isActive
+        val effectiveShift = spec.shiftKey || stickyModifiers.shift.isActive
+        val effectiveMeta = spec.metaKey
+
+        GeckoPcModeBridge.dispatchPcHardwareKey(
+            spec = spec,
+            ctrlKey = effectiveCtrl,
+            altKey = effectiveAlt,
+            shiftKey = effectiveShift,
+            metaKey = effectiveMeta
+        )
+
+        // Bridge system clipboard natively for Ctrl+C / Ctrl+V inside GeckoView
+        val gv = if (showWebContent) attachedGeckoView else null
+        if (gv != null && spec.useNativeClipboardBridge && effectiveCtrl &&
+            (spec.androidKeyCode == KeyEvent.KEYCODE_C || spec.androidKeyCode == KeyEvent.KEYCODE_V)
+        ) {
+            PcModeInputEngine.dispatchCtrlShortcutToGecko(gv, spec.androidKeyCode)
+        }
+
+        if (stickyModifiers.hasAnyActive) {
+            stickyModifiers = stickyModifiers.consumeArmed()
+        }
+    }
+
     SideEffect {
         cursorEngine.syncConfig(
             newMode = pointerMode,
             newSensitivity = cursorSensitivity,
-            newCursorSizePercent = cursorSizePercent
+            newCursorSizePx = cursorSizePx
         )
         cursorEngine.syncWebCursorType(if (showWebContent) webCursorType else PcCursorType.DEFAULT)
         cursorEngine.syncHostTargets(
             rootView = rootView,
             geckoView = if (showWebContent) attachedGeckoView else null,
             rootWindowPos = rootWindowPos,
-            isViewportOccluded = isViewportOccluded
+            isViewportOccluded = isViewportOccluded,
+            topLayer = activeTopLayer
         )
     }
 
     val latestLongPressSheetOpen by rememberUpdatedState(isUrlLongPressSheetOpen)
+    val latestFloatingBallMenuOpen by rememberUpdatedState(isFloatingBallMenuOpen)
 
     val advanceRecognizer = remember(cursorEngine) {
         TouchpadGestureRecognizer(
@@ -471,6 +522,7 @@ fun UbuntuDesktopShell(
             cursorEngine.isDragging -> cursorEngine.cancelDrag()
             isContextMenuOpen -> isContextMenuOpen = false
             isFloatingBallMenuOpen -> isFloatingBallMenuOpen = false
+            isPcKeypadOpen -> isPcKeypadOpen = false
             isHamburgerMenuOpen -> isHamburgerMenuOpen = false
             activeModal != DesktopModalType.NONE -> activeModal = DesktopModalType.NONE
             isUrlLongPressSheetOpen -> isUrlLongPressSheetOpen = false
@@ -516,6 +568,15 @@ fun UbuntuDesktopShell(
 
                             val firstTouchChanges = firstEvent.changes.filter { it.type == PointerType.Touch }
                             if (firstTouchChanges.none { it.pressed }) return@awaitEachGesture
+
+                            // Direct Finger Touch Exclusion: NEVER intercept real finger touches aimed at the
+                            // Veyra Floating Ball or its open Floating Menu so direct finger control always works!
+                            val firstDownPos = firstTouchChanges.firstOrNull { it.pressed }?.position
+                            if (latestFloatingBallMenuOpen ||
+                                (firstDownPos != null && cursorEngine.isPointOverFloatingBallOrMenu(firstDownPos))
+                            ) {
+                                return@awaitEachGesture
+                            }
 
                             firstTouchChanges.forEach { it.consume() }
                             val firstPressed = firstTouchChanges
@@ -769,7 +830,7 @@ fun UbuntuDesktopShell(
                         onToggleVirtualMouse = onToggleVirtualMouse,
                         onSelectPointerMode = onSelectPointerMode,
                         onSensitivityChanged = onCursorSensitivityChanged,
-                        onCursorSizePercentChanged = onCursorSizePercentChanged,
+                        onCursorSizePxChanged = onCursorSizePxChanged,
                         onSearchEngineSelected = onSearchEngineSelected,
                         onThemeModeSelected = onThemeModeSelected,
                         onTrackingProtectionChanged = onTrackingProtectionChanged,
@@ -958,12 +1019,29 @@ fun UbuntuDesktopShell(
                     )
                 }
 
-                // 7. VEYRA DRAGGABLE FLOATING ACTION BALL & INWARD MENU (zIndex = 99980f)
+                // 7. FLOATING DRAGGABLE PC SHORTCUT KEYPAD OVERLAY (zIndex = 99965f — below Floating Ball)
+                PcShortcutKeypadOverlay(
+                    visible = isPcKeypadOpen,
+                    containerWidthPx = containerWidthPx,
+                    containerHeightPx = containerHeightPx,
+                    stickyModifiers = stickyModifiers,
+                    onModifierTap = { modKey ->
+                        stickyModifiers = stickyModifiers.onModifierTapped(
+                            key = modKey,
+                            nowMs = SystemClock.uptimeMillis()
+                        )
+                    },
+                    onHardwareKeyPress = ::dispatchPcKeypadHardwareKey,
+                    onClose = { isPcKeypadOpen = false }
+                )
+
+                // 8. VEYRA DRAGGABLE FLOATING ACTION BALL & INWARD MENU (zIndex = 99980f)
                 VeyraFloatingActionBallOverlay(
                     containerWidthPx = containerWidthPx,
                     containerHeightPx = containerHeightPx,
                     isMenuOpen = isFloatingBallMenuOpen,
                     isManualKeyboardOpen = isManualKeyboardOpen,
+                    isPcKeypadOpen = isPcKeypadOpen,
                     hasFocusedTextInput = hasFocusedWebInput || isOmniboxFocused || isHomeSearchFocused,
                     pointerMode = pointerMode,
                     onMenuOpenChanged = { open ->
@@ -979,6 +1057,9 @@ fun UbuntuDesktopShell(
                         } else {
                             openSoftKeyboardManually()
                         }
+                    },
+                    onTogglePcKeypad = {
+                        isPcKeypadOpen = !isPcKeypadOpen
                     },
                     onCyclePointerMode = {
                         val next = when (pointerMode) {
@@ -996,7 +1077,7 @@ fun UbuntuDesktopShell(
                     onRequestExitPcMode = onRequestExitPcMode
                 )
 
-                // 8. HARDWARE-ACCELERATED 60FPS MULTI-STATE VIRTUAL MOUSE CURSOR (zIndex = 2147483647f — ALWAYS TOPMOST!)
+                // 9. HARDWARE-ACCELERATED 60FPS MULTI-STATE VIRTUAL MOUSE CURSOR (zIndex = 2147483647f — ALWAYS TOPMOST!)
                 VirtualMouseCursorOverlay(
                     cursorEngine = cursorEngine,
                     visible = pointerMode != PcPointerMode.NORMAL

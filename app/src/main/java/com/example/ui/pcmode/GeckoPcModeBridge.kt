@@ -81,6 +81,9 @@ object GeckoPcModeBridge {
     private val _keyboardRelockedCounter = MutableStateFlow(0)
     val keyboardRelockedCounter: StateFlow<Int> = _keyboardRelockedCounter.asStateFlow()
 
+    private val _stickyConsumedCounter = MutableStateFlow(0)
+    val stickyConsumedCounter: StateFlow<Int> = _stickyConsumedCounter.asStateFlow()
+
     fun syncWithRuntime(
         runtime: GeckoRuntime?,
         enabled: Boolean,
@@ -112,6 +115,56 @@ object GeckoPcModeBridge {
         keyboardUnlocked = false
         runOnMainThread {
             postJson(JSONObject().put("type", "lock_keyboard"))
+        }
+    }
+
+    fun syncStickyModifiers(state: StickyModifiersState) {
+        runOnMainThread {
+            postJson(
+                JSONObject()
+                    .put("type", "sticky_modifiers")
+                    .put("ctrl", state.ctrl.isActive)
+                    .put("alt", state.alt.isActive)
+                    .put("shift", state.shift.isActive)
+                    .put("ctrlLocked", state.ctrl.isLocked)
+                    .put("altLocked", state.alt.isLocked)
+                    .put("shiftLocked", state.shift.isLocked)
+            )
+        }
+    }
+
+    fun dispatchPcHardwareKey(
+        spec: PcHardwareKeySpec,
+        ctrlKey: Boolean,
+        altKey: Boolean,
+        shiftKey: Boolean,
+        metaKey: Boolean
+    ) {
+        runOnMainThread {
+            postJson(
+                JSONObject()
+                    .put("type", "dispatch_pc_key")
+                    .put("key", spec.domKey)
+                    .put("code", spec.domCode)
+                    .put("keyCode", spec.keyCode)
+                    .put("ctrlKey", ctrlKey)
+                    .put("altKey", altKey)
+                    .put("shiftKey", shiftKey)
+                    .put("metaKey", metaKey)
+                    .put("sendKeyPress", spec.sendKeyPress)
+            )
+        }
+    }
+
+    fun probeWebCursorAt(normX: Float, normY: Float) {
+        if (!pcModeEnabled) return
+        runOnMainThread {
+            postJson(
+                JSONObject()
+                    .put("type", "probe_cursor")
+                    .put("nx", normX.coerceIn(0f, 1f).toDouble())
+                    .put("ny", normY.coerceIn(0f, 1f).toDouble())
+            )
         }
     }
 
@@ -185,6 +238,9 @@ object GeckoPcModeBridge {
             "keyboard_relocked" -> {
                 keyboardUnlocked = false
                 _keyboardRelockedCounter.value = _keyboardRelockedCounter.value + 1
+            }
+            "sticky_consumed" -> {
+                _stickyConsumedCounter.value = _stickyConsumedCounter.value + 1
             }
         }
     }

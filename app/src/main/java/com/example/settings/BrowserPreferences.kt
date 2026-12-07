@@ -91,6 +91,7 @@ data class BrowserPreferences(
     val pcPointerMode: PcPointerMode = PcPointerMode.CLASSIC,
     val pcCursorSensitivity: Float = PcModeStore.DEFAULT_SENSITIVITY,
     val pcCursorSizePercent: Int = PcModeStore.DEFAULT_CURSOR_SIZE_PERCENT,
+    val pcCursorSizePx: Int = PcModeStore.DEFAULT_CURSOR_SIZE_PX,
     val pageZoomPercent: Int = 100,
     val autoplayAllowed: Boolean = true,
     val websiteNotificationsEnabled: Boolean = true,
@@ -143,6 +144,7 @@ class BrowserPreferencesRepository(private val context: Context) {
         val PC_POINTER_MODE = stringPreferencesKey("pc_pointer_mode")
         val PC_CURSOR_SENSITIVITY = floatPreferencesKey("pc_cursor_sensitivity")
         val PC_CURSOR_SIZE_PERCENT = intPreferencesKey("pc_cursor_size_percent")
+        val PC_CURSOR_SIZE_PX = intPreferencesKey("pc_cursor_size_px")
         val PAGE_ZOOM_PERCENT = intPreferencesKey("page_zoom_percent")
         val AUTOPLAY_ALLOWED = booleanPreferencesKey("autoplay_allowed")
         val WEBSITE_NOTIFICATIONS_ENABLED = booleanPreferencesKey("website_notifications_enabled")
@@ -217,6 +219,9 @@ class BrowserPreferencesRepository(private val context: Context) {
             pcCursorSizePercent = (prefs[Keys.PC_CURSOR_SIZE_PERCENT]
                 ?: PcModeStore.getCursorSizePercent(context))
                 .coerceIn(PcModeStore.MIN_CURSOR_SIZE_PERCENT, PcModeStore.MAX_CURSOR_SIZE_PERCENT),
+            pcCursorSizePx = (prefs[Keys.PC_CURSOR_SIZE_PX]
+                ?: PcModeStore.getCursorSizePx(context))
+                .coerceIn(PcModeStore.MIN_CURSOR_SIZE_PX, PcModeStore.MAX_CURSOR_SIZE_PX),
             pageZoomPercent = (prefs[Keys.PAGE_ZOOM_PERCENT] ?: 100).coerceIn(75, 150),
             autoplayAllowed = prefs[Keys.AUTOPLAY_ALLOWED] ?: true,
             websiteNotificationsEnabled = prefs[Keys.WEBSITE_NOTIFICATIONS_ENABLED] ?: true,
@@ -354,6 +359,12 @@ class BrowserPreferencesRepository(private val context: Context) {
         val clamped = percent.coerceIn(PcModeStore.MIN_CURSOR_SIZE_PERCENT, PcModeStore.MAX_CURSOR_SIZE_PERCENT)
         PcModeStore.setCursorSizePercent(context, clamped)
         context.veyraPrefsDataStore.edit { it[Keys.PC_CURSOR_SIZE_PERCENT] = clamped }
+    }
+
+    suspend fun setPcCursorSizePx(sizePx: Int) {
+        val clamped = sizePx.coerceIn(PcModeStore.MIN_CURSOR_SIZE_PX, PcModeStore.MAX_CURSOR_SIZE_PX)
+        PcModeStore.setCursorSizePx(context, clamped)
+        context.veyraPrefsDataStore.edit { it[Keys.PC_CURSOR_SIZE_PX] = clamped }
     }
 
     suspend fun setPageZoomPercent(percent: Int) {

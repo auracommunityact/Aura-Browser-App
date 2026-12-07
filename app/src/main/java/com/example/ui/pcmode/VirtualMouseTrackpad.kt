@@ -42,6 +42,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -135,7 +136,7 @@ fun VirtualMouseCursorOverlay(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .zIndex(2147483647f)
+            .zIndex(100000f)
             .testTag("pc_mode_virtual_cursor_overlay")
     ) {
         val isDragging = cursorEngine.isDragging
@@ -253,8 +254,10 @@ internal fun DrawScope.drawDesktopArrowPointer(
     tip: Offset,
     cursorScale: Float
 ) {
-    val safeScale = cursorScale.coerceIn(0.35f, 2.2f)
-    val unit = 1.18.dp.toPx() * safeScale
+    val safeScale = cursorScale.coerceIn(0.55f, 2.2f)
+    // Calibrated so cursorScale = 1.0f (24px default) draws a crisp 24dp-tall desktop arrow
+    // (16px -> 16dp, 48px -> 48dp) with zero pixelation.
+    val unit = (24f / 21.5f).dp.toPx() * safeScale
     val arrowPath = Path().apply {
         moveTo(0f, 0f)
         lineTo(0f, 18.8f * unit)
@@ -507,6 +510,7 @@ fun VirtualTrackpadWidget(
         onDispose { classicRecognizer.reset() }
     }
 
+    CompositionLocalProvider(LocalCursorUiLayer provides CursorUiLayer.FLOATING_TOOL) {
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -818,6 +822,7 @@ fun VirtualTrackpadWidget(
             }
         }
     }
+    }
 }
 
 /**
@@ -868,6 +873,7 @@ fun PcContextMenuPopup(
     val xOffset = preferredX.coerceIn(marginPx, maxX)
     val yOffset = preferredY.coerceIn(topSafePx, maxY)
 
+    CompositionLocalProvider(LocalCursorUiLayer provides CursorUiLayer.CONTEXT_MENU) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -929,6 +935,7 @@ fun PcContextMenuPopup(
                 }
             }
         }
+    }
     }
 }
 
