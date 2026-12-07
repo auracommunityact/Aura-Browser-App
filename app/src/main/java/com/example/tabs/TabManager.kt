@@ -387,9 +387,22 @@ class TabManager(
     }
 
     fun updatePreferences(preferences: BrowserPreferences) {
+        val wasPcMode = currentPreferences.pcModeEnabled
         currentPreferences = preferences
         runOnMainThread {
             GeckoRuntimeProvider.applyPreferences(preferences)
+            if (preferences.pcModeEnabled && !wasPcMode) {
+                enforceDesktopModeForAllTabs()
+            }
+        }
+    }
+
+    fun enforceDesktopModeForAllTabs() {
+        runOnMainThread {
+            _tabs.update { list -> list.map { it.copy(isDesktopMode = true) } }
+            sessions.forEach { (_, session) ->
+                AuraGeckoSessionFactory.applyDesktopMode(session, true)
+            }
         }
     }
 
@@ -429,7 +442,7 @@ class TabManager(
                 runtime = runtime,
                 tabId = tab.id,
                 isIncognito = tab.isIncognito,
-                isDesktopMode = tab.isDesktopMode,
+                isDesktopMode = tab.isDesktopMode || currentPreferences.pcModeEnabled,
                 preferencesProvider = { currentPreferences },
                 isPopupsAllowedForOrigin = { rawUrl ->
                     val origin = OriginNormalizer.normalizeOrigin(rawUrl)
@@ -491,7 +504,7 @@ class TabManager(
             url = safeUrl.orEmpty(),
             title = if (safeUrl != null) SearchUrlResolver.extractHost(safeUrl) else if (isIncognito) "Incognito Tab" else "New Tab",
             isIncognito = isIncognito,
-            isDesktopMode = currentPreferences.desktopModeDefault,
+            isDesktopMode = currentPreferences.desktopModeDefault || currentPreferences.pcModeEnabled,
             isSecure = safeUrl?.let { SearchUrlResolver.isSecureUrl(it) } == true,
             isHomePage = safeUrl == null
         )

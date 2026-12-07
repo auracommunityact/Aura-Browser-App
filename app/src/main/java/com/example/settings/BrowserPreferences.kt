@@ -86,6 +86,7 @@ data class BrowserPreferences(
     val httpsOnly: Boolean = true,
     val askBeforeDownload: Boolean = false,
     val desktopModeDefault: Boolean = false,
+    val pcModeEnabled: Boolean = false,
     val pageZoomPercent: Int = 100,
     val autoplayAllowed: Boolean = true,
     val websiteNotificationsEnabled: Boolean = true,
@@ -134,6 +135,7 @@ class BrowserPreferencesRepository(private val context: Context) {
         val HTTPS_ONLY = booleanPreferencesKey("https_only")
         val ASK_BEFORE_DOWNLOAD = booleanPreferencesKey("ask_before_download")
         val DESKTOP_MODE_DEFAULT = booleanPreferencesKey("desktop_mode_default")
+        val PC_MODE_ENABLED = booleanPreferencesKey("pc_mode_enabled")
         val PAGE_ZOOM_PERCENT = intPreferencesKey("page_zoom_percent")
         val AUTOPLAY_ALLOWED = booleanPreferencesKey("autoplay_allowed")
         val WEBSITE_NOTIFICATIONS_ENABLED = booleanPreferencesKey("website_notifications_enabled")
@@ -199,6 +201,7 @@ class BrowserPreferencesRepository(private val context: Context) {
             httpsOnly = prefs[Keys.HTTPS_ONLY] ?: true,
             askBeforeDownload = prefs[Keys.ASK_BEFORE_DOWNLOAD] ?: false,
             desktopModeDefault = prefs[Keys.DESKTOP_MODE_DEFAULT] ?: false,
+            pcModeEnabled = prefs[Keys.PC_MODE_ENABLED] ?: PcModeStore.isPcModeEnabled(context),
             pageZoomPercent = (prefs[Keys.PAGE_ZOOM_PERCENT] ?: 100).coerceIn(75, 150),
             autoplayAllowed = prefs[Keys.AUTOPLAY_ALLOWED] ?: true,
             websiteNotificationsEnabled = prefs[Keys.WEBSITE_NOTIFICATIONS_ENABLED] ?: true,
@@ -314,6 +317,11 @@ class BrowserPreferencesRepository(private val context: Context) {
 
     suspend fun setDesktopModeDefault(enabled: Boolean) {
         context.veyraPrefsDataStore.edit { it[Keys.DESKTOP_MODE_DEFAULT] = enabled }
+    }
+
+    suspend fun setPcModeEnabled(enabled: Boolean) {
+        PcModeStore.setPcModeEnabled(context, enabled)
+        context.veyraPrefsDataStore.edit { it[Keys.PC_MODE_ENABLED] = enabled }
     }
 
     suspend fun setPageZoomPercent(percent: Int) {
