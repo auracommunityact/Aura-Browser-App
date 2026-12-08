@@ -39,7 +39,7 @@
     "input, textarea, [contenteditable], [contenteditable='true'], [contenteditable=''], [role='textbox']";
 
   const VIEWPORT_CONTENT =
-    "width=1280, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no";
+    "width=1280, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes";
 
   let pcModeEnabled = false;
   let keyboardUnlocked = false;
@@ -403,7 +403,7 @@
       styleEl = document.createElement("style");
       styleEl.id = id;
       styleEl.textContent =
-        "html, body { touch-action: pan-x pan-y !important; -webkit-text-size-adjust: 100% !important; -webkit-touch-callout: none !important; }";
+        "html, body { touch-action: manipulation !important; -webkit-text-size-adjust: 100% !important; }";
       const parent = document.head || document.documentElement;
       if (parent) parent.appendChild(styleEl);
     }
@@ -1003,7 +1003,10 @@
     true
   );
 
-  // Re-evaluate cursor immediately when page scrolls underneath a stationary cursor
+  // Re-evaluate cursor & emit scroll-direction updates for Windows 12 auto-hiding mini-taskbar
+  let lastScrollY = window.scrollY || 0;
+  let lastReportedTaskbarHidden = false;
+  let scrollDirRafPending = false;
   window.addEventListener(
     "scroll",
     () => {
@@ -1011,9 +1014,105 @@
       if (pendingClientX > 0 || pendingClientY > 0) {
         scheduleCursorProbe(pendingClientX, pendingClientY, false);
       }
+      if (window === window.top && !scrollDirRafPending) {
+        scrollDirRafPending = true;
+        window.requestAnimationFrame(() => {
+          scrollDirRafPending = false;
+          if (!pcModeEnabled) return;
+          const currentY = Math.max(0, window.scrollY || document.documentElement.scrollTop || 0);
+          const delta = currentY - lastScrollY;
+          if (currentY <= 24) {
+            if (lastReportedTaskbarHidden) {
+              lastReportedTaskbarHidden = false;
+              safePost({ type: "scroll_direction", hiding: false });
+            }
+          } else if (delta > 28 && !lastReportedTaskbarHidden) {
+            lastReportedTaskbarHidden = true;
+            safePost({ type: "scroll_direction", hiding: true });
+          } else if (delta < -18 && lastReportedTaskbarHidden) {
+            lastReportedTaskbarHidden = false;
+            safePost({ type: "scroll_direction", hiding: false });
+          }
+          lastScrollY = currentY;
+        });
+      }
     },
     { passive: true, capture: true }
   );
+
+  // Lightweight DNS prefetch on hovered/pointed links for faster desktop browsing
+  const prefetchedOrigins = new Set();
+  function prefetchLinkOriginFromNode(target) {
+    if (!pcModeEnabled || prefetchedOrigins.size >= 24 || !target || target.nodeType !== 1) return;
+    try {
+      const anchor = typeof target.closest === "function" ? target.closest("a[href]") : null;
+      if (!anchor) return;
+      const href = anchor.getAttribute("href");
+      if (!href || href.startsWith("#") || href.startsWith("javascript:")) return;
+      const resolved = new URL(href, window.location.href);
+      if (resolved.protocol !== "http:" && resolved.protocol !== "https:") return;
+      const origin = resolved.origin;
+      if (origin === window.location.origin || prefetchedOrigins.has(origin)) return;
+      prefetchedOrigins.add(origin);
+      const head = document.head || document.documentElement;
+      if (!head) return;
+      const link = document.createElement("link");
+      link.rel = "dns-prefetch";
+      link.href = origin;
+      head.appendChild(link);
+    } catch (_e) {}
+  }
+
+  document.addEventListener(
+    "pointerover",
+    (e) => {
+      if (pcModeEnabled && e && e.target) {
+        prefetchLinkOriginFromNode(e.target);
+      }
+    },
+    { passive: true, capture: true }
+  );
+
+  // Lock desktop viewport & spoofing across SPA client-side route transitions
+  let spaHooksInstalled = false;
+  function reassertDesktopAfterSpaRoute() {
+    if (!pcModeEnabled) return;
+    installDesktopCapabilitySpoof();
+    enforceNoZoomViewport();
+    enforceNoZoomStyle();
+    if (!keyboardUnlocked) {
+      lockAllEditablesInSubtree(document);
+    }
+    if (window === window.top && lastReportedTaskbarHidden) {
+      lastReportedTaskbarHidden = false;
+      safePost({ type: "scroll_direction", hiding: false });
+    }
+  }
+
+  function installSpaDesktopPersistenceHooks() {
+    if (spaHooksInstalled) return;
+    spaHooksInstalled = true;
+    try {
+      const origPush = history.pushState;
+      if (typeof origPush === "function") {
+        history.pushState = function () {
+          const res = origPush.apply(this, arguments);
+          reassertDesktopAfterSpaRoute();
+          return res;
+        };
+      }
+      const origReplace = history.replaceState;
+      if (typeof origReplace === "function") {
+        history.replaceState = function () {
+          const res = origReplace.apply(this, arguments);
+          reassertDesktopAfterSpaRoute();
+          return res;
+        };
+      }
+    } catch (_e) {}
+    window.addEventListener("popstate", reassertDesktopAfterSpaRoute, true);
+    window.addEventListener("hashchange", reassertDesktopAfterSpaRoute, true);
+  }
 
   document.addEventListener(
     "pointerdown",
@@ -1063,30 +1162,7 @@
     true
   );
 
-  // Block multi-touch pinch zoom
-  document.addEventListener(
-    "touchstart",
-    (e) => {
-      if (!pcModeEnabled) return;
-      if (e.touches && e.touches.length > 1) {
-        e.preventDefault();
-      }
-    },
-    { passive: false, capture: true }
-  );
-
-  document.addEventListener(
-    "touchmove",
-    (e) => {
-      if (!pcModeEnabled) return;
-      if (e.touches && e.touches.length > 1) {
-        e.preventDefault();
-      }
-    },
-    { passive: false, capture: true }
-  );
-
-  // Block rapid double-tap zoom while preserving normal button/input taps
+  // Prevent accidental rapid double-tap zoom while allowing smooth pinch-to-zoom and normal input taps
   document.addEventListener(
     "touchend",
     (e) => {
@@ -1103,18 +1179,6 @@
     },
     { passive: false, capture: true }
   );
-
-  // Block gesturestart/gesturechange/gestureend pinch zoom
-  ["gesturestart", "gesturechange", "gestureend"].forEach((evtName) => {
-    document.addEventListener(
-      evtName,
-      (e) => {
-        if (!pcModeEnabled) return;
-        e.preventDefault();
-      },
-      { passive: false, capture: true }
-    );
-  });
 
   // Allow Photopea / Canvas web apps to handle Ctrl+Wheel & Alt+Wheel zooming first;
   // only prevent default browser page zoom in bubble phase if the web app did NOT consume it!
@@ -1135,6 +1199,7 @@
     keyboardUnlocked = false;
     if (pcModeEnabled) {
       installDesktopCapabilitySpoof();
+      installSpaDesktopPersistenceHooks();
       enforceNoZoomViewport();
       enforceNoZoomStyle();
       ensureDomObserver();
@@ -1151,6 +1216,7 @@
 
   document.addEventListener("DOMContentLoaded", () => {
     if (pcModeEnabled) {
+      installSpaDesktopPersistenceHooks();
       enforceNoZoomViewport();
       enforceNoZoomStyle();
       ensureDomObserver();

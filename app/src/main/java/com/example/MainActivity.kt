@@ -183,7 +183,8 @@ class MainActivity : ComponentActivity() {
                 onConsumeDownloadDeepLink = { pendingDownloadDeepLink.value = null },
                 onBindViewModel = { vm -> activeViewModel = vm },
                 onRegisterPcHardwareKeyHandler = { handler -> pcModeHardwareKeyHandler = handler },
-                onRegisterMobileHardwareKeyHandler = { handler -> mobileHardwareKeyHandler = handler }
+                onRegisterMobileHardwareKeyHandler = { handler -> mobileHardwareKeyHandler = handler },
+                onApplyPcModeWindowState = { enabled -> applyPcModeSystemWindowState(enabled) }
             )
         }
 
@@ -378,7 +379,8 @@ private fun VeyraBrowserApp(
     onConsumeDownloadDeepLink: () -> Unit,
     onBindViewModel: (BrowserViewModel?) -> Unit,
     onRegisterPcHardwareKeyHandler: (((KeyEvent) -> Boolean)?) -> Unit,
-    onRegisterMobileHardwareKeyHandler: (((KeyEvent) -> Boolean)?) -> Unit
+    onRegisterMobileHardwareKeyHandler: (((KeyEvent) -> Boolean)?) -> Unit,
+    onApplyPcModeWindowState: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -444,6 +446,7 @@ private fun VeyraBrowserApp(
     val activeSitePermissions by viewModel.activeSitePermissions.collectAsStateWithLifecycle()
 
     val activePopupWindow by viewModel.activePopupWindow.collectAsStateWithLifecycle()
+    val activeWebContextMenu by viewModel.activeWebContextMenu.collectAsStateWithLifecycle()
     val pendingGoogleOAuthPrompt by viewModel.pendingGoogleOAuthPrompt.collectAsStateWithLifecycle()
     val pendingGeckoPrompt by viewModel.pendingGeckoPrompt.collectAsStateWithLifecycle()
     val shortcutSheetState by viewModel.shortcutSheetState.collectAsStateWithLifecycle()
@@ -451,8 +454,12 @@ private fun VeyraBrowserApp(
 
     var splashDone by remember { mutableStateOf(false) }
     var pendingPcModeRelaunchTarget by remember { mutableStateOf<Boolean?>(null) }
-    val isPcModeSession = initialPcMode
+    var isPcModeSession by remember { mutableStateOf(initialPcMode) }
     val consumedMobileShortcutKeys = remember { mutableSetOf<Int>() }
+
+    LaunchedEffect(isPcModeSession) {
+        onApplyPcModeWindowState(isPcModeSession)
+    }
 
     // Physical Bluetooth / USB keyboard shortcuts when running outside PC Mode
     val latestMobileKeyHandler by rememberUpdatedState<(KeyEvent) -> Boolean> { event ->
@@ -552,23 +559,20 @@ private fun VeyraBrowserApp(
         }
     }
 
+    fun switchPcModeSeamlessly(targetEnabled: Boolean) {
+        pendingPcModeRelaunchTarget = null
+        if (targetEnabled == isPcModeSession) return
+        isPcModeSession = targetEnabled
+        viewModel.setPcModeInstant(targetEnabled)
+        viewModel.returnToMainView()
+    }
+
     fun requestPcModeToggle(targetEnabled: Boolean) {
-        if (targetEnabled != isPcModeSession) {
-            pendingPcModeRelaunchTarget = targetEnabled
-        }
+        switchPcModeSeamlessly(targetEnabled)
     }
 
     fun confirmPcModeRelaunch(targetEnabled: Boolean) {
-        pendingPcModeRelaunchTarget = null
-        coroutineScope.launch {
-            PcModeStore.setPcModeEnabled(context, targetEnabled)
-            viewModel.updatePcModeEnabled(targetEnabled)
-            if (targetEnabled) {
-                viewModel.reloadActiveTabIfWeb()
-            }
-            viewModel.returnToMainView()
-            (context as? Activity)?.recreate()
-        }
+        switchPcModeSeamlessly(targetEnabled)
     }
 
     // Non-intrusive silent Google auto-login for returning authorized accounts only
@@ -868,12 +872,25 @@ private fun VeyraBrowserApp(
                                 onDeleteDownload = { viewModel.deleteDownload(it) },
                                 onOpenSystemDownloads = { viewModel.openSystemDownloads() },
                                 onVoiceSearchClick = ::launchVoiceSearch,
-                                onRequestExitPcMode = { requestPcModeToggle(false) },
+                                onRequestExitPcMode = { switchPcModeSeamlessly(false) },
                                 isFindInPageVisible = isFindVisible,
                                 onToggleFindInPage = { viewModel.toggleFindInPage(it) },
                                 onUpdateFindQuery = { viewModel.updateFindQuery(it) },
                                 onFindNext = { viewModel.findNextMatch(it) },
-                                onRegisterHardwareKeyHandler = onRegisterPcHardwareKeyHandler
+                                onRegisterHardwareKeyHandler = onRegisterPcHardwareKeyHandler,
+                                isSpeedBoostEnabled = preferences.trackingProtectionEnabled &&
+                                    adBlockerUiState.config.isProtectionActive,
+                                onToggleSpeedBoost = { viewModel.togglePcSpeedBoost() },
+                                webContextMenu = activeWebContextMenu,
+                                onDismissWebContextMenu = { viewModel.dismissWebContextMenu() },
+                                onOpenUrlInNewTab = { targetUrl ->
+                                    viewModel.openUrl(targetUrl, inNewTab = true)
+                                },
+                                onSaveImageUrl = { imgUrl -> viewModel.saveImageFromUrl(imgUrl) },
+                                onViewPageSource = { viewModel.openViewSourceForActiveTab() },
+                                onSetProtectedSplitTab = { splitId ->
+                                    viewModel.setProtectedSplitTabId(splitId)
+                                }
                             )
                         } else when (dest) {
 

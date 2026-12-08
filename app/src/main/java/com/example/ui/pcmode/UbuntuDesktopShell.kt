@@ -136,6 +136,7 @@ import com.example.settings.BrowserPreferences
 import com.example.settings.PcPointerMode
 import com.example.settings.ThemeMode
 import com.example.tabs.BrowserTab
+import com.example.tabs.WebContextMenuRequest
 import com.example.ui.browser.UrlLongPressBottomSheet
 import com.example.ui.browser.copyUrlWithToast
 import com.example.ui.browser.shareUrlViaAndroidSheet
@@ -216,7 +217,15 @@ fun UbuntuDesktopShell(
     onToggleFindInPage: (Boolean) -> Unit = {},
     onUpdateFindQuery: (String) -> Unit = {},
     onFindNext: (Boolean) -> Unit = {},
-    onRegisterHardwareKeyHandler: (((KeyEvent) -> Boolean)?) -> Unit = {}
+    onRegisterHardwareKeyHandler: (((KeyEvent) -> Boolean)?) -> Unit = {},
+    isSpeedBoostEnabled: Boolean = true,
+    onToggleSpeedBoost: () -> Unit = {},
+    webContextMenu: WebContextMenuRequest? = null,
+    onDismissWebContextMenu: () -> Unit = {},
+    onOpenUrlInNewTab: (String) -> Unit = onOpenUrl,
+    onSaveImageUrl: (String) -> Unit = {},
+    onViewPageSource: () -> Unit = {},
+    onSetProtectedSplitTab: (String?) -> Unit = {}
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -236,6 +245,9 @@ fun UbuntuDesktopShell(
     var isSpaceHeld by remember { mutableStateOf(false) }
     var isOverwriteMode by remember { mutableStateOf(false) }
     var isPcFullscreen by remember { mutableStateOf(false) }
+    var isTaskbarPinned by remember { mutableStateOf(true) }
+    var isSplitViewEnabled by remember { mutableStateOf(false) }
+    var splitSecondaryTabId by remember { mutableStateOf<String?>(null) }
     var activeModal by remember { mutableStateOf(DesktopModalType.NONE) }
     var isTerminalOpen by remember { mutableStateOf(false) }
     var isUrlLongPressSheetOpen by remember { mutableStateOf(false) }
@@ -273,6 +285,7 @@ fun UbuntuDesktopShell(
     var rootWindowPos by remember { mutableStateOf(Offset.Zero) }
 
     val webCursorType by GeckoPcModeBridge.webCursorType.collectAsStateWithLifecycle()
+    val isTaskbarAutoHidden by GeckoPcModeBridge.isTaskbarAutoHidden.collectAsStateWithLifecycle()
 
     val cursorEngine = remember {
         CursorEngineController(
@@ -284,8 +297,30 @@ fun UbuntuDesktopShell(
 
     val currentTab = activeTab
     val showWebContent = currentTab != null && !currentTab.isHomePage
+    val isAnyContextMenuOpen = isContextMenuOpen || webContextMenu != null
+    val suspendedTabCount = remember(tabs) { tabs.count { it.isSuspended } }
+    val splitSecondaryTab = remember(isSplitViewEnabled, splitSecondaryTabId, tabs, currentTab?.id) {
+        if (!isSplitViewEnabled) null
+        else tabs.firstOrNull { it.id == splitSecondaryTabId && it.id != currentTab?.id }
+            ?: tabs.firstOrNull { it.id != currentTab?.id }
+    }
+
+    LaunchedEffect(currentTab?.id) {
+        GeckoPcModeBridge.resetTaskbarAutoHide()
+    }
+
+    LaunchedEffect(isSplitViewEnabled, splitSecondaryTab?.id) {
+        if (isSplitViewEnabled) {
+            splitSecondaryTabId = splitSecondaryTab?.id
+            onSetProtectedSplitTab(splitSecondaryTab?.id)
+        } else {
+            splitSecondaryTabId = null
+            onSetProtectedSplitTab(null)
+        }
+    }
+
     val activeTopLayer = when {
-        isContextMenuOpen -> CursorUiLayer.CONTEXT_MENU
+        isAnyContextMenuOpen -> CursorUiLayer.CONTEXT_MENU
         isHamburgerMenuOpen -> CursorUiLayer.DROPDOWN_MENU
         activeModal != DesktopModalType.NONE -> CursorUiLayer.MODAL
         else -> CursorUiLayer.BASE_CONTENT
@@ -293,7 +328,7 @@ fun UbuntuDesktopShell(
     val isViewportOccluded = isHamburgerMenuOpen ||
         isFloatingBallMenuOpen ||
         activeModal != DesktopModalType.NONE ||
-        isContextMenuOpen ||
+        isAnyContextMenuOpen ||
         isUrlLongPressSheetOpen
 
     fun hideSoftKeyboardStrictly() {
@@ -994,7 +1029,10 @@ fun UbuntuDesktopShell(
             cursorEngine.isDragLocked -> cursorEngine.releaseDragLock()
             cursorEngine.isDragging -> cursorEngine.cancelDrag()
             isVirtualKeyboardOpen -> isVirtualKeyboardOpen = false
-            isContextMenuOpen -> isContextMenuOpen = false
+            isAnyContextMenuOpen -> {
+                isContextMenuOpen = false
+                onDismissWebContextMenu()
+            }
             isFloatingBallMenuOpen -> isFloatingBallMenuOpen = false
             isHamburgerMenuOpen -> isHamburgerMenuOpen = false
             isFindInPageVisible -> onToggleFindInPage(false)
@@ -1082,7 +1120,7 @@ fun UbuntuDesktopShell(
                     }
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
-                    // 1. DESKTOP CHROME / EDGE TOP CHROME (Hidden cleanly in F11 Fullscreen)
+                    // 1. WINDOWS 12 FLUENT GLASS TOP CHROME (Hidden cleanly in F11 Fullscreen)
                     if (!isPcFullscreen) {
                         DesktopBrowserTopChrome(
                             tabs = tabs,
@@ -1098,6 +1136,26 @@ fun UbuntuDesktopShell(
                             isNetworkOnline = isNetworkOnline,
                             batteryPercent = batteryPercent,
                             timeLabel = currentTimeLabel,
+                            pageZoomPercent = preferences.pageZoomPercent,
+                            isSpeedBoostEnabled = isSpeedBoostEnabled,
+                            isSplitViewEnabled = isSplitViewEnabled,
+                            isFullscreen = isPcFullscreen,
+                            isTaskbarVisible = isTaskbarPinned && !isTaskbarAutoHidden,
+                            onPageZoomChanged = onPageZoomChanged,
+                            onToggleSpeedBoost = onToggleSpeedBoost,
+                            onToggleSplitView = {
+                                if (!isSplitViewEnabled && tabs.size < 2) {
+                                    onNewTab(false)
+                                }
+                                isSplitViewEnabled = !isSplitViewEnabled
+                            },
+                            onToggleFullscreen = {
+                                executeBrowserShortcut(VeyraShortcutAction.TOGGLE_FULLSCREEN)
+                            },
+                            onToggleTaskbarVisibility = {
+                                isTaskbarPinned = !isTaskbarPinned
+                                if (isTaskbarPinned) GeckoPcModeBridge.resetTaskbarAutoHide()
+                            },
                             onOmniboxValueChange = { omniboxValue = it },
                             onOmniboxFocusChanged = { focused -> isOmniboxFocused = focused },
                             onOmniboxSubmit = ::submitQuery,
@@ -1151,155 +1209,305 @@ fun UbuntuDesktopShell(
                             onToggleBookmark = onToggleBookmark,
                             onToggleHamburgerMenu = {
                                 isContextMenuOpen = false
+                                onDismissWebContextMenu()
                                 isHamburgerMenuOpen = !isHamburgerMenuOpen
                             },
                             onExitPcMode = onRequestExitPcMode
                         )
                     }
 
-                    // 2. FULL-WIDTH LANDSCAPE CONTENT AREA (Zero Side Toolbar!)
+                    // 2. FULL-WIDTH LANDSCAPE CONTENT AREA (Supports Single Pane & Windows 12 Split-View)
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
                     ) {
-                        if (showWebContent && currentTab != null) {
-                            Box(modifier = Modifier.fillMaxSize()) {
-                                AndroidView(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .testTag("pc_mode_geckoview_surface"),
-                                    factory = { ctx ->
-                                        PcModeGeckoView(ctx).also { gv ->
-                                            gv.suppressSystemIme = true
-                                            attachedGeckoView = gv
-                                            gv.setOnTouchListener { _, ev ->
-                                                if (SyntheticPointerDispatch.isActive) {
-                                                    false
-                                                } else if (cursorEngine.mode == PcPointerMode.ADVANCE &&
-                                                    !latestLongPressSheetOpen
-                                                ) {
-                                                    advanceRecognizer.onAndroidMotionEvent(ev)
-                                                    true
-                                                } else if (ev.pointerCount > 1) {
-                                                    // Strictly block multi-touch pinch-to-zoom in PC Mode
-                                                    true
-                                                } else {
-                                                    false
+                        Row(modifier = Modifier.fillMaxSize()) {
+                            // PRIMARY DESKTOP PANE
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxSize()
+                            ) {
+                                if (showWebContent && currentTab != null) {
+                                    Box(modifier = Modifier.fillMaxSize()) {
+                                        AndroidView(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .testTag("pc_mode_geckoview_surface"),
+                                            factory = { ctx ->
+                                                PcModeGeckoView(ctx).also { gv ->
+                                                    gv.suppressSystemIme = true
+                                                    gv.allowPinchZoom = (cursorEngine.mode != PcPointerMode.ADVANCE)
+                                                    attachedGeckoView = gv
+                                                    gv.setOnTouchListener { _, ev ->
+                                                        if (SyntheticPointerDispatch.isActive) {
+                                                            false
+                                                        } else if (cursorEngine.mode == PcPointerMode.ADVANCE &&
+                                                            !latestLongPressSheetOpen
+                                                        ) {
+                                                            advanceRecognizer.onAndroidMotionEvent(ev)
+                                                            true
+                                                        } else {
+                                                            false
+                                                        }
+                                                    }
+                                                    gv.setOnGenericMotionListener { _, ev ->
+                                                        !SyntheticPointerDispatch.isActive &&
+                                                            ev.action == MotionEvent.ACTION_SCROLL &&
+                                                            (ev.metaState and (KeyEvent.META_CTRL_ON or KeyEvent.META_META_ON)) != 0
+                                                    }
+                                                    GeckoViewAuthConfigurator.configureForAuthAndAutofill(gv, ctx)
+                                                    onAttachGeckoView(currentTab.id, gv)
                                                 }
+                                            },
+                                            update = { gv ->
+                                                gv.suppressSystemIme = true
+                                                gv.allowPinchZoom = (cursorEngine.mode != PcPointerMode.ADVANCE)
+                                                attachedGeckoView = gv
+                                                gv.setOnTouchListener { _, ev ->
+                                                    if (SyntheticPointerDispatch.isActive) {
+                                                        false
+                                                    } else if (cursorEngine.mode == PcPointerMode.ADVANCE &&
+                                                        !latestLongPressSheetOpen
+                                                    ) {
+                                                        advanceRecognizer.onAndroidMotionEvent(ev)
+                                                        true
+                                                    } else {
+                                                        false
+                                                    }
+                                                }
+                                                gv.setOnGenericMotionListener { _, ev ->
+                                                    !SyntheticPointerDispatch.isActive &&
+                                                        ev.action == MotionEvent.ACTION_SCROLL &&
+                                                        (ev.metaState and (KeyEvent.META_CTRL_ON or KeyEvent.META_META_ON)) != 0
+                                                }
+                                                GeckoViewAuthConfigurator.configureForAuthAndAutofill(gv, context)
+                                                onAttachGeckoView(currentTab.id, gv)
+                                            },
+                                            onRelease = { gv ->
+                                                gv.setOnTouchListener(null)
+                                                gv.setOnGenericMotionListener(null)
+                                                if (attachedGeckoView === gv) attachedGeckoView = null
+                                                GeckoViewAuthConfigurator.clearActivityContextDelegate(gv)
+                                                onDetachGeckoView(gv)
                                             }
-                                            gv.setOnGenericMotionListener { _, ev ->
-                                                // Block hardware Ctrl+Scroll zoom unless dispatched by our virtual mouse
-                                                !SyntheticPointerDispatch.isActive &&
-                                                    ev.action == MotionEvent.ACTION_SCROLL &&
-                                                    (ev.metaState and (KeyEvent.META_CTRL_ON or KeyEvent.META_META_ON)) != 0
-                                            }
-                                            GeckoViewAuthConfigurator.configureForAuthAndAutofill(gv, ctx)
-                                            onAttachGeckoView(currentTab.id, gv)
-                                        }
-                                    },
-                                    update = { gv ->
-                                        gv.suppressSystemIme = true
-                                        attachedGeckoView = gv
-                                        gv.setOnTouchListener { _, ev ->
-                                            if (SyntheticPointerDispatch.isActive) {
-                                                false
-                                            } else if (cursorEngine.mode == PcPointerMode.ADVANCE &&
-                                                !latestLongPressSheetOpen
-                                            ) {
-                                                advanceRecognizer.onAndroidMotionEvent(ev)
-                                                true
-                                            } else if (ev.pointerCount > 1) {
-                                                true
-                                            } else {
-                                                false
-                                            }
-                                        }
-                                        gv.setOnGenericMotionListener { _, ev ->
-                                            !SyntheticPointerDispatch.isActive &&
-                                                ev.action == MotionEvent.ACTION_SCROLL &&
-                                                (ev.metaState and (KeyEvent.META_CTRL_ON or KeyEvent.META_META_ON)) != 0
-                                        }
-                                        GeckoViewAuthConfigurator.configureForAuthAndAutofill(gv, context)
-                                        onAttachGeckoView(currentTab.id, gv)
-                                    },
-                                    onRelease = { gv ->
-                                        gv.setOnTouchListener(null)
-                                        gv.setOnGenericMotionListener(null)
-                                        if (attachedGeckoView === gv) attachedGeckoView = null
-                                        GeckoViewAuthConfigurator.clearActivityContextDelegate(gv)
-                                        onDetachGeckoView(gv)
-                                    }
-                                )
-
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopCenter)
-                                        .fillMaxWidth()
-                                ) {
-                                    VeyraLoadingIndicator(
-                                        progress = currentTab.progress,
-                                        visible = currentTab.isLoading
-                                    )
-                                }
-
-                                currentTab.errorState?.let { err ->
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.96f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        VeyraErrorState(
-                                            title = "Page Could Not Be Loaded",
-                                            message = "${err.description}\n${err.failingUrl}",
-                                            retryLabel = "Reload Page",
-                                            onRetry = onReloadOrStop
                                         )
-                                    }
-                                }
 
-                                // Desktop Find-in-Page Floating Bar (Ctrl+F)
-                                if (isFindInPageVisible) {
-                                    DesktopFindInPageBar(
-                                        queryValue = findQueryValue,
-                                        focusRequester = findFocusRequester,
-                                        onQueryValueChange = { next ->
-                                            findQueryValue = next
-                                            onUpdateFindQuery(next.text)
-                                        },
-                                        onFocusChanged = { isFindFocused = it },
-                                        onFindPrevious = { onFindNext(false) },
-                                        onFindNext = { onFindNext(true) },
-                                        onClose = {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopCenter)
+                                                .fillMaxWidth()
+                                        ) {
+                                            VeyraLoadingIndicator(
+                                                progress = currentTab.progress,
+                                                visible = currentTab.isLoading
+                                            )
+                                        }
+
+                                        currentTab.errorState?.let { err ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(MaterialTheme.colorScheme.background.copy(alpha = 0.96f)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                VeyraErrorState(
+                                                    title = "Page Could Not Be Loaded",
+                                                    message = "${err.description}\n${err.failingUrl}",
+                                                    retryLabel = "Reload Page",
+                                                    onRetry = onReloadOrStop
+                                                )
+                                            }
+                                        }
+
+                                        // Desktop Find-in-Page Floating Bar (Ctrl+F)
+                                        if (isFindInPageVisible) {
+                                            DesktopFindInPageBar(
+                                                queryValue = findQueryValue,
+                                                focusRequester = findFocusRequester,
+                                                onQueryValueChange = { next ->
+                                                    findQueryValue = next
+                                                    onUpdateFindQuery(next.text)
+                                                },
+                                                onFocusChanged = { isFindFocused = it },
+                                                onFindPrevious = { onFindNext(false) },
+                                                onFindNext = { onFindNext(true) },
+                                                onClose = {
+                                                    focusManager.clearFocus()
+                                                    isFindFocused = false
+                                                    onToggleFindInPage(false)
+                                                },
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(top = 10.dp, end = 14.dp)
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    // Centered Desktop New Tab Home Page with Synced Search Bar
+                                    DesktopNewTabHomePage(
+                                        preferences = preferences,
+                                        searchValue = omniboxValue,
+                                        isSearchFocused = isHomeSearchFocused,
+                                        searchFocusRequester = homeSearchFocusRequester,
+                                        recentSearches = recentSearches,
+                                        faviconStates = faviconStates,
+                                        onSearchValueChange = { omniboxValue = it },
+                                        onSearchFocusChanged = { focused -> isHomeSearchFocused = focused },
+                                        onSubmitSearch = ::submitQuery,
+                                        onVoiceSearchClick = onVoiceSearchClick,
+                                        onOpenUrl = { url ->
                                             focusManager.clearFocus()
-                                            isFindFocused = false
-                                            onToggleFindInPage(false)
-                                        },
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(top = 10.dp, end = 14.dp)
+                                            onOpenUrl(url)
+                                        }
                                     )
                                 }
                             }
-                        } else {
-                            // Centered Desktop New Tab Home Page with Synced Search Bar
-                            DesktopNewTabHomePage(
-                                preferences = preferences,
-                                searchValue = omniboxValue,
-                                isSearchFocused = isHomeSearchFocused,
-                                searchFocusRequester = homeSearchFocusRequester,
-                                recentSearches = recentSearches,
-                                faviconStates = faviconStates,
-                                onSearchValueChange = { omniboxValue = it },
-                                onSearchFocusChanged = { focused -> isHomeSearchFocused = focused },
-                                onSubmitSearch = ::submitQuery,
-                                onVoiceSearchClick = onVoiceSearchClick,
-                                onOpenUrl = { url ->
-                                    focusManager.clearFocus()
-                                    onOpenUrl(url)
+
+                            // SECONDARY WINDOWS 12 SPLIT-VIEW PANE
+                            if (isSplitViewEnabled) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 1.dp, height = 10000.dp)
+                                        .background(Win12GlassBorder)
+                                )
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxSize()
+                                        .background(Color(0xFF0E121B))
+                                        .testTag("win12_split_view_secondary_pane")
+                                ) {
+                                    // Compact Fluent Split-View Pane Header
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(30.dp)
+                                            .background(Win12MicaTopBg)
+                                            .padding(horizontal = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "Split-View",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                fontFamily = JetBrainsMonoFamily
+                                            ),
+                                            color = Win12AccentBlue
+                                        )
+                                        Text(
+                                            text = splitSecondaryTab?.title?.ifBlank { "New Tab" } ?: "Select a tab",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                            color = Color.White.copy(alpha = 0.85f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (splitSecondaryTab != null) {
+                                            Surface(
+                                                onClick = { onSelectTab(splitSecondaryTab.id) },
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = Color.White.copy(alpha = 0.08f)
+                                            ) {
+                                                Text(
+                                                    text = "Focus",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                                    color = Win12AccentBlue,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(20.dp)
+                                                .clip(CircleShape)
+                                                .clickable { isSplitViewEnabled = false }
+                                                .testTag("win12_split_view_close"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = "Close Split-View",
+                                                tint = Color.White.copy(alpha = 0.78f),
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                        }
+                                    }
+
+                                    val secondary = splitSecondaryTab
+                                    if (secondary != null && !secondary.isHomePage && secondary.url.isNotBlank()) {
+                                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                            AndroidView(
+                                                modifier = Modifier.fillMaxSize(),
+                                                factory = { ctx ->
+                                                    PcModeGeckoView(ctx).also { gv ->
+                                                        gv.suppressSystemIme = true
+                                                        gv.allowPinchZoom = true
+                                                        onAttachGeckoView(secondary.id, gv)
+                                                    }
+                                                },
+                                                update = { gv ->
+                                                    gv.suppressSystemIme = true
+                                                    gv.allowPinchZoom = true
+                                                    onAttachGeckoView(secondary.id, gv)
+                                                },
+                                                onRelease = { gv ->
+                                                    onDetachGeckoView(gv)
+                                                }
+                                            )
+                                        }
+                                    } else {
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxWidth()
+                                                .padding(20.dp),
+                                            verticalArrangement = Arrangement.Center,
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Text(
+                                                text = "Split-View Ready",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = Color.White
+                                            )
+                                            Spacer(Modifier.height(6.dp))
+                                            Text(
+                                                text = "Open another desktop tab or pick an existing site to browse side-by-side.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = Color.White.copy(alpha = 0.65f),
+                                                textAlign = TextAlign.Center
+                                            )
+                                            Spacer(Modifier.height(12.dp))
+                                            val otherTabs = tabs.filter { it.id != currentTab?.id }
+                                            if (otherTabs.isNotEmpty()) {
+                                                otherTabs.take(4).forEach { candidate ->
+                                                    Surface(
+                                                        onClick = { splitSecondaryTabId = candidate.id },
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        color = Color.White.copy(alpha = 0.08f),
+                                                        border = BorderStroke(1.dp, Win12GlassBorder),
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(vertical = 3.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = candidate.title.ifBlank { candidate.url.ifBlank { "New Tab" } },
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            color = Color.White,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
-                            )
+                            }
                         }
 
                         // Unobtrusive F11 Fullscreen Exit Pill
@@ -1473,11 +1681,66 @@ fun UbuntuDesktopShell(
                     )
                 }
 
+                // 3.5 FLOATING WINDOWS 12 BOTTOM MINI-TASKBAR (Auto-hides cleanly on scroll down)
+                Windows12FloatingTaskbar(
+                    visible = isTaskbarPinned &&
+                        !isTaskbarAutoHidden &&
+                        !isPcFullscreen &&
+                        !isVirtualKeyboardOpen &&
+                        !isTerminalOpen &&
+                        activeModal == DesktopModalType.NONE,
+                    tabCount = tabs.size,
+                    suspendedTabCount = suspendedTabCount,
+                    isSplitViewEnabled = isSplitViewEnabled,
+                    isSpeedBoostEnabled = isSpeedBoostEnabled,
+                    pointerMode = pointerMode,
+                    onOpenTabSwitcher = {
+                        isHamburgerMenuOpen = false
+                        activeModal = DesktopModalType.TABS
+                    },
+                    onToggleSplitView = {
+                        if (!isSplitViewEnabled && tabs.size < 2) {
+                            onNewTab(false)
+                        }
+                        isSplitViewEnabled = !isSplitViewEnabled
+                    },
+                    onToggleSpeedBoost = onToggleSpeedBoost,
+                    onToggleVirtualCursor = {
+                        val next = if (pointerMode == PcPointerMode.NORMAL) {
+                            PcPointerMode.CLASSIC
+                        } else {
+                            PcPointerMode.NORMAL
+                        }
+                        onSelectPointerMode(next)
+                    },
+                    onOpenDownloads = {
+                        isHamburgerMenuOpen = false
+                        activeModal = DesktopModalType.DOWNLOADS
+                    },
+                    onOpenHistory = {
+                        isHamburgerMenuOpen = false
+                        activeModal = DesktopModalType.HISTORY
+                    },
+                    onExitPcMode = onRequestExitPcMode,
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                )
+
                 // 4. TOP-RIGHT FLOATING THREE-LINE HAMBURGER POPUP MENU (zIndex = 99860f)
                 DesktopHamburgerMenuPopup(
                     visible = isHamburgerMenuOpen,
                     tabCount = tabs.size,
                     isTerminalOpen = isTerminalOpen,
+                    isSplitViewEnabled = isSplitViewEnabled,
+                    isSpeedBoostEnabled = isSpeedBoostEnabled,
+                    pageZoomPercent = preferences.pageZoomPercent,
+                    onPageZoomChanged = onPageZoomChanged,
+                    onToggleSplitView = {
+                        if (!isSplitViewEnabled && tabs.size < 2) {
+                            onNewTab(false)
+                        }
+                        isSplitViewEnabled = !isSplitViewEnabled
+                    },
+                    onToggleSpeedBoost = onToggleSpeedBoost,
                     onNewTab = { onNewTab(false) },
                     onNewPrivateTab = { onNewTab(true) },
                     onOpenTabSwitcher = { activeModal = DesktopModalType.TABS },
@@ -1491,53 +1754,70 @@ fun UbuntuDesktopShell(
                     onDismiss = { isHamburgerMenuOpen = false }
                 )
 
-                // 5. RIGHT-CLICK CUSTOM CONTEXT MENU (zIndex = 99950f)
-                if (isContextMenuOpen) {
-                    PcContextMenuPopup(
-                        cursorPosPx = cursorEngine.pos,
-                        containerWidthPx = containerWidthPx,
-                        containerHeightPx = containerHeightPx,
-                        canGoBack = currentTab?.canGoBack == true,
-                        canGoForward = currentTab?.canGoForward == true,
-                        onBack = { onGoBack() },
-                        onForward = { onGoForward() },
-                        onReload = onReloadOrStop,
-                        onCopy = {
-                            val previousClip = readClipboardText(context)
-                            val gv = if (showWebContent) attachedGeckoView else null
-                            if (gv != null) {
-                                PcModeInputEngine.dispatchCtrlShortcutToGecko(gv, KeyEvent.KEYCODE_C)
-                                mainHandler.postDelayed({
-                                    val afterClip = readClipboardText(context)
-                                    if (!afterClip.isNullOrEmpty() && afterClip != previousClip) {
-                                        Toast.makeText(context, "Selection copied", Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        val u = currentTab?.url.orEmpty()
-                                        if (u.isNotBlank()) copyUrlWithToast(context, u)
-                                    }
-                                }, 90L)
-                            } else {
-                                val u = currentTab?.url.orEmpty()
-                                if (u.isNotBlank()) copyUrlWithToast(context, u)
-                            }
-                        },
-                        onPaste = {
-                            val clipText = readClipboardText(context)?.trim().orEmpty()
-                            val gv = if (showWebContent) attachedGeckoView else null
-                            if (gv != null) {
-                                PcModeInputEngine.dispatchCtrlShortcutToGecko(gv, KeyEvent.KEYCODE_V)
-                                Toast.makeText(context, "Pasted into page", Toast.LENGTH_SHORT).show()
-                            } else if (clipText.isNotEmpty()) {
-                                submitQuery(clipText)
-                            } else {
-                                Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        onOpenNewTab = { onNewTab(false) },
-                        onInspect = { isTerminalOpen = !isTerminalOpen },
-                        onDismiss = { isContextMenuOpen = false }
-                    )
+                // 5. WINDOWS 12 DESKTOP CONTEXT MENU (Virtual Right-Click OR Long-Press on Links/Images)
+                val ctxAnchorX = if (webContextMenu != null && webContextMenu.screenX > 0) {
+                    webContextMenu.screenX.toFloat()
+                } else {
+                    cursorEngine.pos.x
                 }
+                val ctxAnchorY = if (webContextMenu != null && webContextMenu.screenY > 0) {
+                    webContextMenu.screenY.toFloat()
+                } else {
+                    cursorEngine.pos.y
+                }
+                Windows12ContextMenuPopup(
+                    visible = isAnyContextMenuOpen,
+                    anchorX = ctxAnchorX,
+                    anchorY = ctxAnchorY,
+                    viewportWidthPx = containerWidthPx,
+                    viewportHeightPx = containerHeightPx,
+                    webContextRequest = webContextMenu,
+                    canGoBack = currentTab?.canGoBack == true,
+                    canGoForward = currentTab?.canGoForward == true,
+                    onOpenLinkInNewDesktopTab = { targetUrl -> onOpenUrlInNewTab(targetUrl) },
+                    onCopyLinkAddress = { targetUrl -> copyUrlWithToast(context, targetUrl) },
+                    onSaveImage = { imgUrl -> onSaveImageUrl(imgUrl) },
+                    onBack = { onGoBack() },
+                    onForward = { onGoForward() },
+                    onReload = onReloadOrStop,
+                    onCopy = {
+                        val previousClip = readClipboardText(context)
+                        val gv = if (showWebContent) attachedGeckoView else null
+                        if (gv != null) {
+                            PcModeInputEngine.dispatchCtrlShortcutToGecko(gv, KeyEvent.KEYCODE_C)
+                            mainHandler.postDelayed({
+                                val afterClip = readClipboardText(context)
+                                if (!afterClip.isNullOrEmpty() && afterClip != previousClip) {
+                                    Toast.makeText(context, "Selection copied", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    val u = currentTab?.url.orEmpty()
+                                    if (u.isNotBlank()) copyUrlWithToast(context, u)
+                                }
+                            }, 90L)
+                        } else {
+                            val u = currentTab?.url.orEmpty()
+                            if (u.isNotBlank()) copyUrlWithToast(context, u)
+                        }
+                    },
+                    onPaste = {
+                        val clipText = readClipboardText(context)?.trim().orEmpty()
+                        val gv = if (showWebContent) attachedGeckoView else null
+                        if (gv != null) {
+                            PcModeInputEngine.dispatchCtrlShortcutToGecko(gv, KeyEvent.KEYCODE_V)
+                            Toast.makeText(context, "Pasted into page", Toast.LENGTH_SHORT).show()
+                        } else if (clipText.isNotEmpty()) {
+                            submitQuery(clipText)
+                        } else {
+                            Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onViewSource = onViewPageSource,
+                    onInspectDevTools = { isTerminalOpen = !isTerminalOpen },
+                    onDismiss = {
+                        isContextMenuOpen = false
+                        onDismissWebContextMenu()
+                    }
+                )
 
                 // 6. CLASSIC MODE FLOATING TRACKPAD WIDGET (zIndex = 99900f)
                 if (pointerMode == PcPointerMode.CLASSIC) {

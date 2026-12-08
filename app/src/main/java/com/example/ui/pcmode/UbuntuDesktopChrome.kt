@@ -38,10 +38,14 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.BatteryFull
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CropSquare
+import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Keyboard
@@ -51,11 +55,13 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.ViewSidebar
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.HorizontalDivider
@@ -65,12 +71,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
@@ -95,17 +106,20 @@ import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.VeyraSuccessGreen
 import com.example.ui.theme.VeyraWarningAmber
 
-internal val DesktopTabStripBg = Color(0xFF14161D)
-internal val DesktopToolbarBg = Color(0xFF1E212B)
-internal val DesktopOmniboxBg = Color(0xFF11131A)
-internal val DesktopPopupBg = Color(0xFA1B1E28)
-internal val DesktopAccentBlue = Color(0xFF38BDF8)
+internal val DesktopTabStripBg = Win12MicaTopBg
+internal val DesktopToolbarBg = Win12AcrylicToolbarBg
+internal val DesktopOmniboxBg = Win12OmniboxBg
+internal val DesktopPopupBg = Win12SurfaceCardBg
+internal val DesktopAccentBlue = Win12AccentBlue
 
 /**
- * Genuine Desktop Chrome / Edge style Top Browser Chrome (ZERO side toolbar — full landscape width):
- * - Row 1 (`34.dp`): Desktop Tab Strip + New Tab `+` + Tab Switcher Pill + Pointer Mode Quick Badge + Status + Exit PC Mode.
- * - Row 2 (`42.dp`): Back, Forward, Reload/Stop, Home, Live Synced Desktop Omnibox Address Bar, Bookmark Star,
- *   and Three-Line Hamburger Menu (`☰`) immediately to the right of the URL bar.
+ * Windows 12 Fluent Glass Top Browser Chrome (lightweight Mica/Acrylic translucent chrome,
+ * crisp 120–160ms transitions, zero heavy blur lag):
+ * - Row 1 (`35.dp`): Rounded Desktop Tab Strip (favicons, titles, suspended dot, close `×`, `+`),
+ *   compact status indicators, and Windows 12 Window Controls (`—`, `□`, `×`).
+ * - Row 2 (`42.dp`): Back, Forward, Reload, Home, Compact Omnibox with HTTPS lock, Bookmark star,
+ *   interactive Zoom Level indicator (`100%` + quick `75%/100%/125%` presets), Speed Boost badge,
+ *   sleek PC Mode toggle badge, Mouse/KB quick pills, and Three-Line Hamburger Menu (`☰`).
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -123,6 +137,16 @@ fun DesktopBrowserTopChrome(
     isNetworkOnline: Boolean,
     batteryPercent: Int,
     timeLabel: String,
+    pageZoomPercent: Int = 100,
+    isSpeedBoostEnabled: Boolean = true,
+    isSplitViewEnabled: Boolean = false,
+    isFullscreen: Boolean = false,
+    isTaskbarVisible: Boolean = true,
+    onPageZoomChanged: (Int) -> Unit = {},
+    onToggleSpeedBoost: () -> Unit = {},
+    onToggleSplitView: () -> Unit = {},
+    onToggleFullscreen: () -> Unit = {},
+    onToggleTaskbarVisibility: () -> Unit = {},
     onOmniboxValueChange: (TextFieldValue) -> Unit,
     onOmniboxFocusChanged: (Boolean) -> Unit,
     onOmniboxSubmit: (String) -> Unit,
@@ -141,19 +165,25 @@ fun DesktopBrowserTopChrome(
     onToggleHamburgerMenu: () -> Unit,
     onExitPcMode: () -> Unit
 ) {
+    var showZoomPresets by remember { mutableStateOf(false) }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(DesktopToolbarBg)
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(Win12MicaTopBg, Win12AcrylicToolbarBg)
+                )
+            )
             .testTag("pc_mode_desktop_top_chrome")
     ) {
-        // ROW 1: Desktop Tab Strip (Chrome / Edge style)
+        // ROW 1: Windows 12 Fluent Mica Tab Strip + Window Controls (—, □, ×)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(34.dp)
+                .height(35.dp)
                 .background(DesktopTabStripBg)
-                .padding(start = 8.dp, end = 8.dp, top = 4.dp),
+                .padding(start = 8.dp, end = 6.dp, top = 4.dp),
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -167,23 +197,26 @@ fun DesktopBrowserTopChrome(
                 tabs.forEach { tab ->
                     val isSelected = tab.id == activeTab?.id
                     val domainKey = FaviconDomainKey.normalize(tab.url)
-                    val tabShape = RoundedCornerShape(topStart = 9.dp, topEnd = 9.dp)
+                    val tabShape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)
                     Row(
                         modifier = Modifier
-                            .widthIn(min = 112.dp, max = 186.dp)
-                            .height(30.dp)
+                            .widthIn(min = 108.dp, max = 186.dp)
+                            .height(31.dp)
                             .clip(tabShape)
-                            .background(if (isSelected) DesktopToolbarBg else Color.White.copy(alpha = 0.045f))
+                            .background(
+                                if (isSelected) Win12AcrylicToolbarBg
+                                else Color.White.copy(alpha = 0.045f)
+                            )
                             .then(
                                 if (!isSelected) {
                                     Modifier.pcCursorHoverHighlight(
-                                        hoverColor = Color.White.copy(alpha = 0.10f),
+                                        hoverColor = Color.White.copy(alpha = 0.11f),
                                         shape = tabShape
                                     )
                                 } else {
                                     Modifier.border(
                                         width = 1.dp,
-                                        color = Color.White.copy(alpha = 0.12f),
+                                        color = Win12AccentBlue.copy(alpha = 0.36f),
                                         shape = tabShape
                                     )
                                 }
@@ -212,11 +245,24 @@ fun DesktopBrowserTopChrome(
                                 fontSize = 11.sp,
                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
                             ),
-                            color = if (isSelected) Color.White else Color.White.copy(alpha = 0.72f),
+                            color = when {
+                                isSelected -> Color.White
+                                tab.isSuspended -> Color.White.copy(alpha = 0.48f)
+                                else -> Color.White.copy(alpha = 0.76f)
+                            },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
+                        // Smart Memory indicator for frozen background tabs
+                        if (tab.isSuspended && !isSelected) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(Win12AccentBlue.copy(alpha = 0.65f))
+                            )
+                        }
                         Box(
                             modifier = Modifier
                                 .size(18.dp)
@@ -257,27 +303,27 @@ fun DesktopBrowserTopChrome(
                 }
             }
 
-            // Right Compact Status & Desktop Controls
+            // Right Compact Status & Windows 12 Window Controls (—, □, ×)
             Row(
                 modifier = Modifier.padding(bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 // Windowed Tab Switcher Pill
                 Surface(
                     onClick = onOpenTabSwitcher,
                     shape = RoundedCornerShape(7.dp),
-                    color = Color.White.copy(alpha = 0.08f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                    color = Color.White.copy(alpha = 0.07f),
+                    border = BorderStroke(1.dp, Win12GlassBorder),
                     modifier = Modifier
                         .height(22.dp)
                         .pcCursorHoverHighlight(Color.White.copy(alpha = 0.16f), RoundedCornerShape(7.dp))
                         .testTag("pc_mode_tab_switcher_pill")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 7.dp),
+                        modifier = Modifier.padding(horizontal = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Tab,
@@ -299,9 +345,9 @@ fun DesktopBrowserTopChrome(
 
                 // Virtual Mouse Quick Pill -> opens Mouse & Cursor Settings Modal
                 val mouseBadgeLabel = when (pointerMode) {
-                    PcPointerMode.NORMAL -> "Mouse: Off"
+                    PcPointerMode.NORMAL -> "Touch"
                     PcPointerMode.CLASSIC -> "Trackpad"
-                    PcPointerMode.ADVANCE -> "Touch Cursor"
+                    PcPointerMode.ADVANCE -> "Cursor"
                 }
                 Surface(
                     onClick = onOpenMouseSettings,
@@ -309,14 +355,14 @@ fun DesktopBrowserTopChrome(
                     color = if (pointerMode != PcPointerMode.NORMAL) {
                         DesktopAccentBlue.copy(alpha = 0.18f)
                     } else {
-                        Color.White.copy(alpha = 0.08f)
+                        Color.White.copy(alpha = 0.07f)
                     },
                     border = BorderStroke(
                         1.dp,
                         if (pointerMode != PcPointerMode.NORMAL) {
                             DesktopAccentBlue.copy(alpha = 0.55f)
                         } else {
-                            Color.White.copy(alpha = 0.14f)
+                            Win12GlassBorder
                         }
                     ),
                     modifier = Modifier
@@ -325,9 +371,9 @@ fun DesktopBrowserTopChrome(
                         .testTag("pc_mode_mouse_status_pill")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 7.dp),
+                        modifier = Modifier.padding(horizontal = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Mouse,
@@ -353,14 +399,14 @@ fun DesktopBrowserTopChrome(
                     color = if (isVirtualKeyboardOpen) {
                         VeyraSuccessGreen.copy(alpha = 0.22f)
                     } else {
-                        Color.White.copy(alpha = 0.08f)
+                        Color.White.copy(alpha = 0.07f)
                     },
                     border = BorderStroke(
                         1.dp,
                         if (isVirtualKeyboardOpen) {
                             VeyraSuccessGreen.copy(alpha = 0.68f)
                         } else {
-                            Color.White.copy(alpha = 0.14f)
+                            Win12GlassBorder
                         }
                     ),
                     modifier = Modifier
@@ -369,7 +415,7 @@ fun DesktopBrowserTopChrome(
                         .testTag("pc_mode_top_keyboard_pill")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 6.dp),
+                        modifier = Modifier.padding(horizontal = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
@@ -426,28 +472,39 @@ fun DesktopBrowserTopChrome(
                     color = Color.White.copy(alpha = 0.92f)
                 )
 
-                // Compact Exit PC Mode Power Button
+                // Windows 12 Window Controls: Minimize/Taskbar (—), Maximize/Fullscreen (□), Close/Exit (×)
                 Box(
                     modifier = Modifier
-                        .size(22.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFFD32F2F))
-                        .pcCursorHoverHighlight(Color(0xFFFF5252), CircleShape)
-                        .clickable(onClick = onExitPcMode)
-                        .testTag("pc_mode_top_exit_power"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PowerSettingsNew,
-                        contentDescription = stringResource(R.string.pc_mode_exit_button),
-                        tint = Color.White,
-                        modifier = Modifier.size(12.dp)
-                    )
-                }
+                        .width(1.dp)
+                        .height(14.dp)
+                        .background(Color.White.copy(alpha = 0.14f))
+                )
+                Win12CaptionButton(
+                    icon = Icons.Default.Remove,
+                    contentDescription = if (isTaskbarVisible) "Hide bottom mini-taskbar" else "Show bottom mini-taskbar",
+                    hoverColor = Color.White.copy(alpha = 0.16f),
+                    testTag = "win12_window_minimize",
+                    onClick = onToggleTaskbarVisibility
+                )
+                Win12CaptionButton(
+                    icon = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.CropSquare,
+                    contentDescription = if (isFullscreen) "Restore window" else "Maximize fullscreen",
+                    hoverColor = Color.White.copy(alpha = 0.16f),
+                    testTag = "win12_window_maximize",
+                    onClick = onToggleFullscreen
+                )
+                Win12CaptionButton(
+                    icon = Icons.Default.Close,
+                    contentDescription = stringResource(R.string.pc_mode_exit_button),
+                    hoverColor = Win12DangerRed,
+                    baseColor = Win12DangerRed.copy(alpha = 0.22f),
+                    testTag = "pc_mode_top_exit_power",
+                    onClick = onExitPcMode
+                )
             }
         }
 
-        // ROW 2: Desktop Navigation Toolbar + Synced Address Bar + Three-Line Menu (`☰`)
+        // ROW 2: Fluent Acrylic Navigation Toolbar + Omnibox + Zoom Presets + Speed Boost + PC Mode Badge + Menu (`☰`)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -493,7 +550,7 @@ fun DesktopBrowserTopChrome(
                 testTag = "pc_nav_home"
             )
 
-            // Synced Desktop Omnibox Address Bar
+            // Compact Windows 12 Fluent Omnibox Address Bar
             Row(
                 modifier = Modifier
                     .weight(1f)
@@ -503,9 +560,9 @@ fun DesktopBrowserTopChrome(
                     .border(
                         width = 1.dp,
                         color = if (isOmniboxFocused) {
-                            DesktopAccentBlue.copy(alpha = 0.85f)
+                            DesktopAccentBlue.copy(alpha = 0.88f)
                         } else {
-                            Color.White.copy(alpha = 0.14f)
+                            Win12GlassBorder
                         },
                         shape = RoundedCornerShape(16.dp)
                     )
@@ -514,10 +571,10 @@ fun DesktopBrowserTopChrome(
                         onClick = { omniboxFocusRequester.requestFocus() },
                         onLongClick = onAddressLongPress
                     )
-                    .padding(horizontal = 11.dp)
+                    .padding(horizontal = 10.dp)
                     .testTag("pc_mode_url_bar"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(
                     imageVector = when {
@@ -591,22 +648,37 @@ fun DesktopBrowserTopChrome(
                     }
                 }
 
-                if (hasWebUrl) {
+                // Interactive Zoom Level Indicator (100% + tap for 75% / 100% / 125% quick presets)
+                Surface(
+                    onClick = { showZoomPresets = !showZoomPresets },
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (showZoomPresets || pageZoomPercent != 100) {
+                        DesktopAccentBlue.copy(alpha = 0.20f)
+                    } else {
+                        Color.White.copy(alpha = 0.08f)
+                    },
+                    modifier = Modifier
+                        .height(21.dp)
+                        .pcCursorHoverHighlight(DesktopAccentBlue.copy(alpha = 0.25f), RoundedCornerShape(6.dp))
+                        .testTag("pc_mode_zoom_indicator")
+                ) {
                     Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(DesktopAccentBlue.copy(alpha = 0.16f))
-                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                        modifier = Modifier.padding(horizontal = 6.dp),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "1280px",
+                            text = "${pageZoomPercent}%",
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 9.sp,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold,
                                 fontFamily = JetBrainsMonoFamily
                             ),
-                            color = DesktopAccentBlue
+                            color = if (pageZoomPercent != 100 || showZoomPresets) DesktopAccentBlue else Color.White.copy(alpha = 0.84f)
                         )
                     }
+                }
+
+                if (hasWebUrl) {
                     Box(
                         modifier = Modifier
                             .size(22.dp)
@@ -626,6 +698,80 @@ fun DesktopBrowserTopChrome(
                 }
             }
 
+            // Quick Speed Boost Indicator Pill (tracker & ad-script blocking)
+            Surface(
+                onClick = onToggleSpeedBoost,
+                shape = RoundedCornerShape(8.dp),
+                color = if (isSpeedBoostEnabled) {
+                    VeyraSuccessGreen.copy(alpha = 0.16f)
+                } else {
+                    Color.White.copy(alpha = 0.06f)
+                },
+                border = BorderStroke(
+                    1.dp,
+                    if (isSpeedBoostEnabled) VeyraSuccessGreen.copy(alpha = 0.50f) else Win12GlassBorder
+                ),
+                modifier = Modifier
+                    .height(28.dp)
+                    .pcCursorHoverHighlight(VeyraSuccessGreen.copy(alpha = 0.22f), RoundedCornerShape(8.dp))
+                    .testTag("pc_mode_speed_boost_badge")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Bolt,
+                        contentDescription = if (isSpeedBoostEnabled) "Speed Boost On" else "Speed Boost Off",
+                        tint = if (isSpeedBoostEnabled) VeyraSuccessGreen else Color.White.copy(alpha = 0.55f),
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = if (isSpeedBoostEnabled) "Fast" else "Std",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = if (isSpeedBoostEnabled) VeyraSuccessGreen else Color.White.copy(alpha = 0.65f)
+                    )
+                }
+            }
+
+            // Sleek PC Mode Active Toggle Badge (1-tap seamless switch back to Mobile Mode)
+            Surface(
+                onClick = onExitPcMode,
+                shape = RoundedCornerShape(8.dp),
+                color = DesktopAccentBlue.copy(alpha = 0.18f),
+                border = BorderStroke(1.dp, DesktopAccentBlue.copy(alpha = 0.52f)),
+                modifier = Modifier
+                    .height(28.dp)
+                    .pcCursorHoverHighlight(DesktopAccentBlue.copy(alpha = 0.28f), RoundedCornerShape(8.dp))
+                    .testTag("pc_mode_active_toggle_badge")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DesktopWindows,
+                        contentDescription = "PC Mode Active — tap to switch to Mobile Mode",
+                        tint = DesktopAccentBlue,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = "PC",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = JetBrainsMonoFamily
+                        ),
+                        color = Color.White
+                    )
+                }
+            }
+
             // Three-Line Hamburger Menu (`☰`) positioned immediately to the right of the URL address bar
             DesktopToolbarIconButton(
                 icon = Icons.Default.Menu,
@@ -637,7 +783,143 @@ fun DesktopBrowserTopChrome(
             )
         }
 
+        // Expandable Inline Zoom Preset Strip (75% / 100% / 125% + fine - / +)
+        AnimatedVisibility(
+            visible = showZoomPresets,
+            enter = fadeIn(tween(120)),
+            exit = fadeOut(tween(110))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Win12MicaTopBg)
+                    .padding(horizontal = 12.dp, vertical = 5.dp)
+                    .testTag("pc_mode_zoom_preset_strip"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "Desktop Scale",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = Color.White.copy(alpha = 0.72f)
+                )
+                Spacer(Modifier.width(4.dp))
+                ZoomControlChip(
+                    label = "−",
+                    selected = false,
+                    testTag = "pc_zoom_minus",
+                    onClick = { onPageZoomChanged((pageZoomPercent - 10).coerceIn(50, 200)) }
+                )
+                DesktopSpoofInjector.DESKTOP_ZOOM_PRESETS.forEach { preset ->
+                    ZoomControlChip(
+                        label = "${preset}%",
+                        selected = pageZoomPercent == preset,
+                        testTag = "pc_zoom_preset_$preset",
+                        onClick = { onPageZoomChanged(preset) }
+                    )
+                }
+                ZoomControlChip(
+                    label = "+",
+                    selected = false,
+                    testTag = "pc_zoom_plus",
+                    onClick = { onPageZoomChanged((pageZoomPercent + 10).coerceIn(50, 200)) }
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = "Pinch-to-zoom enabled",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        fontFamily = JetBrainsMonoFamily
+                    ),
+                    color = DesktopAccentBlue.copy(alpha = 0.75f)
+                )
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .clickable { showZoomPresets = false },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Close Zoom Bar",
+                        tint = Color.White.copy(alpha = 0.7f),
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
+            }
+        }
+
         HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
+    }
+}
+
+@Composable
+private fun ZoomControlChip(
+    label: String,
+    selected: Boolean,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(7.dp),
+        color = if (selected) DesktopAccentBlue.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.08f),
+        border = BorderStroke(
+            1.dp,
+            if (selected) DesktopAccentBlue.copy(alpha = 0.7f) else Win12GlassBorder
+        ),
+        modifier = Modifier
+            .height(24.dp)
+            .pcCursorHoverHighlight(DesktopAccentBlue.copy(alpha = 0.20f), RoundedCornerShape(7.dp))
+            .testTag(testTag)
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 9.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.5.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    fontFamily = JetBrainsMonoFamily
+                ),
+                color = if (selected) DesktopAccentBlue else Color.White.copy(alpha = 0.90f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun Win12CaptionButton(
+    icon: ImageVector,
+    contentDescription: String,
+    hoverColor: Color,
+    baseColor: Color = Color.White.copy(alpha = 0.05f),
+    testTag: String,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(6.dp)
+    Box(
+        modifier = Modifier
+            .size(width = 24.dp, height = 22.dp)
+            .clip(shape)
+            .background(baseColor)
+            .pcCursorHoverHighlight(hoverColor, shape)
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = Color.White.copy(alpha = 0.90f),
+            modifier = Modifier.size(12.dp)
+        )
     }
 }
 
@@ -686,15 +968,20 @@ private fun DesktopToolbarIconButton(
 }
 
 /**
- * Compact, Chrome / Edge style Floating Popup Dropdown Menu anchored to the top-right corner
+ * Compact, Windows 12 Fluent Glass Floating Popup Dropdown Menu anchored to the top-right corner
  * right below the Three-Line Hamburger Menu button.
- * Includes virtual mouse hover highlights and desktop keyboard-shortcut alignment.
  */
 @Composable
 fun DesktopHamburgerMenuPopup(
     visible: Boolean,
     tabCount: Int,
     isTerminalOpen: Boolean,
+    isSplitViewEnabled: Boolean = false,
+    isSpeedBoostEnabled: Boolean = true,
+    pageZoomPercent: Int = 100,
+    onPageZoomChanged: (Int) -> Unit = {},
+    onToggleSplitView: () -> Unit = {},
+    onToggleSpeedBoost: () -> Unit = {},
     onNewTab: () -> Unit,
     onNewPrivateTab: () -> Unit,
     onOpenTabSwitcher: () -> Unit,
@@ -709,10 +996,10 @@ fun DesktopHamburgerMenuPopup(
 ) {
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(140)) + scaleIn(
+        enter = fadeIn(tween(130)) + scaleIn(
             initialScale = 0.94f,
             transformOrigin = TransformOrigin(1f, 0f),
-            animationSpec = tween(160)
+            animationSpec = tween(150)
         ),
         exit = fadeOut(tween(120)) + scaleOut(
             targetScale = 0.95f,
@@ -724,112 +1011,160 @@ fun DesktopHamburgerMenuPopup(
             .zIndex(99860f)
     ) {
         CompositionLocalProvider(LocalCursorUiLayer provides CursorUiLayer.DROPDOWN_MENU) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .clickable(onClick = onDismiss)
-                .testTag("pc_mode_hamburger_backdrop")
-        ) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = DesktopPopupBg,
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
-                shadowElevation = 20.dp,
+            Box(
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .offset(x = (-10).dp, y = 78.dp)
-                    .width(268.dp)
-                    .clickable(enabled = false) {}
-                    .testTag("pc_mode_hamburger_menu_popup")
+                    .fillMaxSize()
+                    .clickable(onClick = onDismiss)
+                    .testTag("pc_mode_hamburger_backdrop")
             ) {
-                Column(modifier = Modifier.padding(vertical = 6.dp)) {
-                    DesktopDropdownItem(
-                        icon = Icons.Default.Add,
-                        label = "New Tab",
-                        shortcut = "Ctrl+T",
-                        testTag = "pc_menu_new_tab",
-                        onClick = { onDismiss(); onNewTab() }
-                    )
-                    DesktopDropdownItem(
-                        icon = Icons.Default.Shield,
-                        label = "New Private Window",
-                        shortcut = "Ctrl+Shift+N",
-                        testTag = "pc_menu_private_tab",
-                        onClick = { onDismiss(); onNewPrivateTab() }
-                    )
-                    DesktopDropdownItem(
-                        icon = Icons.Default.Tab,
-                        label = "Open Tabs ($tabCount)",
-                        shortcut = "Ctrl+Tab",
-                        testTag = "pc_menu_tab_switcher",
-                        onClick = { onDismiss(); onOpenTabSwitcher() }
-                    )
-                    HorizontalDivider(
-                        color = Color.White.copy(alpha = 0.10f),
-                        modifier = Modifier.padding(vertical = 4.dp)
-                    )
-                    DesktopDropdownItem(
-                        icon = Icons.Default.History,
-                        label = "History",
-                        shortcut = "Ctrl+H",
-                        testTag = "pc_menu_history",
-                        onClick = { onDismiss(); onOpenHistory() }
-                    )
-                    DesktopDropdownItem(
-                        icon = Icons.Default.Download,
-                        label = "Downloads",
-                        shortcut = "Ctrl+J",
-                        testTag = "pc_menu_downloads",
-                        onClick = { onDismiss(); onOpenDownloads() }
-                    )
-                    DesktopDropdownItem(
-                        icon = Icons.Default.Bookmark,
-                        label = "Saves & Bookmarks",
-                        shortcut = "Ctrl+Shift+O",
-                        testTag = "pc_menu_saves",
-                        onClick = { onDismiss(); onOpenSavesBookmarks() }
-                    )
-                    HorizontalDivider(
-                        color = Color.White.copy(alpha = 0.10f),
-                        modifier = Modifier.padding(vertical = 4.dp)
-                    )
-                    DesktopDropdownItem(
-                        icon = Icons.Default.Mouse,
-                        label = "Mouse & Cursor Settings",
-                        shortcut = "Alt+M",
-                        accentTint = DesktopAccentBlue,
-                        testTag = "pc_menu_mouse_settings",
-                        onClick = { onDismiss(); onOpenMouseSettings() }
-                    )
-                    DesktopDropdownItem(
-                        icon = Icons.Default.Settings,
-                        label = "Settings",
-                        shortcut = "Ctrl+,",
-                        testTag = "pc_menu_settings",
-                        onClick = { onDismiss(); onOpenSettings() }
-                    )
-                    DesktopDropdownItem(
-                        icon = Icons.Default.Terminal,
-                        label = if (isTerminalOpen) "Hide DevTools Console" else "DevTools Console",
-                        shortcut = "F12",
-                        testTag = "pc_menu_devtools",
-                        onClick = { onDismiss(); onToggleTerminal() }
-                    )
-                    HorizontalDivider(
-                        color = Color.White.copy(alpha = 0.10f),
-                        modifier = Modifier.padding(vertical = 4.dp)
-                    )
-                    DesktopDropdownItem(
-                        icon = Icons.Default.PowerSettingsNew,
-                        label = "Exit PC Mode",
-                        shortcut = "Alt+F4",
-                        accentTint = Color(0xFFFF8A80),
-                        testTag = "pc_menu_exit_pc_mode",
-                        onClick = { onDismiss(); onExitPcMode() }
-                    )
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = DesktopPopupBg,
+                    border = BorderStroke(1.dp, Win12GlassBorder),
+                    shadowElevation = 22.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = (-10).dp, y = 79.dp)
+                        .width(276.dp)
+                        .clickable(enabled = false) {}
+                        .testTag("pc_mode_hamburger_menu_popup")
+                ) {
+                    Column(modifier = Modifier.padding(vertical = 6.dp)) {
+                        DesktopDropdownItem(
+                            icon = Icons.Default.Add,
+                            label = "New Tab",
+                            shortcut = "Ctrl+T",
+                            testTag = "pc_menu_new_tab",
+                            onClick = { onDismiss(); onNewTab() }
+                        )
+                        DesktopDropdownItem(
+                            icon = Icons.Default.Shield,
+                            label = "New Private Window",
+                            shortcut = "Ctrl+Shift+N",
+                            testTag = "pc_menu_private_tab",
+                            onClick = { onDismiss(); onNewPrivateTab() }
+                        )
+                        DesktopDropdownItem(
+                            icon = Icons.Default.Tab,
+                            label = "Open Tabs ($tabCount)",
+                            shortcut = "Ctrl+Tab",
+                            testTag = "pc_menu_tab_switcher",
+                            onClick = { onDismiss(); onOpenTabSwitcher() }
+                        )
+                        DesktopDropdownItem(
+                            icon = Icons.Default.ViewSidebar,
+                            label = if (isSplitViewEnabled) "Close Split-View" else "Split-View Screen",
+                            shortcut = "Win+Left",
+                            accentTint = if (isSplitViewEnabled) DesktopAccentBlue else Color.White.copy(alpha = 0.85f),
+                            testTag = "pc_menu_split_view",
+                            onClick = { onDismiss(); onToggleSplitView() }
+                        )
+
+                        // Inline Zoom row inside menu (Chrome / Edge style)
+                        HorizontalDivider(
+                            color = Color.White.copy(alpha = 0.10f),
+                            modifier = Modifier.padding(vertical = 4.dp)
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = "Zoom",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                color = Color.White.copy(alpha = 0.86f),
+                                modifier = Modifier.weight(1f)
+                            )
+                            DesktopSpoofInjector.DESKTOP_ZOOM_PRESETS.forEach { preset ->
+                                ZoomControlChip(
+                                    label = "${preset}%",
+                                    selected = pageZoomPercent == preset,
+                                    testTag = "pc_menu_zoom_$preset",
+                                    onClick = { onPageZoomChanged(preset) }
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(
+                            color = Color.White.copy(alpha = 0.10f),
+                            modifier = Modifier.padding(vertical = 4.dp)
+                        )
+                        DesktopDropdownItem(
+                            icon = Icons.Default.History,
+                            label = "History",
+                            shortcut = "Ctrl+H",
+                            testTag = "pc_menu_history",
+                            onClick = { onDismiss(); onOpenHistory() }
+                        )
+                        DesktopDropdownItem(
+                            icon = Icons.Default.Download,
+                            label = "Downloads",
+                            shortcut = "Ctrl+J",
+                            testTag = "pc_menu_downloads",
+                            onClick = { onDismiss(); onOpenDownloads() }
+                        )
+                        DesktopDropdownItem(
+                            icon = Icons.Default.Bookmark,
+                            label = "Saves & Bookmarks",
+                            shortcut = "Ctrl+Shift+O",
+                            testTag = "pc_menu_saves",
+                            onClick = { onDismiss(); onOpenSavesBookmarks() }
+                        )
+                        HorizontalDivider(
+                            color = Color.White.copy(alpha = 0.10f),
+                            modifier = Modifier.padding(vertical = 4.dp)
+                        )
+                        DesktopDropdownItem(
+                            icon = Icons.Default.Bolt,
+                            label = if (isSpeedBoostEnabled) "Speed Boost: ON" else "Speed Boost: OFF",
+                            shortcut = "AdBlock",
+                            accentTint = if (isSpeedBoostEnabled) VeyraSuccessGreen else Color.White.copy(alpha = 0.65f),
+                            testTag = "pc_menu_speed_boost",
+                            onClick = { onDismiss(); onToggleSpeedBoost() }
+                        )
+                        DesktopDropdownItem(
+                            icon = Icons.Default.Mouse,
+                            label = "Mouse & Cursor Settings",
+                            shortcut = "Alt+M",
+                            accentTint = DesktopAccentBlue,
+                            testTag = "pc_menu_mouse_settings",
+                            onClick = { onDismiss(); onOpenMouseSettings() }
+                        )
+                        DesktopDropdownItem(
+                            icon = Icons.Default.Settings,
+                            label = "Settings",
+                            shortcut = "Ctrl+,",
+                            testTag = "pc_menu_settings",
+                            onClick = { onDismiss(); onOpenSettings() }
+                        )
+                        DesktopDropdownItem(
+                            icon = Icons.Default.Terminal,
+                            label = if (isTerminalOpen) "Hide DevTools Console" else "DevTools Console",
+                            shortcut = "F12",
+                            testTag = "pc_menu_devtools",
+                            onClick = { onDismiss(); onToggleTerminal() }
+                        )
+                        HorizontalDivider(
+                            color = Color.White.copy(alpha = 0.10f),
+                            modifier = Modifier.padding(vertical = 4.dp)
+                        )
+                        DesktopDropdownItem(
+                            icon = Icons.Default.PowerSettingsNew,
+                            label = "Switch to Mobile Mode",
+                            shortcut = "Alt+F4",
+                            accentTint = Color(0xFFFF8A80),
+                            testTag = "pc_menu_exit_pc_mode",
+                            onClick = { onDismiss(); onExitPcMode() }
+                        )
+                    }
                 }
             }
-        }
         }
     }
 }
@@ -850,7 +1185,7 @@ private fun DesktopDropdownItem(
             .clip(RoundedCornerShape(8.dp))
             .pcCursorHoverHighlight(Color.White.copy(alpha = 0.13f), RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .padding(horizontal = 10.dp, vertical = 7.dp)
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)

@@ -286,7 +286,16 @@ class BrowserViewModel(
     val tabs: StateFlow<List<BrowserTab>> = tabManager.tabs
     val activeTabId: StateFlow<String?> = tabManager.activeTabId
     val activePopupWindow: StateFlow<ActivePopupWindow?> = tabManager.activePopupWindow
+    val activeWebContextMenu: StateFlow<com.example.tabs.WebContextMenuRequest?> = tabManager.activeWebContextMenu
     val faviconStates: StateFlow<Map<String, FaviconState>> = faviconManager.states
+
+    fun dismissWebContextMenu() {
+        tabManager.dismissWebContextMenu()
+    }
+
+    fun setProtectedSplitTabId(tabId: String?) {
+        tabManager.setProtectedSplitTabId(tabId)
+    }
 
     private val _pendingGoogleOAuthPrompt = MutableStateFlow<PendingGoogleOAuthPrompt?>(null)
     val pendingGoogleOAuthPrompt: StateFlow<PendingGoogleOAuthPrompt?> = _pendingGoogleOAuthPrompt.asStateFlow()
@@ -1144,10 +1153,79 @@ class BrowserViewModel(
     fun updateBlockThirdPartyCookies(enabled: Boolean) = viewModelScope.launch { settingsRepo.setBlockThirdPartyCookies(enabled) }
     fun updateDesktopModeDefault(enabled: Boolean) = viewModelScope.launch { settingsRepo.setDesktopModeDefault(enabled) }
     suspend fun updatePcModeEnabled(enabled: Boolean) {
+        com.example.settings.PcModeStore.setPcModeEnabled(appContext, enabled)
         settingsRepo.setPcModeEnabled(enabled)
-        if (enabled) {
-            tabManager.enforceDesktopModeForAllTabs()
+        tabManager.applyPcModeGlobally(enabled = enabled, reloadActiveWebTab = true)
+        com.example.ui.pcmode.GeckoPcModeBridge.syncWithRuntime(
+            runtime = com.example.browser.GeckoRuntimeProvider.getRuntimeOrNull(),
+            enabled = enabled
+        )
+    }
+
+    fun setPcModeInstant(enabled: Boolean) {
+        com.example.settings.PcModeStore.setPcModeEnabled(appContext, enabled)
+        tabManager.applyPcModeGlobally(enabled = enabled, reloadActiveWebTab = true)
+        com.example.ui.pcmode.GeckoPcModeBridge.syncWithRuntime(
+            runtime = com.example.browser.GeckoRuntimeProvider.getRuntimeOrNull(),
+            enabled = enabled
+        )
+        viewModelScope.launch {
+            settingsRepo.setPcModeEnabled(enabled)
         }
+        showMessage(if (enabled) "Windows 12 PC Mode enabled" else "Switched to Mobile Mode")
+    }
+
+    fun togglePcSpeedBoost() {
+        val currentlyActive = preferences.value.trackingProtectionEnabled &&
+            adBlockerUiState.value.config.isProtectionActive
+        val nextEnabled = !currentlyActive
+        viewModelScope.launch {
+            settingsRepo.setTrackingProtectionEnabled(nextEnabled)
+        }
+        privateDnsController.setMasterEnabled(nextEnabled)
+        showMessage(
+            if (nextEnabled) "Speed Boost ON — trackers & heavy ad scripts blocked"
+            else "Speed Boost OFF"
+        )
+    }
+
+    fun saveImageFromUrl(imageUrl: String) {
+        val clean = imageUrl.trim()
+        if (!clean.startsWith("http://", ignoreCase = true) &&
+            !clean.startsWith("https://", ignoreCase = true)
+        ) {
+            showMessage("Only HTTP/HTTPS images can be saved directly")
+            return
+        }
+        val active = tabManager.getActiveTab()
+        initiateDownloadWithChecks(
+            IncomingDownloadRequest(
+                url = clean,
+                userAgent = if (com.example.settings.PcModeStore.isPcModeEnabled(appContext)) {
+                    com.example.ui.pcmode.DesktopSpoofInjector.DESKTOP_CHROME_USER_AGENT
+                } else {
+                    ""
+                },
+                mimeType = "image/*",
+                isIncognito = active?.isIncognito == true
+            )
+        )
+    }
+
+    fun openViewSourceForActiveTab() {
+        val active = tabManager.getActiveTab()
+        val url = active?.url?.trim().orEmpty()
+        if (active == null || active.isHomePage || url.isBlank()) {
+            showMessage("Open a webpage first to view its source")
+            return
+        }
+        val sourceUrl = if (url.startsWith("view-source:", ignoreCase = true)) url else "view-source:$url"
+        tabManager.createTab(
+            initialUrl = sourceUrl,
+            isIncognito = active.isIncognito,
+            switchToNewTab = true
+        )
+        _currentDestination.value = AuraDestination.Browser
     }
     fun updatePcPointerMode(mode: com.example.settings.PcPointerMode) = viewModelScope.launch {
         settingsRepo.setPcPointerMode(mode)

@@ -17,7 +17,10 @@ import com.example.permissions.PermissionState
 import com.example.permissions.WebsitePermissionType
 import com.example.search.SearchUrlResolver
 import com.example.settings.BrowserPreferences
+import com.example.settings.PcModeStore
 import com.example.shortcuts.WebAppManifestInspector
+import com.example.ui.pcmode.DesktopSpoofInjector
+import com.example.ui.pcmode.SmartTabMemoryPolicy
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -73,13 +76,18 @@ class TabManager(
     private val onGeckoRuntimeReady: () -> Unit = {}
 ) {
     private val sessions = LinkedHashMap<String, GeckoSession>()
+    private val pendingAutoOpenSessionIds = HashSet<String>()
     private val sessionViewOwners = HashMap<String, WeakReference<GeckoView>>()
     private val lastOriginsByTab = HashMap<String, String>()
     private val popupsAllowedOrigins = HashSet<String>()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val manifestInspector = WebAppManifestInspector()
-    private var currentPreferences: BrowserPreferences = BrowserPreferences()
+    // Seed synchronously from PcModeStore so even the very first tab inherits isPcModeEnabled immediately
+    private var currentPreferences: BrowserPreferences = BrowserPreferences(
+        pcModeEnabled = PcModeStore.isPcModeEnabled(context)
+    )
     private var activeGeckoViewRef: WeakReference<GeckoView>? = null
+    private var protectedSplitTabId: String? = null
     private var lastFindQuery: String = ""
 
     private val _tabs = MutableStateFlow<List<BrowserTab>>(emptyList())
@@ -90,6 +98,9 @@ class TabManager(
 
     private val _activePopupWindow = MutableStateFlow<ActivePopupWindow?>(null)
     val activePopupWindow: StateFlow<ActivePopupWindow?> = _activePopupWindow.asStateFlow()
+
+    private val _activeWebContextMenu = MutableStateFlow<WebContextMenuRequest?>(null)
+    val activeWebContextMenu: StateFlow<WebContextMenuRequest?> = _activeWebContextMenu.asStateFlow()
 
     private val callbacks = object : GeckoSessionEventCallbacks {
         override fun onLocationChanged(tabId: String, url: String) {
@@ -115,6 +126,7 @@ class TabManager(
         }
 
         override fun onPageStarted(tabId: String, url: String) {
+            pendingAutoOpenSessionIds.remove(tabId)
             val newOrigin = OriginNormalizer.normalizeOrigin(url)
             val oldOrigin = lastOriginsByTab[tabId]
             if (newOrigin != null) {
@@ -128,6 +140,7 @@ class TabManager(
                 tab.copy(
                     url = url,
                     isHomePage = false,
+                    isSuspended = false,
                     isLoading = true,
                     progress = 12,
                     isSecure = SearchUrlResolver.isSecureUrl(url),
@@ -270,6 +283,47 @@ class TabManager(
             }
         }
 
+        override fun onOpenChildSessionInNewTab(
+            tabId: String,
+            session: GeckoSession,
+            initialUri: String,
+            isIncognito: Boolean,
+            isDesktopMode: Boolean
+        ) {
+            runOnMainThread {
+                val now = System.currentTimeMillis()
+                val safeUrl = initialUri.trim()
+                val newTab = BrowserTab(
+                    id = tabId,
+                    url = safeUrl,
+                    title = SearchUrlResolver.extractHost(safeUrl).ifBlank { "New Desktop Tab" },
+                    isIncognito = isIncognito,
+                    isDesktopMode = isDesktopMode || currentPreferences.pcModeEnabled,
+                    isLoading = true,
+                    progress = 14,
+                    isSecure = SearchUrlResolver.isSecureUrl(safeUrl),
+                    isHomePage = false,
+                    isSuspended = false,
+                    lastUpdatedAt = now,
+                    lastAccessedAt = now
+                )
+                sessions[tabId] = session
+                pendingAutoOpenSessionIds.add(tabId)
+                val previousId = _activeTabId.value
+                if (previousId != null && previousId != tabId) {
+                    sessions[previousId]?.setActive(false)
+                }
+                _tabs.update { it + newTab }
+                _activeTabId.value = tabId
+                enforceSmartTabMemoryLimit()
+                if (!isIncognito) notifyNormalSessionChanged()
+            }
+        }
+
+        override fun onContextMenuRequested(request: WebContextMenuRequest) {
+            _activeWebContextMenu.value = request
+        }
+
         override fun onPromptRequested(prompt: PendingGeckoPrompt) {
             this@TabManager.onPromptRequested(prompt)
         }
@@ -386,24 +440,64 @@ class TabManager(
         }
     }
 
+    fun dismissWebContextMenu() {
+        _activeWebContextMenu.value = null
+    }
+
+    fun setProtectedSplitTabId(tabId: String?) {
+        protectedSplitTabId = tabId
+        if (tabId != null) {
+            runOnMainThread {
+                val tab = _tabs.value.firstOrNull { it.id == tabId }
+                if (tab != null && tab.isSuspended && tab.url.isNotBlank() && !tab.isHomePage) {
+                    wakeSuspendedTab(tabId)
+                }
+            }
+        }
+    }
+
     fun updatePreferences(preferences: BrowserPreferences) {
         val wasPcMode = currentPreferences.pcModeEnabled
         currentPreferences = preferences
         runOnMainThread {
             GeckoRuntimeProvider.applyPreferences(preferences)
-            if (preferences.pcModeEnabled && !wasPcMode) {
-                enforceDesktopModeForAllTabs()
+            if (preferences.pcModeEnabled != wasPcMode) {
+                applyPcModeGlobally(preferences.pcModeEnabled, reloadActiveWebTab = false)
+            }
+        }
+    }
+
+    fun applyPcModeGlobally(enabled: Boolean, reloadActiveWebTab: Boolean = true) {
+        currentPreferences = currentPreferences.copy(pcModeEnabled = enabled)
+        runOnMainThread {
+            GeckoRuntimeProvider.applyPreferences(currentPreferences)
+            val targetDesktop = enabled || currentPreferences.desktopModeDefault
+            _tabs.update { list -> list.map { it.copy(isDesktopMode = targetDesktop) } }
+            sessions.forEach { (_, session) ->
+                AuraGeckoSessionFactory.applyDesktopMode(session, targetDesktop)
+            }
+            if (reloadActiveWebTab) {
+                val active = getActiveTab()
+                if (active != null && !active.isHomePage && active.url.isNotBlank()) {
+                    val activeSession = sessions[active.id]
+                    if (activeSession != null && activeSession.isOpen) {
+                        val rewritten = if (enabled) {
+                            DesktopSpoofInjector.rewriteMobileSubdomainToDesktop(active.url)
+                        } else null
+                        if (rewritten != null && rewritten != active.url) {
+                            activeSession.loadUri(rewritten)
+                        } else {
+                            // Reload preserves full session back/forward browsing history!
+                            activeSession.reload()
+                        }
+                    }
+                }
             }
         }
     }
 
     fun enforceDesktopModeForAllTabs() {
-        runOnMainThread {
-            _tabs.update { list -> list.map { it.copy(isDesktopMode = true) } }
-            sessions.forEach { (_, session) ->
-                AuraGeckoSessionFactory.applyDesktopMode(session, true)
-            }
-        }
+        applyPcModeGlobally(enabled = true, reloadActiveWebTab = false)
     }
 
     fun getActiveTab(): BrowserTab? {
@@ -414,7 +508,13 @@ class TabManager(
     fun getOrCreateSession(tabId: String): GeckoSession? {
         val tab = _tabs.value.firstOrNull { it.id == tabId } ?: return null
         val existing = sessions[tabId]
-        if (existing != null && existing.isOpen) {
+        if (existing != null && (existing.isOpen || tabId in pendingAutoOpenSessionIds)) {
+            if (existing.isOpen) {
+                pendingAutoOpenSessionIds.remove(tabId)
+            }
+            if (currentPreferences.pcModeEnabled) {
+                AuraGeckoSessionFactory.applyDesktopMode(existing, true)
+            }
             return existing
         }
         if (existing != null) {
@@ -437,12 +537,15 @@ class TabManager(
         }
         return try {
             onGeckoRuntimeReady()
+            val effectiveDesktop = tab.isDesktopMode ||
+                currentPreferences.pcModeEnabled ||
+                PcModeStore.isPcModeEnabled(context)
             val created = AuraGeckoSessionFactory.createTabSession(
                 context = context,
                 runtime = runtime,
                 tabId = tab.id,
                 isIncognito = tab.isIncognito,
-                isDesktopMode = tab.isDesktopMode || currentPreferences.pcModeEnabled,
+                isDesktopMode = effectiveDesktop,
                 preferencesProvider = { currentPreferences },
                 isPopupsAllowedForOrigin = { rawUrl ->
                     val origin = OriginNormalizer.normalizeOrigin(rawUrl)
@@ -453,6 +556,13 @@ class TabManager(
                 onContentBlocked = onContentBlocked
             )
             sessions[tabId] = created
+            if (tab.isSuspended) {
+                updateTab(tabId) { it.copy(isSuspended = false, lastAccessedAt = System.currentTimeMillis()) }
+                if (!tab.isHomePage && tab.url.isNotBlank()) {
+                    created.loadUri(tab.url)
+                }
+            }
+            enforceSmartTabMemoryLimit()
             created
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to create GeckoSession for tab $tabId", t)
@@ -469,6 +579,38 @@ class TabManager(
                 )
             }
             null
+        }
+    }
+
+    private fun wakeSuspendedTab(tabId: String) {
+        val tab = _tabs.value.firstOrNull { it.id == tabId } ?: return
+        if (!tab.isSuspended) return
+        val session = getOrCreateSession(tabId)
+        session?.setActive(tabId == _activeTabId.value || tabId == protectedSplitTabId)
+    }
+
+    /**
+     * Automatically freezes/suspends idle background tabs when more than 5 live GeckoSessions
+     * are open, keeping RAM usage low while preserving URL/title/preview for instant wake.
+     */
+    private fun enforceSmartTabMemoryLimit() {
+        val activeId = _activeTabId.value
+        val splitId = protectedSplitTabId
+        val tabMap = _tabs.value.associateBy { it.id }
+        val candidates = sessions.keys.mapNotNull { id ->
+            val tab = tabMap[id] ?: return@mapNotNull null
+            SmartTabMemoryPolicy.TabSessionCandidate(
+                tabId = id,
+                lastAccessedAt = tab.lastAccessedAt,
+                isActive = id == activeId,
+                isLoading = tab.isLoading || id in pendingAutoOpenSessionIds,
+                isProtected = id == splitId
+            )
+        }
+        val toSuspend = SmartTabMemoryPolicy.selectTabIdsToSuspend(candidates)
+        toSuspend.forEach { suspendId ->
+            closeSession(suspendId)
+            updateTab(suspendId) { it.copy(isSuspended = true, isLoading = false, progress = 0) }
         }
     }
 
@@ -499,19 +641,29 @@ class TabManager(
         isIncognito: Boolean = false,
         switchToNewTab: Boolean = true
     ): BrowserTab {
-        val safeUrl = initialUrl?.takeIf { it.isNotBlank() }
+        val rawSafeUrl = initialUrl?.takeIf { it.isNotBlank() }
+        val pcActive = currentPreferences.pcModeEnabled || PcModeStore.isPcModeEnabled(context)
+        val safeUrl = if (rawSafeUrl != null && pcActive) {
+            DesktopSpoofInjector.rewriteMobileSubdomainToDesktop(rawSafeUrl) ?: rawSafeUrl
+        } else {
+            rawSafeUrl
+        }
+        val now = System.currentTimeMillis()
         val tab = BrowserTab(
             url = safeUrl.orEmpty(),
             title = if (safeUrl != null) SearchUrlResolver.extractHost(safeUrl) else if (isIncognito) "Incognito Tab" else "New Tab",
             isIncognito = isIncognito,
-            isDesktopMode = currentPreferences.desktopModeDefault || currentPreferences.pcModeEnabled,
+            isDesktopMode = currentPreferences.desktopModeDefault || pcActive,
             isSecure = safeUrl?.let { SearchUrlResolver.isSecureUrl(it) } == true,
-            isHomePage = safeUrl == null
+            isHomePage = safeUrl == null,
+            isSuspended = false,
+            lastUpdatedAt = now,
+            lastAccessedAt = now
         )
         _tabs.update { it + tab }
         if (switchToNewTab || _activeTabId.value == null) {
             val prevId = _activeTabId.value
-            if (prevId != null && prevId != tab.id) {
+            if (prevId != null && prevId != tab.id && prevId != protectedSplitTabId) {
                 sessions[prevId]?.setActive(false)
             }
             _activeTabId.value = tab.id
@@ -526,52 +678,73 @@ class TabManager(
     }
 
     fun selectTab(tabId: String) {
-        if (_tabs.value.any { it.id == tabId }) {
-            val previousId = _activeTabId.value
-            if (previousId != null && previousId != tabId) {
-                if (_activePopupWindow.value?.parentTabId == previousId) {
-                    closeActivePopup()
-                }
-                onTabSwitchedCallback(previousId)
-                captureActiveTabPreviewAsync(previousId)
+        val target = _tabs.value.firstOrNull { it.id == tabId } ?: return
+        val previousId = _activeTabId.value
+        if (previousId != null && previousId != tabId) {
+            if (_activePopupWindow.value?.parentTabId == previousId) {
+                closeActivePopup()
+            }
+            onTabSwitchedCallback(previousId)
+            captureActiveTabPreviewAsync(previousId)
+            if (previousId != protectedSplitTabId) {
                 sessions[previousId]?.setActive(false)
             }
-            _activeTabId.value = tabId
+        }
+        _activeTabId.value = tabId
+        updateTab(tabId) { it.copy(lastAccessedAt = System.currentTimeMillis()) }
+        if (target.isSuspended && !target.isHomePage && target.url.isNotBlank()) {
+            wakeSuspendedTab(tabId)
+        } else {
             sessions[tabId]?.setActive(true)
         }
+        enforceSmartTabMemoryLimit()
     }
 
     fun loadUrlInTab(tabId: String, url: String) {
         if (url.isBlank()) return
+        val pcActive = currentPreferences.pcModeEnabled || PcModeStore.isPcModeEnabled(context)
+        val effectiveUrl = if (pcActive) {
+            DesktopSpoofInjector.rewriteMobileSubdomainToDesktop(url) ?: url
+        } else {
+            url
+        }
         if (_activePopupWindow.value?.parentTabId == tabId) {
             closeActivePopup()
         }
         val oldOrigin = lastOriginsByTab[tabId]
-        val newOrigin = OriginNormalizer.normalizeOrigin(url)
+        val newOrigin = OriginNormalizer.normalizeOrigin(effectiveUrl)
         if (oldOrigin != null && oldOrigin != newOrigin) {
             onOriginNavigated(tabId, oldOrigin, newOrigin)
         }
         if (newOrigin != null) {
             lastOriginsByTab[tabId] = newOrigin
         }
+        val now = System.currentTimeMillis()
         updateTab(tabId) {
             it.copy(
-                url = url,
+                url = effectiveUrl,
                 isHomePage = false,
-                isSecure = SearchUrlResolver.isSecureUrl(url),
+                isSuspended = false,
+                isDesktopMode = it.isDesktopMode || pcActive,
+                isSecure = SearchUrlResolver.isSecureUrl(effectiveUrl),
                 errorState = null,
                 isLoading = true,
-                progress = 12
+                progress = 12,
+                lastUpdatedAt = now,
+                lastAccessedAt = now
             )
         }
         runOnMainThread {
             val session = getOrCreateSession(tabId) ?: return@runOnMainThread
             try {
+                if (pcActive) {
+                    AuraGeckoSessionFactory.applyDesktopMode(session, true)
+                }
                 session.setActive(true)
-                session.loadUri(url)
+                session.loadUri(effectiveUrl)
             } catch (t: Throwable) {
                 Log.e(TAG, "GeckoSession.loadUri failed for tab $tabId", t)
-                WebAuthDiagnostics.logAuthError("GeckoNavigation", "loadUri failed: ${t.javaClass.simpleName}", url)
+                WebAuthDiagnostics.logAuthError("GeckoNavigation", "loadUri failed: ${t.javaClass.simpleName}", effectiveUrl)
                 updateTab(tabId) {
                     it.copy(
                         isLoading = false,
@@ -579,7 +752,7 @@ class TabManager(
                         errorState = WebErrorState(
                             errorCode = -1003,
                             description = "Unable to navigate to this address right now. Tap Reload Page to try again.",
-                            failingUrl = url
+                            failingUrl = effectiveUrl
                         )
                     )
                 }

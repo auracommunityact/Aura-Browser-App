@@ -10,13 +10,16 @@ import com.example.favicons.FaviconDomainKey
 import com.example.permissions.OriginNormalizer
 import com.example.search.SearchUrlResolver
 import com.example.settings.BrowserPreferences
+import com.example.settings.PcModeStore
 import com.example.tabs.ActivePopupWindow
 import com.example.tabs.FedCmAccountOption
 import com.example.tabs.FedCmProviderOption
 import com.example.tabs.GeckoChoiceOption
 import com.example.tabs.PendingFileUploadRequest
 import com.example.tabs.PendingGeckoPrompt
+import com.example.tabs.WebContextMenuRequest
 import com.example.tabs.WebErrorState
+import com.example.ui.pcmode.DesktopSpoofInjector
 import org.json.JSONObject
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.ContentBlocking
@@ -54,6 +57,14 @@ interface GeckoSessionEventCallbacks {
         canGoBack: Boolean? = null
     )
     fun onPopupWindowClosed(popupId: String)
+    fun onOpenChildSessionInNewTab(
+        tabId: String,
+        session: GeckoSession,
+        initialUri: String,
+        isIncognito: Boolean,
+        isDesktopMode: Boolean
+    ) {}
+    fun onContextMenuRequested(request: WebContextMenuRequest) {}
     fun onPromptRequested(prompt: PendingGeckoPrompt)
     fun onFileUploadRequested(request: PendingFileUploadRequest): Boolean
     fun onDownloadRequested(
@@ -103,9 +114,12 @@ object AuraGeckoSessionFactory {
         evaluateNavigationRequest: ((requestUrl: String, currentPageUrl: String?) -> BlockDecision)? = null,
         onContentBlocked: ((uri: String, isAntiTrackingAdOrTracker: Boolean, isSafeBrowsingThreat: Boolean) -> Unit)? = null
     ): GeckoSession {
+        val effectiveDesktop = isDesktopMode ||
+            preferencesProvider().pcModeEnabled ||
+            PcModeStore.isPcModeEnabled(context)
         val settings = buildSessionSettings(
             isIncognito = isIncognito,
-            isDesktopMode = isDesktopMode,
+            isDesktopMode = effectiveDesktop,
             trackingProtection = isIncognito || preferencesProvider().trackingProtectionEnabled
         )
         val session = GeckoSession(settings)
@@ -117,7 +131,7 @@ object AuraGeckoSessionFactory {
             tabId = tabId,
             popupId = null,
             isIncognito = isIncognito,
-            isDesktopMode = isDesktopMode,
+            initialDesktopMode = effectiveDesktop,
             currentUrlProvider = { currentUrl },
             onCurrentUrlUpdated = { currentUrl = it },
             preferencesProvider = preferencesProvider,
@@ -129,6 +143,54 @@ object AuraGeckoSessionFactory {
 
         session.open(runtime)
         return session
+    }
+
+    /**
+     * Creates a child [GeckoSession] for a newly spawned desktop tab (`target="_blank"` / `window.open()`)
+     * to be returned from [GeckoSession.NavigationDelegate.onNewSession].
+     *
+     * CRITICAL GeckoView rule: Do NOT call `childSession.open(runtime)` here — GeckoView opens
+     * the returned session automatically and links `window.opener` / `window.postMessage`.
+     */
+    private fun createChildTabSession(
+        context: Context,
+        childTabId: String,
+        isIncognito: Boolean,
+        isDesktopMode: Boolean,
+        initialUri: String,
+        preferencesProvider: () -> BrowserPreferences,
+        isPopupsAllowedForOrigin: (String) -> Boolean,
+        callbacks: GeckoSessionEventCallbacks,
+        evaluateNavigationRequest: ((requestUrl: String, currentPageUrl: String?) -> BlockDecision)? = null,
+        onContentBlocked: ((uri: String, isAntiTrackingAdOrTracker: Boolean, isSafeBrowsingThreat: Boolean) -> Unit)? = null
+    ): GeckoSession {
+        val effectiveDesktop = isDesktopMode ||
+            preferencesProvider().pcModeEnabled ||
+            PcModeStore.isPcModeEnabled(context)
+        val settings = buildSessionSettings(
+            isIncognito = isIncognito,
+            isDesktopMode = effectiveDesktop,
+            trackingProtection = isIncognito || preferencesProvider().trackingProtectionEnabled
+        )
+        val childSession = GeckoSession(settings)
+        var childUrl = initialUri
+
+        attachDelegates(
+            context = context.applicationContext,
+            session = childSession,
+            tabId = childTabId,
+            popupId = null,
+            isIncognito = isIncognito,
+            initialDesktopMode = effectiveDesktop,
+            currentUrlProvider = { childUrl },
+            onCurrentUrlUpdated = { childUrl = it },
+            preferencesProvider = preferencesProvider,
+            isPopupsAllowedForOrigin = isPopupsAllowedForOrigin,
+            callbacks = callbacks,
+            evaluateNavigationRequest = evaluateNavigationRequest,
+            onContentBlocked = onContentBlocked
+        )
+        return childSession
     }
 
     /**
@@ -150,9 +212,12 @@ object AuraGeckoSessionFactory {
         onContentBlocked: ((uri: String, isAntiTrackingAdOrTracker: Boolean, isSafeBrowsingThreat: Boolean) -> Unit)? = null
     ): Pair<String, GeckoSession> {
         val popupId = UUID.randomUUID().toString()
+        val effectiveDesktop = isDesktopMode ||
+            preferencesProvider().pcModeEnabled ||
+            PcModeStore.isPcModeEnabled(context)
         val settings = buildSessionSettings(
             isIncognito = isIncognito,
-            isDesktopMode = isDesktopMode,
+            isDesktopMode = effectiveDesktop,
             trackingProtection = isIncognito || preferencesProvider().trackingProtectionEnabled
         )
         val childSession = GeckoSession(settings)
@@ -164,7 +229,7 @@ object AuraGeckoSessionFactory {
             tabId = parentTabId,
             popupId = popupId,
             isIncognito = isIncognito,
-            isDesktopMode = isDesktopMode,
+            initialDesktopMode = effectiveDesktop,
             currentUrlProvider = { popupUrl },
             onCurrentUrlUpdated = { popupUrl = it },
             preferencesProvider = preferencesProvider,
@@ -178,7 +243,7 @@ object AuraGeckoSessionFactory {
     }
 
     fun applyDesktopMode(session: GeckoSession, isDesktopMode: Boolean) {
-        com.example.ui.pcmode.DesktopSpoofInjector.applyToLiveSession(session, isDesktopMode)
+        DesktopSpoofInjector.applyToLiveSession(session, isDesktopMode)
     }
 
     private fun buildSessionSettings(
@@ -190,7 +255,7 @@ object AuraGeckoSessionFactory {
             .usePrivateMode(isIncognito)
             .useTrackingProtection(trackingProtection)
             .allowJavascript(true)
-        return com.example.ui.pcmode.DesktopSpoofInjector
+        return DesktopSpoofInjector
             .applyToSessionSettingsBuilder(builder, isDesktopMode)
             .build()
     }
@@ -201,7 +266,7 @@ object AuraGeckoSessionFactory {
         tabId: String,
         popupId: String?,
         isIncognito: Boolean,
-        isDesktopMode: Boolean,
+        initialDesktopMode: Boolean,
         currentUrlProvider: () -> String,
         onCurrentUrlUpdated: (String) -> Unit,
         preferencesProvider: () -> BrowserPreferences,
@@ -211,6 +276,17 @@ object AuraGeckoSessionFactory {
         onContentBlocked: ((uri: String, isAntiTrackingAdOrTracker: Boolean, isSafeBrowsingThreat: Boolean) -> Unit)? = null
     ) {
         val isPopup = popupId != null
+        val rewrittenMobileHosts = HashSet<String>()
+
+        fun isGlobalPcModeActive(): Boolean {
+            return preferencesProvider().pcModeEnabled || PcModeStore.isPcModeEnabled(context)
+        }
+
+        fun isEffectiveDesktop(): Boolean {
+            return isGlobalPcModeActive() ||
+                session.settings.userAgentMode == GeckoSessionSettings.USER_AGENT_MODE_DESKTOP ||
+                initialDesktopMode
+        }
 
         // 1. NavigationDelegate — URL bar updates, back/forward state, redirects, login popups
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
@@ -264,11 +340,36 @@ object AuraGeckoSessionFactory {
                 }
 
                 // Allow standard web & browser internal schemes directly in GeckoView
-                if (scheme in setOf("http", "https", "about", "blob", "data", "javascript")) {
+                if (scheme in setOf("http", "https", "about", "blob", "data", "javascript", "view-source")) {
+                    val pcModeActive = isGlobalPcModeActive()
+                    if (pcModeActive) {
+                        // Lock Windows Desktop Chrome UA + Desktop Viewport on EVERY link click & redirect!
+                        DesktopSpoofInjector.applyToLiveSession(session, true)
+                    }
+
                     if (scheme == "http" || scheme == "https") {
                         val decision = evaluateNavigationRequest?.invoke(targetUri, currentUrlProvider())
                         if (decision is BlockDecision.Block) {
                             return GeckoResult.fromValue(AllowOrDeny.DENY)
+                        }
+
+                        // Prevent mobile subdomain redirects (m. / mobile. / *.m.wikipedia.org) while PC Mode is ON
+                        if (pcModeActive &&
+                            request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_CURRENT &&
+                            !request.isDirectNavigation
+                        ) {
+                            val mobileHost = parsed?.host?.lowercase().orEmpty()
+                            val rewritten = DesktopSpoofInjector.rewriteMobileSubdomainToDesktop(targetUri)
+                            if (rewritten != null && rewritten != targetUri && mobileHost !in rewrittenMobileHosts) {
+                                rewrittenMobileHosts.add(mobileHost)
+                                WebAuthDiagnostics.logAuthEvent(
+                                    "PcModeDesktopLock",
+                                    "Rewriting mobile subdomain to desktop URL",
+                                    rewritten
+                                )
+                                session.loadUri(rewritten)
+                                return GeckoResult.fromValue(AllowOrDeny.DENY)
+                            }
                         }
                     }
 
@@ -346,13 +447,44 @@ object AuraGeckoSessionFactory {
             ): GeckoResult<GeckoSession> {
                 val safeUri = uri.trim()
                 val parentUrl = currentUrlProvider()
+                val pcModeActive = isGlobalPcModeActive()
+                val inheritDesktop = pcModeActive || isEffectiveDesktop()
                 val isAuthPopup = WebAuthDetector.isLikelyAuthFlowUrl(safeUri) ||
                     WebAuthDetector.isGoogleOAuthOrSignInUrl(safeUri)
                 val originAllowed = isPopupsAllowedForOrigin(parentUrl)
 
+                // CRITICAL PC MODE FIX: In PC Mode, target="_blank" links & standard window.open()
+                // MUST open inside a new Desktop Tab inheriting isPcModeEnabled — NEVER drop into a
+                // mobile popup overlay! Reserve modal popup overlays strictly for OAuth/SSO login flows.
+                if (pcModeActive && !isAuthPopup) {
+                    val newTabId = UUID.randomUUID().toString()
+                    val desktopUri = DesktopSpoofInjector.rewriteMobileSubdomainToDesktop(safeUri) ?: safeUri
+                    val childTabSession = createChildTabSession(
+                        context = context,
+                        childTabId = newTabId,
+                        isIncognito = isIncognito,
+                        isDesktopMode = true,
+                        initialUri = desktopUri,
+                        preferencesProvider = preferencesProvider,
+                        isPopupsAllowedForOrigin = isPopupsAllowedForOrigin,
+                        callbacks = callbacks,
+                        evaluateNavigationRequest = evaluateNavigationRequest,
+                        onContentBlocked = onContentBlocked
+                    )
+                    callbacks.onOpenChildSessionInNewTab(
+                        tabId = newTabId,
+                        session = childTabSession,
+                        initialUri = desktopUri,
+                        isIncognito = isIncognito,
+                        isDesktopMode = true
+                    )
+                    // IMPORTANT: Do NOT call childTabSession.open(runtime) — GeckoView opens it automatically
+                    return GeckoResult.fromValue(childTabSession)
+                }
+
                 WebAuthDiagnostics.logAuthEvent(
                     category = "GeckoPopup",
-                    message = "Opening child GeckoSession (auth=$isAuthPopup, originAllowed=$originAllowed)",
+                    message = "Opening child GeckoSession (auth=$isAuthPopup, originAllowed=$originAllowed, desktop=$inheritDesktop)",
                     url = safeUri
                 )
 
@@ -360,7 +492,7 @@ object AuraGeckoSessionFactory {
                     context = context,
                     parentTabId = tabId,
                     isIncognito = isIncognito,
-                    isDesktopMode = isDesktopMode,
+                    isDesktopMode = inheritDesktop,
                     initialUri = safeUri,
                     preferencesProvider = preferencesProvider,
                     isPopupsAllowedForOrigin = isPopupsAllowedForOrigin,
@@ -393,6 +525,9 @@ object AuraGeckoSessionFactory {
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
                 if (url.isBlank() || url == "about:blank") return
+                if (isGlobalPcModeActive()) {
+                    DesktopSpoofInjector.applyToLiveSession(session, true)
+                }
                 onCurrentUrlUpdated(url)
                 if (isPopup) {
                     callbacks.onPopupWindowUpdated(
@@ -481,6 +616,31 @@ object AuraGeckoSessionFactory {
                 }
             }
 
+            override fun onContextMenu(
+                session: GeckoSession,
+                screenX: Int,
+                screenY: Int,
+                element: GeckoSession.ContentDelegate.ContextElement
+            ) {
+                if (isPopup) return
+                val isImage = element.type == GeckoSession.ContentDelegate.ContextElement.TYPE_IMAGE
+                val linkUri = element.linkUri?.trim()?.takeIf { it.isNotBlank() }
+                val mediaUri = element.srcUri?.trim()?.takeIf { it.isNotBlank() }
+                if (linkUri == null && mediaUri == null) return
+                callbacks.onContextMenuRequested(
+                    WebContextMenuRequest(
+                        tabId = tabId,
+                        screenX = screenX,
+                        screenY = screenY,
+                        linkUri = linkUri,
+                        linkTitle = element.title?.trim()?.takeIf { it.isNotBlank() },
+                        mediaUri = mediaUri,
+                        isImage = isImage,
+                        pageUri = currentUrlProvider()
+                    )
+                )
+            }
+
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
                 val downloadUrl = response.uri
                 if (downloadUrl.isBlank()) return
@@ -505,8 +665,8 @@ object AuraGeckoSessionFactory {
                     it.startsWith("http://", ignoreCase = true) ||
                         it.startsWith("https://", ignoreCase = true)
                 }.orEmpty()
-                val userAgent = if (isDesktopMode) {
-                    com.example.ui.pcmode.DesktopSpoofInjector.DESKTOP_CHROME_USER_AGENT
+                val userAgent = if (isEffectiveDesktop()) {
+                    DesktopSpoofInjector.DESKTOP_CHROME_USER_AGENT
                 } else {
                     IncomingDownloadRequest.DEFAULT_USER_AGENT
                 }

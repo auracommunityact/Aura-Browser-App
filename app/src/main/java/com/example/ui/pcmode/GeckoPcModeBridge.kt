@@ -84,6 +84,9 @@ object GeckoPcModeBridge {
     private val _stickyConsumedCounter = MutableStateFlow(0)
     val stickyConsumedCounter: StateFlow<Int> = _stickyConsumedCounter.asStateFlow()
 
+    private val _isTaskbarAutoHidden = MutableStateFlow(false)
+    val isTaskbarAutoHidden: StateFlow<Boolean> = _isTaskbarAutoHidden.asStateFlow()
+
     @Volatile
     var onWebClipboardCopy: ((String) -> Unit)? = null
 
@@ -97,6 +100,7 @@ object GeckoPcModeBridge {
         if (!enabled) {
             _webCursorType.value = PcCursorType.DEFAULT
             _hasFocusedWebInput.value = false
+            _isTaskbarAutoHidden.value = false
         }
         if (runtime == null) return
 
@@ -187,6 +191,10 @@ object GeckoPcModeBridge {
         _webCursorType.value = PcCursorType.DEFAULT
     }
 
+    fun resetTaskbarAutoHide() {
+        _isTaskbarAutoHidden.value = false
+    }
+
     private fun ensureBuiltInExtensionInstalled(runtime: GeckoRuntime) {
         if (extensionInstalled.get() || !extensionInstalling.compareAndSet(false, true)) {
             return
@@ -261,6 +269,11 @@ object GeckoPcModeBridge {
                 val copied = json.optString("text", "")
                 if (copied.isNotEmpty()) {
                     onWebClipboardCopy?.invoke(copied)
+                }
+            }
+            "scroll_direction" -> {
+                if (pcModeEnabled) {
+                    _isTaskbarAutoHidden.value = json.optBoolean("hiding", false)
                 }
             }
         }

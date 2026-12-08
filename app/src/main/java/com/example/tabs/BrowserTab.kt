@@ -187,6 +187,21 @@ sealed class PendingGeckoPrompt {
     }
 }
 
+/**
+ * Rich web element metadata reported by GeckoView `ContentDelegate.onContextMenu`
+ * when the user long-presses or right-clicks a link, image, or media element.
+ */
+data class WebContextMenuRequest(
+    val tabId: String,
+    val screenX: Int,
+    val screenY: Int,
+    val linkUri: String? = null,
+    val linkTitle: String? = null,
+    val mediaUri: String? = null,
+    val isImage: Boolean = false,
+    val pageUri: String = ""
+)
+
 data class BrowserTab(
     val id: String = UUID.randomUUID().toString(),
     val url: String = "",
@@ -199,10 +214,12 @@ data class BrowserTab(
     val canGoBack: Boolean = false,
     val canGoForward: Boolean = false,
     val isHomePage: Boolean = true,
+    val isSuspended: Boolean = false,
     val favicon: Bitmap? = null,
     val previewBitmap: Bitmap? = null,
     val errorState: WebErrorState? = null,
     val pendingSslError: PendingSslError? = null,
     val webAppManifest: WebAppManifestInfo? = null,
-    val lastUpdatedAt: Long = System.currentTimeMillis()
+    val lastUpdatedAt: Long = System.currentTimeMillis(),
+    val lastAccessedAt: Long = System.currentTimeMillis()
 )

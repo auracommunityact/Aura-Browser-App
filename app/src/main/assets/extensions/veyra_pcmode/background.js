@@ -8,6 +8,11 @@
 (function () {
   const NATIVE_APP_NAME = "veyraPcMode";
 
+  const DESKTOP_CHROME_UA =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+  const DESKTOP_SEC_CH_UA =
+    '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"';
+
   const state = {
     pcModeEnabled: false,
     keyboardUnlocked: false,
@@ -20,6 +25,38 @@
       shiftLocked: false
     }
   };
+
+  function installDesktopHeaderLock() {
+    try {
+      if (!browser.webRequest || !browser.webRequest.onBeforeSendHeaders) return;
+      browser.webRequest.onBeforeSendHeaders.addListener(
+        (details) => {
+          if (!state.pcModeEnabled || !Array.isArray(details.requestHeaders)) {
+            return {};
+          }
+          const headers = details.requestHeaders.filter((h) => {
+            const name = (h && h.name ? h.name : "").toLowerCase();
+            return (
+              name !== "user-agent" &&
+              name !== "sec-ch-ua" &&
+              name !== "sec-ch-ua-mobile" &&
+              name !== "sec-ch-ua-platform" &&
+              name !== "sec-ch-ua-full-version-list"
+            );
+          });
+          headers.push({ name: "User-Agent", value: DESKTOP_CHROME_UA });
+          headers.push({ name: "Sec-CH-UA", value: DESKTOP_SEC_CH_UA });
+          headers.push({ name: "Sec-CH-UA-Mobile", value: "?0" });
+          headers.push({ name: "Sec-CH-UA-Platform", value: '"Windows"' });
+          return { requestHeaders: headers };
+        },
+        { urls: ["<all_urls>"] },
+        ["blocking", "requestHeaders"]
+      );
+    } catch (_e) {
+      // Fallback gracefully if GeckoView webRequest blocking is unavailable on a given build
+    }
+  }
 
   let nativePort = null;
   const framePorts = new Set();
@@ -159,6 +196,11 @@
             text: msg.text
           });
         }
+      } else if (msg.type === "scroll_direction") {
+        postToNative({
+          type: "scroll_direction",
+          hiding: Boolean(msg.hiding)
+        });
       }
     });
 
@@ -167,5 +209,6 @@
     });
   });
 
+  installDesktopHeaderLock();
   connectNativeBridge();
 })();

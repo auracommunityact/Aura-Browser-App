@@ -11,6 +11,8 @@
   "permissions": [
     "nativeMessaging",
     "geckoViewAddons",
+    "webRequest",
+    "webRequestBlocking",
     "<all_urls>"
   ],
   "background": {

@@ -27,6 +27,9 @@ class PcModeGeckoView @JvmOverloads constructor(
     @Volatile
     var suppressSystemIme: Boolean = true
 
+    @Volatile
+    var allowPinchZoom: Boolean = true
+
     init {
         isFocusable = true
         isFocusableInTouchMode = true
@@ -43,11 +46,12 @@ class PcModeGeckoView @JvmOverloads constructor(
 
     /**
      * Ensures trusted synthetic `SOURCE_MOUSE` events bypass mobile touch interception
-     * while direct physical touches respect the active PC Mode touch listener.
+     * while allowing smooth pinch-to-zoom when [allowPinchZoom] is enabled (Normal/Classic mode)
+     * and reserving multi-touch strictly for the virtual touchpad in Advance mode.
      */
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (!SyntheticPointerDispatch.isActive && suppressSystemIme && event.pointerCount > 1) {
+        if (!SyntheticPointerDispatch.isActive && suppressSystemIme && !allowPinchZoom && event.pointerCount > 1) {
             return true
         }
         return super.onTouchEvent(event)
