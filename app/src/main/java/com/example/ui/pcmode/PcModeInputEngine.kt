@@ -663,6 +663,9 @@ object PcModeInputEngine {
     // NATIVE TRUSTED HARDWARE KEYBOARD DISPATCH (SOURCE_KEYBOARD + metaState)
     // =========================================================================
 
+    // Active key press downTimes so repeat ACTION_DOWN and ACTION_UP share exact Android downTime
+    private val activeKeyDownTimes = HashMap<Int, Long>()
+
     /**
      * Dispatches a single real native Android [KeyEvent] (`ACTION_DOWN` or `ACTION_UP`) with exact
      * [keyCode], [metaState], and [repeatCount] directly into [geckoView] using
@@ -675,14 +678,28 @@ object PcModeInputEngine {
         keyCode: Int,
         metaState: Int = 0,
         repeatCount: Int = 0,
-        downTime: Long = SystemClock.uptimeMillis(),
+        downTime: Long? = null,
         eventTime: Long = SystemClock.uptimeMillis()
     ): Boolean {
         val gv = geckoView ?: return false
         if (keyCode == KeyEvent.KEYCODE_UNKNOWN) return false
+        val resolvedDownTime = when {
+            downTime != null -> downTime
+            action == KeyEvent.ACTION_DOWN && repeatCount == 0 -> {
+                activeKeyDownTimes[keyCode] = eventTime
+                eventTime
+            }
+            action == KeyEvent.ACTION_DOWN -> {
+                activeKeyDownTimes[keyCode] ?: eventTime.also { activeKeyDownTimes[keyCode] = it }
+            }
+            action == KeyEvent.ACTION_UP -> {
+                activeKeyDownTimes.remove(keyCode) ?: eventTime
+            }
+            else -> eventTime
+        }
         val normalizedMeta = KeyEvent.normalizeMetaState(metaState)
         val ev = KeyEvent(
-            downTime,
+            resolvedDownTime,
             eventTime,
             action,
             keyCode,
@@ -701,6 +718,10 @@ object PcModeInputEngine {
                 gv.dispatchKeyEvent(ev)
             }
         }.getOrDefault(false)
+    }
+
+    fun clearActiveKeyDownTimes() {
+        activeKeyDownTimes.clear()
     }
 
     /**

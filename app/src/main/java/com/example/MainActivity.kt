@@ -12,7 +12,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.speech.RecognizerIntent
+import android.view.KeyEvent
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -40,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -81,9 +84,12 @@ import com.example.ui.library.LibraryScreen
 import com.example.ui.notifications.NotificationCenterScreen
 import com.example.ui.notifications.NotificationSettingsScreen
 import com.example.ui.onboarding.VeyraOnboardingScreen
+import com.example.ui.pcmode.DesktopWindowClosePolicy
 import com.example.ui.pcmode.PcModeRelaunchDialog
 import com.example.ui.pcmode.UbuntuBootSplashScreen
 import com.example.ui.pcmode.UbuntuDesktopShell
+import com.example.ui.pcmode.VeyraKeyboardShortcutResolver
+import com.example.ui.pcmode.VeyraShortcutAction
 import com.example.ui.permissions.SiteSettingsSheet
 import com.example.ui.permissions.WebsitePermissionDialog
 import com.example.ui.permissions.WebsitePermissionsScreen
@@ -98,6 +104,8 @@ import java.util.Locale
 class MainActivity : ComponentActivity() {
 
     private var activeViewModel: BrowserViewModel? = null
+    private var pcModeHardwareKeyHandler: ((KeyEvent) -> Boolean)? = null
+    private var mobileHardwareKeyHandler: ((KeyEvent) -> Boolean)? = null
     private val pendingNotificationUrl = MutableStateFlow<String?>(null)
     private val pendingOAuthCallbackUri = MutableStateFlow<Uri?>(null)
     private val pendingExternalWebUrl = MutableStateFlow<String?>(null)
@@ -173,11 +181,23 @@ class MainActivity : ComponentActivity() {
                 onConsumeExternalWebUrl = { pendingExternalWebUrl.value = null },
                 pendingDownloadDeepLink = downloadDeepLink,
                 onConsumeDownloadDeepLink = { pendingDownloadDeepLink.value = null },
-                onBindViewModel = { vm -> activeViewModel = vm }
+                onBindViewModel = { vm -> activeViewModel = vm },
+                onRegisterPcHardwareKeyHandler = { handler -> pcModeHardwareKeyHandler = handler },
+                onRegisterMobileHardwareKeyHandler = { handler -> mobileHardwareKeyHandler = handler }
             )
         }
 
         scheduleFirstLaunchPromptsIfNeeded()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (pcModeHardwareKeyHandler?.invoke(event) == true) {
+            return true
+        }
+        if (mobileHardwareKeyHandler?.invoke(event) == true) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     private fun applyPcModeSystemWindowState(enabled: Boolean) {
@@ -356,7 +376,9 @@ private fun VeyraBrowserApp(
     onConsumeExternalWebUrl: () -> Unit,
     pendingDownloadDeepLink: Pair<Long, Boolean>?,
     onConsumeDownloadDeepLink: () -> Unit,
-    onBindViewModel: (BrowserViewModel?) -> Unit
+    onBindViewModel: (BrowserViewModel?) -> Unit,
+    onRegisterPcHardwareKeyHandler: (((KeyEvent) -> Boolean)?) -> Unit,
+    onRegisterMobileHardwareKeyHandler: (((KeyEvent) -> Boolean)?) -> Unit
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -430,6 +452,105 @@ private fun VeyraBrowserApp(
     var splashDone by remember { mutableStateOf(false) }
     var pendingPcModeRelaunchTarget by remember { mutableStateOf<Boolean?>(null) }
     val isPcModeSession = initialPcMode
+    val consumedMobileShortcutKeys = remember { mutableSetOf<Int>() }
+
+    // Physical Bluetooth / USB keyboard shortcuts when running outside PC Mode
+    val latestMobileKeyHandler by rememberUpdatedState<(KeyEvent) -> Boolean> { event ->
+        if (isPcModeSession) return@rememberUpdatedState false
+        if (event.action == KeyEvent.ACTION_UP) {
+            return@rememberUpdatedState consumedMobileShortcutKeys.remove(event.keyCode)
+        }
+        if (event.action != KeyEvent.ACTION_DOWN) return@rememberUpdatedState false
+        val action = VeyraKeyboardShortcutResolver.resolveFromAndroidKeyEvent(
+            event = event,
+            isEditingTextField = false,
+            devToolsSupported = false
+        ) ?: return@rememberUpdatedState false
+        if (VeyraKeyboardShortcutResolver.isTextEditingAction(action)) {
+            return@rememberUpdatedState false
+        }
+        val handled = if (event.repeatCount == 0) {
+            when (action) {
+                VeyraShortcutAction.NEW_TAB -> {
+                    viewModel.openNewTab(isIncognito = false)
+                    true
+                }
+                VeyraShortcutAction.CLOSE_TAB -> {
+                    activeTab?.id?.let { viewModel.closeTab(it) }
+                    true
+                }
+                VeyraShortcutAction.REOPEN_CLOSED_TAB -> {
+                    viewModel.restoreLatestClosedTab()
+                    true
+                }
+                VeyraShortcutAction.FIND_IN_PAGE -> {
+                    if (destination == AuraDestination.Browser) {
+                        viewModel.toggleFindInPage(true)
+                        true
+                    } else false
+                }
+                VeyraShortcutAction.RELOAD_PAGE -> {
+                    viewModel.reloadOrStop()
+                    true
+                }
+                VeyraShortcutAction.NEXT_TAB -> {
+                    if (tabs.size > 1) {
+                        val idx = tabs.indexOfFirst { it.id == activeTab?.id }.coerceAtLeast(0)
+                        viewModel.selectTab(tabs[(idx + 1) % tabs.size].id)
+                    }
+                    true
+                }
+                VeyraShortcutAction.PREVIOUS_TAB -> {
+                    if (tabs.size > 1) {
+                        val idx = tabs.indexOfFirst { it.id == activeTab?.id }.coerceAtLeast(0)
+                        viewModel.selectTab(tabs[(idx - 1 + tabs.size) % tabs.size].id)
+                    }
+                    true
+                }
+                VeyraShortcutAction.GO_BACK -> {
+                    viewModel.goBack()
+                    true
+                }
+                VeyraShortcutAction.GO_FORWARD -> {
+                    viewModel.goForward()
+                    true
+                }
+                VeyraShortcutAction.GO_HOME -> {
+                    viewModel.goHomeInActiveTab()
+                    true
+                }
+                VeyraShortcutAction.CLOSE_WINDOW_SAFE -> {
+                    val host = context as? Activity
+                    if (DesktopWindowClosePolicy.canSafelyCloseActivity(host)) {
+                        host?.finishAndRemoveTask()
+                    } else {
+                        Toast.makeText(
+                            context,
+                            "Alt+F4 window close is only active in Android multi-window mode",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    true
+                }
+                else -> false
+            }
+        } else {
+            true
+        }
+        if (handled) {
+            consumedMobileShortcutKeys.add(event.keyCode)
+        }
+        handled
+    }
+
+    DisposableEffect(onRegisterMobileHardwareKeyHandler) {
+        val bridge: (KeyEvent) -> Boolean = { ev -> latestMobileKeyHandler(ev) }
+        onRegisterMobileHardwareKeyHandler(bridge)
+        onDispose {
+            consumedMobileShortcutKeys.clear()
+            onRegisterMobileHardwareKeyHandler(null)
+        }
+    }
 
     fun requestPcModeToggle(targetEnabled: Boolean) {
         if (targetEnabled != isPcModeSession) {
@@ -747,7 +868,12 @@ private fun VeyraBrowserApp(
                                 onDeleteDownload = { viewModel.deleteDownload(it) },
                                 onOpenSystemDownloads = { viewModel.openSystemDownloads() },
                                 onVoiceSearchClick = ::launchVoiceSearch,
-                                onRequestExitPcMode = { requestPcModeToggle(false) }
+                                onRequestExitPcMode = { requestPcModeToggle(false) },
+                                isFindInPageVisible = isFindVisible,
+                                onToggleFindInPage = { viewModel.toggleFindInPage(it) },
+                                onUpdateFindQuery = { viewModel.updateFindQuery(it) },
+                                onFindNext = { viewModel.findNextMatch(it) },
+                                onRegisterHardwareKeyHandler = onRegisterPcHardwareKeyHandler
                             )
                         } else when (dest) {
 

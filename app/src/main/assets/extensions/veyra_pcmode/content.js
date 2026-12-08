@@ -1309,67 +1309,134 @@
     }
   }
 
-  // Intercept mobile keyboard presses when a sticky Ctrl/Alt/Shift modifier is armed on the PC Keypad
-  document.addEventListener(
-    "keydown",
-    (e) => {
-      if (!pcModeEnabled || isDispatchingSyntheticKey) return;
-      const hasSticky = stickyModifiers.ctrl || stickyModifiers.alt || stickyModifiers.shift;
-      if (!hasSticky) return;
-      const k = e.key || "";
-      if (k === "Control" || k === "Alt" || k === "Shift" || k === "Meta" || k === "Unidentified") {
-        return;
+  // Track timestamps of native DOM edit events so guarded fallbacks NEVER duplicate native actions
+  let lastNativeCopyMs = 0;
+  let lastNativeCutMs = 0;
+  let lastNativePasteOrInputMs = 0;
+  let lastNativeUndoRedoInputMs = 0;
+
+  document.addEventListener("copy", () => { lastNativeCopyMs = Date.now(); }, true);
+  document.addEventListener("cut", () => { lastNativeCutMs = Date.now(); lastNativePasteOrInputMs = Date.now(); }, true);
+  document.addEventListener("paste", () => { lastNativePasteOrInputMs = Date.now(); }, true);
+  document.addEventListener("input", () => {
+    const now = Date.now();
+    lastNativePasteOrInputMs = now;
+    lastNativeUndoRedoInputMs = now;
+  }, true);
+
+  function extractSelectedText(target) {
+    try {
+      if (target && isTextEditableElement(target) && typeof target.selectionStart === "number" && typeof target.selectionEnd === "number") {
+        const s = target.selectionStart;
+        const e = target.selectionEnd;
+        if (e > s) return (target.value || "").slice(s, e);
       }
+      const sel = window.getSelection ? window.getSelection() : null;
+      if (sel && sel.toString()) return sel.toString();
+    } catch (_e) {}
+    return "";
+  }
 
-      const merged = {
-        key: k,
-        code: e.code || (k.length === 1 ? "Key" + k.toUpperCase() : k),
-        keyCode: e.keyCode || (k.length === 1 ? k.toUpperCase().charCodeAt(0) : 0),
-        ctrlKey: e.ctrlKey || stickyModifiers.ctrl,
-        altKey: e.altKey || stickyModifiers.alt,
-        shiftKey: e.shiftKey || stickyModifiers.shift,
-        metaKey: e.metaKey
-      };
+  function handleWebEditCommand(msg) {
+    if (!pcModeEnabled) return;
+    const isTop = window === window.top;
+    const hasActiveEl =
+      document.activeElement &&
+      document.activeElement !== document.body &&
+      document.activeElement !== document.documentElement;
+    if (!document.hasFocus() && !isTop && !hasActiveEl) return;
 
-      e.preventDefault();
-      e.stopImmediatePropagation();
+    const target =
+      (document.activeElement && document.activeElement !== document.documentElement
+        ? document.activeElement
+        : null) ||
+      (lastEditableEl && document.contains(lastEditableEl) ? lastEditableEl : null) ||
+      document.body ||
+      document.documentElement;
+    if (!target) return;
 
-      const target = e.target || document.activeElement || document.body;
-      isDispatchingSyntheticKey = true;
+    const cmd = String(msg.command || "");
+    const now = Date.now();
+    const editable = isTextEditableElement(target);
+
+    if (cmd === "selectAll") {
       try {
-        const downEvt = createKeyboardEventWithLegacyKeyCode("keydown", merged);
-        const notPrevented = target.dispatchEvent(downEvt);
-        if (k.length === 1 && !merged.ctrlKey && !merged.altKey && !merged.metaKey) {
-          target.dispatchEvent(createKeyboardEventWithLegacyKeyCode("keypress", merged));
+        if (editable && typeof target.select === "function") {
+          target.select();
+        } else {
+          document.execCommand("selectAll");
         }
-        if (notPrevented) {
-          applyDefaultPcKeyFallback(target, merged);
-        }
-        target.dispatchEvent(createKeyboardEventWithLegacyKeyCode("keyup", merged));
-      } finally {
-        isDispatchingSyntheticKey = false;
-      }
+      } catch (_e) {}
+      return;
+    }
 
-      // Reset non-locked sticky modifiers and sync back to Kotlin PC Keypad UI
-      let changed = false;
-      if (stickyModifiers.ctrl && !stickyModifiers.ctrlLocked) {
-        stickyModifiers.ctrl = false;
-        changed = true;
+    if (cmd === "copy") {
+      const selected = extractSelectedText(target);
+      if (selected.length > 0) {
+        safePost({ type: "clipboard_copy_text", text: selected });
       }
-      if (stickyModifiers.alt && !stickyModifiers.altLocked) {
-        stickyModifiers.alt = false;
-        changed = true;
+      if (now - lastNativeCopyMs > 90) {
+        try { document.execCommand("copy"); } catch (_e) {}
       }
-      if (stickyModifiers.shift && !stickyModifiers.shiftLocked) {
-        stickyModifiers.shift = false;
-        changed = true;
+      return;
+    }
+
+    if (cmd === "cut") {
+      const selected = extractSelectedText(target);
+      if (selected.length > 0) {
+        safePost({ type: "clipboard_copy_text", text: selected });
       }
-      if (changed) {
-        safePost({ type: "sticky_consumed" });
+      if (now - lastNativeCutMs > 90 && editable) {
+        try {
+          if (typeof target.selectionStart === "number" && typeof target.selectionEnd === "number") {
+            const s = target.selectionStart;
+            const e = target.selectionEnd;
+            if (e > s) {
+              const val = target.value || "";
+              target.value = val.slice(0, s) + val.slice(e);
+              target.setSelectionRange(s, s);
+              target.dispatchEvent(new Event("input", { bubbles: true }));
+            }
+          } else {
+            document.execCommand("cut");
+          }
+        } catch (_e) {}
       }
-    },
-    true
-  );
+      return;
+    }
+
+    if (cmd === "paste") {
+      if (now - lastNativePasteOrInputMs <= 90) return;
+      const pasteText = typeof msg.text === "string" ? msg.text : "";
+      if (!pasteText || !editable) return;
+      try {
+        if (typeof target.selectionStart === "number" && typeof target.selectionEnd === "number") {
+          const s = target.selectionStart;
+          const e = target.selectionEnd;
+          const val = target.value || "";
+          target.value = val.slice(0, s) + pasteText + val.slice(e);
+          const nextPos = s + pasteText.length;
+          target.setSelectionRange(nextPos, nextPos);
+          target.dispatchEvent(new Event("input", { bubbles: true }));
+        } else {
+          document.execCommand("insertText", false, pasteText);
+        }
+      } catch (_e) {}
+      return;
+    }
+
+    if (cmd === "undo") {
+      if (now - lastNativeUndoRedoInputMs <= 90) return;
+      try { document.execCommand("undo"); } catch (_e) {}
+      return;
+    }
+
+    if (cmd === "redo") {
+      if (now - lastNativeUndoRedoInputMs <= 90) return;
+      try { document.execCommand("redo"); } catch (_e) {}
+      return;
+    }
+  }
 
   function applyStickyModifiers(mods) {
     if (!mods || typeof mods !== "object") return;
@@ -1399,6 +1466,8 @@
           applyStickyModifiers(msg.stickyModifiers);
         } else if (msg.type === "dispatch_pc_key") {
           dispatchSimulatedPcKey(msg);
+        } else if (msg.type === "web_edit_command") {
+          handleWebEditCommand(msg);
         } else if (msg.type === "probe_cursor") {
           if (pcModeEnabled && window === window.top) {
             const nx = Number(msg.nx);

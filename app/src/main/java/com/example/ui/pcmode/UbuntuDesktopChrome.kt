@@ -79,6 +79,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -112,7 +113,7 @@ fun DesktopBrowserTopChrome(
     tabs: List<BrowserTab>,
     activeTab: BrowserTab?,
     faviconStates: Map<String, FaviconState>,
-    omniboxText: String,
+    omniboxValue: TextFieldValue,
     isOmniboxFocused: Boolean,
     omniboxFocusRequester: FocusRequester,
     isBookmarked: Boolean,
@@ -122,7 +123,7 @@ fun DesktopBrowserTopChrome(
     isNetworkOnline: Boolean,
     batteryPercent: Int,
     timeLabel: String,
-    onOmniboxTextChange: (String) -> Unit,
+    onOmniboxValueChange: (TextFieldValue) -> Unit,
     onOmniboxFocusChanged: (Boolean) -> Unit,
     onOmniboxSubmit: (String) -> Unit,
     onAddressLongPress: () -> Unit,
@@ -536,7 +537,7 @@ fun DesktopBrowserTopChrome(
                 )
 
                 Box(modifier = Modifier.weight(1f)) {
-                    if (omniboxText.isEmpty()) {
+                    if (omniboxValue.text.isEmpty()) {
                         Text(
                             text = "Search the web or enter URL",
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
@@ -546,8 +547,8 @@ fun DesktopBrowserTopChrome(
                         )
                     }
                     BasicTextField(
-                        value = omniboxText,
-                        onValueChange = onOmniboxTextChange,
+                        value = omniboxValue,
+                        onValueChange = onOmniboxValueChange,
                         singleLine = true,
                         textStyle = MaterialTheme.typography.bodySmall.copy(
                             fontFamily = if (hasWebUrl && !isOmniboxFocused) JetBrainsMonoFamily else MaterialTheme.typography.bodySmall.fontFamily,
@@ -558,8 +559,8 @@ fun DesktopBrowserTopChrome(
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                         keyboardActions = KeyboardActions(
                             onGo = {
-                                if (omniboxText.isNotBlank()) {
-                                    onOmniboxSubmit(omniboxText)
+                                if (omniboxValue.text.isNotBlank()) {
+                                    onOmniboxSubmit(omniboxValue.text)
                                 }
                             }
                         ),
@@ -571,13 +572,13 @@ fun DesktopBrowserTopChrome(
                     )
                 }
 
-                if (omniboxText.isNotEmpty() && isOmniboxFocused) {
+                if (omniboxValue.text.isNotEmpty() && isOmniboxFocused) {
                     Box(
                         modifier = Modifier
                             .size(20.dp)
                             .clip(CircleShape)
                             .pcCursorHoverHighlight(Color.White.copy(alpha = 0.16f), CircleShape)
-                            .clickable { onOmniboxTextChange("") }
+                            .clickable { onOmniboxValueChange(TextFieldValue("")) }
                             .testTag("pc_mode_omnibox_clear"),
                         contentAlignment = Alignment.Center
                     ) {

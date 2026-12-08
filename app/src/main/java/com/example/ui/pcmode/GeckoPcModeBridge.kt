@@ -84,6 +84,9 @@ object GeckoPcModeBridge {
     private val _stickyConsumedCounter = MutableStateFlow(0)
     val stickyConsumedCounter: StateFlow<Int> = _stickyConsumedCounter.asStateFlow()
 
+    @Volatile
+    var onWebClipboardCopy: ((String) -> Unit)? = null
+
     fun syncWithRuntime(
         runtime: GeckoRuntime?,
         enabled: Boolean,
@@ -152,6 +155,18 @@ object GeckoPcModeBridge {
                     .put("shiftKey", shiftKey)
                     .put("metaKey", metaKey)
                     .put("sendKeyPress", spec.sendKeyPress)
+            )
+        }
+    }
+
+    fun dispatchWebEditCommand(command: String, text: String = "") {
+        if (!pcModeEnabled) return
+        runOnMainThread {
+            postJson(
+                JSONObject()
+                    .put("type", "web_edit_command")
+                    .put("command", command)
+                    .put("text", text)
             )
         }
     }
@@ -241,6 +256,12 @@ object GeckoPcModeBridge {
             }
             "sticky_consumed" -> {
                 _stickyConsumedCounter.value = _stickyConsumedCounter.value + 1
+            }
+            "clipboard_copy_text" -> {
+                val copied = json.optString("text", "")
+                if (copied.isNotEmpty()) {
+                    onWebClipboardCopy?.invoke(copied)
+                }
             }
         }
     }

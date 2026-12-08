@@ -67,7 +67,7 @@ data class PcKeyboardModifierState(
             return when (current) {
                 ModifierLatchState.OFF -> ModifierLatchState.ARMED
                 ModifierLatchState.ARMED -> {
-                    if (nowMs - lastTap in 1L..doubleTapWindowMs) {
+                    if (nowMs - lastTap in 0L..doubleTapWindowMs) {
                         ModifierLatchState.LOCKED
                     } else {
                         ModifierLatchState.OFF
@@ -102,6 +102,19 @@ data class PcKeyboardModifierState(
         ctrl = if (ctrl == ModifierLatchState.ARMED) ModifierLatchState.OFF else ctrl,
         shift = if (shift == ModifierLatchState.ARMED) ModifierLatchState.OFF else shift,
         alt = if (alt == ModifierLatchState.ARMED) ModifierLatchState.OFF else alt
+    )
+
+    /**
+     * Clears all stuck Ctrl/Shift/Alt modifiers cleanly when the keyboard is dismissed
+     * or the activity pauses.
+     */
+    fun resetTransientModifiers(): PcKeyboardModifierState = copy(
+        ctrl = ModifierLatchState.OFF,
+        shift = ModifierLatchState.OFF,
+        alt = ModifierLatchState.OFF,
+        lastCtrlTapMs = 0L,
+        lastShiftTapMs = 0L,
+        lastAltTapMs = 0L
     )
 
     fun toStickyModifiersState(): StickyModifiersState = StickyModifiersState(

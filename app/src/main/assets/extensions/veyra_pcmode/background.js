@@ -92,6 +92,12 @@
         nx: Number(msg.nx),
         ny: Number(msg.ny)
       });
+    } else if (msg.type === "web_edit_command") {
+      broadcastToFrames({
+        type: "web_edit_command",
+        command: String(msg.command || ""),
+        text: typeof msg.text === "string" ? msg.text : ""
+      });
     }
   }
 
@@ -146,6 +152,13 @@
         if (!state.stickyModifiers.altLocked) state.stickyModifiers.alt = false;
         if (!state.stickyModifiers.shiftLocked) state.stickyModifiers.shift = false;
         postToNative({ type: "sticky_consumed" });
+      } else if (msg.type === "clipboard_copy_text") {
+        if (typeof msg.text === "string" && msg.text.length > 0) {
+          postToNative({
+            type: "clipboard_copy_text",
+            text: msg.text
+          });
+        }
       }
     });
 

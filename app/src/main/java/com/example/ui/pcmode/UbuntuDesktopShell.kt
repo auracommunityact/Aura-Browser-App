@@ -2,6 +2,7 @@ package com.example.ui.pcmode
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
@@ -19,6 +20,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -55,6 +57,8 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.Search
@@ -79,6 +83,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -100,13 +105,18 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.browser.GeckoRuntimeProvider
 import com.example.browser.GeckoViewAuthConfigurator
@@ -201,7 +211,12 @@ fun UbuntuDesktopShell(
     onDeleteDownload: (DownloadEntity) -> Unit,
     onOpenSystemDownloads: () -> Unit,
     onVoiceSearchClick: () -> Unit,
-    onRequestExitPcMode: () -> Unit
+    onRequestExitPcMode: () -> Unit,
+    isFindInPageVisible: Boolean = false,
+    onToggleFindInPage: (Boolean) -> Unit = {},
+    onUpdateFindQuery: (String) -> Unit = {},
+    onFindNext: (Boolean) -> Unit = {},
+    onRegisterHardwareKeyHandler: (((KeyEvent) -> Boolean)?) -> Unit = {}
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -209,6 +224,7 @@ fun UbuntuDesktopShell(
     val focusManager = LocalFocusManager.current
     val softwareKeyboardController = LocalSoftwareKeyboardController.current
     val haptic = LocalHapticFeedback.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val hostActivity = remember(context) { context.findHostActivity() }
 
@@ -218,6 +234,8 @@ fun UbuntuDesktopShell(
     var isMouseRailOpen by remember { mutableStateOf(pointerMode != PcPointerMode.NORMAL) }
     var pcKeyboardModifiers by remember { mutableStateOf(PcKeyboardModifierState()) }
     var isSpaceHeld by remember { mutableStateOf(false) }
+    var isOverwriteMode by remember { mutableStateOf(false) }
+    var isPcFullscreen by remember { mutableStateOf(false) }
     var activeModal by remember { mutableStateOf(DesktopModalType.NONE) }
     var isTerminalOpen by remember { mutableStateOf(false) }
     var isUrlLongPressSheetOpen by remember { mutableStateOf(false) }
@@ -226,13 +244,30 @@ fun UbuntuDesktopShell(
     // Two-way synchronized search / URL state shared by Top Omnibox AND New Tab Center Search Bar
     val omniboxFocusRequester = remember { FocusRequester() }
     val homeSearchFocusRequester = remember { FocusRequester() }
+    val findFocusRequester = remember { FocusRequester() }
+    val devToolsFocusRequester = remember { FocusRequester() }
+
     var isOmniboxFocused by remember { mutableStateOf(false) }
     var isHomeSearchFocused by remember { mutableStateOf(false) }
-    var omniboxText by remember(activeTab?.id, activeTab?.url, activeTab?.isHomePage) {
-        mutableStateOf(
-            if (activeTab == null || activeTab.isHomePage) "" else activeTab.url
-        )
+    var isFindFocused by remember { mutableStateOf(false) }
+    var isDevToolsFocused by remember { mutableStateOf(false) }
+
+    var omniboxValue by remember(activeTab?.id, activeTab?.url, activeTab?.isHomePage) {
+        val initial = if (activeTab == null || activeTab.isHomePage) "" else activeTab.url
+        mutableStateOf(TextFieldValue(initial, TextRange(initial.length)))
     }
+    val omniboxHistory = remember(activeTab?.id) { VeyraEditableFieldHistory() }
+
+    var findQueryValue by remember(activeTab?.id) { mutableStateOf(TextFieldValue("")) }
+    val findHistory = remember(activeTab?.id) { VeyraEditableFieldHistory() }
+
+    var devToolsCmdValue by remember { mutableStateOf(TextFieldValue("")) }
+    val devToolsHistory = remember { VeyraEditableFieldHistory() }
+    var devToolsSubmitCounter by remember { mutableIntStateOf(0) }
+
+    val keyDeduplicator = remember { KeyEventDeduplicator() }
+    val consumedVirtualShortcutKeyCodes = remember { mutableSetOf<Int>() }
+    val consumedHardwareShortcutKeyCodes = remember { mutableSetOf<Int>() }
 
     var attachedGeckoView by remember { mutableStateOf<GeckoView?>(null) }
     var rootWindowPos by remember { mutableStateOf(Offset.Zero) }
@@ -361,6 +396,20 @@ fun UbuntuDesktopShell(
         }
     }
 
+    fun resetStuckModifiers() {
+        isSpaceHeld = false
+        consumedVirtualShortcutKeyCodes.clear()
+        consumedHardwareShortcutKeyCodes.clear()
+        keyDeduplicator.reset()
+        PcModeInputEngine.clearActiveKeyDownTimes()
+        if (pcKeyboardModifiers.hasAnyStickyOrLocked) {
+            val previous = pcKeyboardModifiers
+            val next = previous.resetTransientModifiers()
+            pcKeyboardModifiers = next
+            releaseModifierKeyEvents(previous, next)
+        }
+    }
+
     // Permanent ZERO System Keyboard (IME) enforcement + WebExtension PC Mode bridge sync
     DisposableEffect(hostActivity) {
         val window = hostActivity?.window
@@ -370,13 +419,17 @@ fun UbuntuDesktopShell(
                 WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
         )
         hideSoftKeyboardStrictly()
+        GeckoPcModeBridge.onWebClipboardCopy = { copied ->
+            writeClipboardText(context, copied)
+        }
         GeckoPcModeBridge.syncWithRuntime(
             runtime = GeckoRuntimeProvider.getRuntimeOrNull(),
             enabled = true,
             isKeyboardUnlocked = false
         )
         onDispose {
-            releaseModifierKeyEvents(pcKeyboardModifiers, PcKeyboardModifierState())
+            resetStuckModifiers()
+            GeckoPcModeBridge.onWebClipboardCopy = null
             GeckoPcModeBridge.lockWebKeyboard()
             GeckoPcModeBridge.syncWithRuntime(
                 runtime = GeckoRuntimeProvider.getRuntimeOrNull(),
@@ -389,6 +442,31 @@ fun UbuntuDesktopShell(
         }
     }
 
+    // Lifecycle safety: reset any held/stuck modifier state on pause/stop or keyboard dismiss
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                resetStuckModifiers()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(isVirtualKeyboardOpen) {
+        if (!isVirtualKeyboardOpen) {
+            resetStuckModifiers()
+        }
+    }
+
+    LaunchedEffect(isFindInPageVisible) {
+        if (!isFindInPageVisible) {
+            isFindFocused = false
+        }
+    }
+
     // Real-time Android IME visibility guard: NEVER allow system soft keyboard to stay visible in PC Mode
     val imeBottomPx = WindowInsets.ime.getBottom(density)
     val isImeCurrentlyVisible = imeBottomPx > 0
@@ -398,8 +476,8 @@ fun UbuntuDesktopShell(
         }
     }
 
-    LaunchedEffect(isOmniboxFocused, isHomeSearchFocused) {
-        if (isOmniboxFocused || isHomeSearchFocused) {
+    LaunchedEffect(isOmniboxFocused, isHomeSearchFocused, isFindFocused, isDevToolsFocused) {
+        if (isOmniboxFocused || isHomeSearchFocused || isFindFocused || isDevToolsFocused) {
             hideSoftKeyboardStrictly()
         }
     }
@@ -519,27 +597,291 @@ fun UbuntuDesktopShell(
         onSubmitUrl(trimmed)
     }
 
+    fun executeBrowserShortcut(action: VeyraShortcutAction): Boolean {
+        return when (action) {
+            VeyraShortcutAction.FOCUS_ADDRESS_BAR -> {
+                isPcFullscreen = false
+                isHamburgerMenuOpen = false
+                isFloatingBallMenuOpen = false
+                isContextMenuOpen = false
+                activeModal = DesktopModalType.NONE
+                val currentText = omniboxValue.text
+                omniboxValue = TextFieldValue(currentText, TextRange(0, currentText.length))
+                mainHandler.post { runCatching { omniboxFocusRequester.requestFocus() } }
+                true
+            }
+            VeyraShortcutAction.FIND_IN_PAGE -> {
+                isHamburgerMenuOpen = false
+                isFloatingBallMenuOpen = false
+                isContextMenuOpen = false
+                activeModal = DesktopModalType.NONE
+                if (showWebContent) {
+                    onToggleFindInPage(true)
+                    val currentQuery = findQueryValue.text
+                    findQueryValue = TextFieldValue(currentQuery, TextRange(0, currentQuery.length))
+                    mainHandler.post { runCatching { findFocusRequester.requestFocus() } }
+                } else {
+                    val currentText = omniboxValue.text
+                    omniboxValue = TextFieldValue(currentText, TextRange(0, currentText.length))
+                    mainHandler.post { runCatching { homeSearchFocusRequester.requestFocus() } }
+                }
+                true
+            }
+            VeyraShortcutAction.NEW_TAB -> {
+                isPcFullscreen = false
+                isHamburgerMenuOpen = false
+                isFloatingBallMenuOpen = false
+                isContextMenuOpen = false
+                activeModal = DesktopModalType.NONE
+                onToggleFindInPage(false)
+                omniboxValue = TextFieldValue("")
+                onNewTab(false)
+                mainHandler.post { runCatching { omniboxFocusRequester.requestFocus() } }
+                true
+            }
+            VeyraShortcutAction.CLOSE_TAB -> {
+                val targetId = currentTab?.id ?: return false
+                onToggleFindInPage(false)
+                onCloseTab(targetId)
+                true
+            }
+            VeyraShortcutAction.REOPEN_CLOSED_TAB -> {
+                onRestoreLastClosedTab()
+                true
+            }
+            VeyraShortcutAction.RELOAD_PAGE -> {
+                onReloadOrStop()
+                true
+            }
+            VeyraShortcutAction.NEXT_TAB -> {
+                if (tabs.size <= 1) return true
+                val currentIdx = tabs.indexOfFirst { it.id == currentTab?.id }.coerceAtLeast(0)
+                val nextTab = tabs[(currentIdx + 1) % tabs.size]
+                focusManager.clearFocus()
+                onSelectTab(nextTab.id)
+                true
+            }
+            VeyraShortcutAction.PREVIOUS_TAB -> {
+                if (tabs.size <= 1) return true
+                val currentIdx = tabs.indexOfFirst { it.id == currentTab?.id }.coerceAtLeast(0)
+                val prevTab = tabs[(currentIdx - 1 + tabs.size) % tabs.size]
+                focusManager.clearFocus()
+                onSelectTab(prevTab.id)
+                true
+            }
+            VeyraShortcutAction.GO_BACK -> {
+                onGoBack()
+                true
+            }
+            VeyraShortcutAction.GO_FORWARD -> {
+                onGoForward()
+                true
+            }
+            VeyraShortcutAction.GO_HOME -> {
+                focusManager.clearFocus()
+                isHamburgerMenuOpen = false
+                activeModal = DesktopModalType.NONE
+                onToggleFindInPage(false)
+                omniboxValue = TextFieldValue("")
+                onGoHome()
+                true
+            }
+            VeyraShortcutAction.TOGGLE_FULLSCREEN -> {
+                isPcFullscreen = !isPcFullscreen
+                hostActivity?.window?.let { win ->
+                    val controller = WindowCompat.getInsetsController(win, win.decorView)
+                    controller.systemBarsBehavior =
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    controller.hide(WindowInsetsCompat.Type.systemBars())
+                }
+                true
+            }
+            VeyraShortcutAction.TOGGLE_DEVTOOLS -> {
+                isTerminalOpen = !isTerminalOpen
+                true
+            }
+            VeyraShortcutAction.CLOSE_WINDOW_SAFE -> {
+                if (DesktopWindowClosePolicy.canSafelyCloseActivity(hostActivity)) {
+                    hostActivity?.finishAndRemoveTask()
+                } else {
+                    Toast.makeText(
+                        context,
+                        "Alt+F4 window close is only active in Android multi-window mode",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                true
+            }
+            else -> false
+        }
+    }
+
+    fun applyResultToComposeField(
+        spec: PcVirtualKeySpec,
+        currentValue: TextFieldValue,
+        history: VeyraEditableFieldHistory,
+        onValueChanged: (TextFieldValue) -> Unit,
+        onSubmit: () -> Unit,
+        onDismissFocus: () -> Unit
+    ) {
+        when (
+            val result = VeyraTextFieldKeyProcessor.applyKey(
+                current = currentValue,
+                spec = spec,
+                modifiers = pcKeyboardModifiers,
+                clipboardText = readClipboardText(context),
+                overwriteMode = isOverwriteMode,
+                history = history
+            )
+        ) {
+            is VeyraTextFieldKeyProcessor.ProcessResult.Updated -> {
+                onValueChanged(result.value)
+                result.clipboardWrite?.let { writeClipboardText(context, it) }
+                result.overwriteModeToggled?.let { isOverwriteMode = it }
+            }
+            is VeyraTextFieldKeyProcessor.ProcessResult.CopyOnly -> {
+                writeClipboardText(context, result.clipboardWrite)
+            }
+            VeyraTextFieldKeyProcessor.ProcessResult.Submit -> onSubmit()
+            VeyraTextFieldKeyProcessor.ProcessResult.DismissFocus -> onDismissFocus()
+            VeyraTextFieldKeyProcessor.ProcessResult.MoveFocusNext -> {
+                focusManager.moveFocus(FocusDirection.Next)
+            }
+            VeyraTextFieldKeyProcessor.ProcessResult.MoveFocusPrevious -> {
+                focusManager.moveFocus(FocusDirection.Previous)
+            }
+            VeyraTextFieldKeyProcessor.ProcessResult.NoOp -> Unit
+        }
+    }
+
+    fun dispatchWebEditingFallbackIfNeeded(action: VeyraShortcutAction) {
+        val command = when (action) {
+            VeyraShortcutAction.SELECT_ALL -> "selectAll"
+            VeyraShortcutAction.COPY -> "copy"
+            VeyraShortcutAction.CUT -> "cut"
+            VeyraShortcutAction.PASTE -> "paste"
+            VeyraShortcutAction.UNDO -> "undo"
+            VeyraShortcutAction.REDO -> "redo"
+            else -> return
+        }
+        val pasteText = if (action == VeyraShortcutAction.PASTE) readClipboardText(context).orEmpty() else ""
+        mainHandler.postDelayed({
+            GeckoPcModeBridge.dispatchWebEditCommand(command = command, text = pasteText)
+        }, 35L)
+    }
+
     fun handleVirtualKeyDown(spec: PcVirtualKeySpec, repeatCount: Int) {
-        val composeFieldFocused = isOmniboxFocused || isHomeSearchFocused
-        if (composeFieldFocused) {
-            when (
-                val edit = PcComposeTextBridge.applyKeyToText(
-                    currentText = omniboxText,
-                    spec = spec,
-                    modifiers = pcKeyboardModifiers,
-                    clipboardText = readClipboardText(context)
-                )
-            ) {
-                is PcComposeTextBridge.TextEditResult.Updated -> omniboxText = edit.newText
-                PcComposeTextBridge.TextEditResult.Submit -> submitQuery(omniboxText)
-                PcComposeTextBridge.TextEditResult.DismissFocus -> {
+        val metaState = pcKeyboardModifiers.toAndroidMetaState()
+        val nowMs = SystemClock.uptimeMillis()
+        if (!keyDeduplicator.shouldProcess(
+                keyCode = spec.androidKeyCode,
+                action = KeyEvent.ACTION_DOWN,
+                metaState = metaState,
+                repeatCount = repeatCount,
+                nowMs = nowMs
+            )
+        ) {
+            return
+        }
+
+        val isComposeFieldFocused = isOmniboxFocused || isHomeSearchFocused || isFindFocused || isDevToolsFocused
+        val shortcut = VeyraKeyboardShortcutResolver.resolve(
+            keyCode = spec.androidKeyCode,
+            ctrl = pcKeyboardModifiers.isCtrlEffective,
+            alt = pcKeyboardModifiers.isAltEffective,
+            shift = pcKeyboardModifiers.isShiftEffective,
+            meta = false,
+            isEditingTextField = isComposeFieldFocused,
+            devToolsSupported = true
+        )
+
+        if (shortcut != null && !VeyraKeyboardShortcutResolver.isTextEditingAction(shortcut)) {
+            if (repeatCount == 0) {
+                executeBrowserShortcut(shortcut)
+            }
+            consumedVirtualShortcutKeyCodes.add(spec.androidKeyCode)
+            return
+        }
+
+        if (isFindFocused) {
+            applyResultToComposeField(
+                spec = spec,
+                currentValue = findQueryValue,
+                history = findHistory,
+                onValueChanged = { next ->
+                    findQueryValue = next
+                    onUpdateFindQuery(next.text)
+                },
+                onSubmit = { onFindNext(!pcKeyboardModifiers.isShiftEffective) },
+                onDismissFocus = {
+                    focusManager.clearFocus()
+                    isFindFocused = false
+                    onToggleFindInPage(false)
+                }
+            )
+            return
+        }
+
+        if (isDevToolsFocused) {
+            applyResultToComposeField(
+                spec = spec,
+                currentValue = devToolsCmdValue,
+                history = devToolsHistory,
+                onValueChanged = { devToolsCmdValue = it },
+                onSubmit = { devToolsSubmitCounter++ },
+                onDismissFocus = {
+                    focusManager.clearFocus()
+                    isDevToolsFocused = false
+                }
+            )
+            return
+        }
+
+        if (isOmniboxFocused || isHomeSearchFocused) {
+            applyResultToComposeField(
+                spec = spec,
+                currentValue = omniboxValue,
+                history = omniboxHistory,
+                onValueChanged = { omniboxValue = it },
+                onSubmit = { submitQuery(omniboxValue.text) },
+                onDismissFocus = {
                     focusManager.clearFocus()
                     isOmniboxFocused = false
                     isHomeSearchFocused = false
                 }
-                PcComposeTextBridge.TextEditResult.NoOp -> Unit
-            }
+            )
             return
+        }
+
+        // Unmodified Esc closes active desktop overlays/find bar/fullscreen cleanly before falling through to webpage
+        if (spec.androidKeyCode == KeyEvent.KEYCODE_ESCAPE && !pcKeyboardModifiers.hasAnyStickyOrLocked) {
+            val handledOverlay = when {
+                isFindInPageVisible -> {
+                    onToggleFindInPage(false)
+                    true
+                }
+                isContextMenuOpen -> {
+                    isContextMenuOpen = false
+                    true
+                }
+                isHamburgerMenuOpen -> {
+                    isHamburgerMenuOpen = false
+                    true
+                }
+                activeModal != DesktopModalType.NONE -> {
+                    activeModal = DesktopModalType.NONE
+                    true
+                }
+                isPcFullscreen -> {
+                    isPcFullscreen = false
+                    true
+                }
+                else -> false
+            }
+            if (handledOverlay) {
+                consumedVirtualShortcutKeyCodes.add(spec.androidKeyCode)
+                return
+            }
         }
 
         if (spec.id == "space") {
@@ -551,9 +893,12 @@ fun UbuntuDesktopShell(
                 geckoView = gv,
                 action = KeyEvent.ACTION_DOWN,
                 keyCode = spec.androidKeyCode,
-                metaState = pcKeyboardModifiers.toAndroidMetaState(),
+                metaState = metaState,
                 repeatCount = repeatCount
             )
+            if (shortcut != null && VeyraKeyboardShortcutResolver.isTextEditingAction(shortcut) && repeatCount == 0) {
+                dispatchWebEditingFallbackIfNeeded(shortcut)
+            }
         }
     }
 
@@ -561,8 +906,12 @@ fun UbuntuDesktopShell(
         if (spec.id == "space") {
             isSpaceHeld = false
         }
-        val composeFieldFocused = isOmniboxFocused || isHomeSearchFocused
-        if (!composeFieldFocused) {
+        if (consumedVirtualShortcutKeyCodes.remove(spec.androidKeyCode)) {
+            consumeStickyModifiersAndSync()
+            return
+        }
+        val isComposeFieldFocused = isOmniboxFocused || isHomeSearchFocused || isFindFocused || isDevToolsFocused
+        if (!isComposeFieldFocused) {
             val gv = if (showWebContent) attachedGeckoView else null
             if (gv != null) {
                 PcModeInputEngine.dispatchNativeKeyEvent(
@@ -577,6 +926,69 @@ fun UbuntuDesktopShell(
         consumeStickyModifiersAndSync()
     }
 
+    // Physical Bluetooth / USB hardware keyboard shortcut integration for PC Mode
+    val latestHardwareKeyHandler by rememberUpdatedState<(KeyEvent) -> Boolean> { event ->
+        if (event.action == KeyEvent.ACTION_UP) {
+            consumedHardwareShortcutKeyCodes.remove(event.keyCode)
+        } else if (event.action == KeyEvent.ACTION_DOWN) {
+            val isComposeFieldFocused = isOmniboxFocused || isHomeSearchFocused || isFindFocused || isDevToolsFocused
+            val shortcut = VeyraKeyboardShortcutResolver.resolveFromAndroidKeyEvent(
+                event = event,
+                isEditingTextField = isComposeFieldFocused,
+                devToolsSupported = true
+            )
+            if (shortcut != null && !VeyraKeyboardShortcutResolver.isTextEditingAction(shortcut)) {
+                if (event.repeatCount == 0) {
+                    executeBrowserShortcut(shortcut)
+                }
+                consumedHardwareShortcutKeyCodes.add(event.keyCode)
+                true
+            } else if (event.keyCode == KeyEvent.KEYCODE_ESCAPE &&
+                !event.isCtrlPressed && !event.isAltPressed && !event.isShiftPressed && !event.isMetaPressed
+            ) {
+                val handled = when {
+                    isFindInPageVisible -> {
+                        onToggleFindInPage(false)
+                        true
+                    }
+                    isContextMenuOpen -> {
+                        isContextMenuOpen = false
+                        true
+                    }
+                    isHamburgerMenuOpen -> {
+                        isHamburgerMenuOpen = false
+                        true
+                    }
+                    activeModal != DesktopModalType.NONE -> {
+                        activeModal = DesktopModalType.NONE
+                        true
+                    }
+                    isPcFullscreen -> {
+                        isPcFullscreen = false
+                        true
+                    }
+                    else -> false
+                }
+                if (handled) {
+                    consumedHardwareShortcutKeyCodes.add(event.keyCode)
+                }
+                handled
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    }
+
+    DisposableEffect(onRegisterHardwareKeyHandler) {
+        val bridge: (KeyEvent) -> Boolean = { ev -> latestHardwareKeyHandler(ev) }
+        onRegisterHardwareKeyHandler(bridge)
+        onDispose {
+            onRegisterHardwareKeyHandler(null)
+        }
+    }
+
     BackHandler {
         when {
             cursorEngine.isDragLocked -> cursorEngine.releaseDragLock()
@@ -585,9 +997,11 @@ fun UbuntuDesktopShell(
             isContextMenuOpen -> isContextMenuOpen = false
             isFloatingBallMenuOpen -> isFloatingBallMenuOpen = false
             isHamburgerMenuOpen -> isHamburgerMenuOpen = false
+            isFindInPageVisible -> onToggleFindInPage(false)
+            isPcFullscreen -> isPcFullscreen = false
             activeModal != DesktopModalType.NONE -> activeModal = DesktopModalType.NONE
             isUrlLongPressSheetOpen -> isUrlLongPressSheetOpen = false
-            isOmniboxFocused || isHomeSearchFocused -> focusManager.clearFocus()
+            isOmniboxFocused || isHomeSearchFocused || isFindFocused || isDevToolsFocused -> focusManager.clearFocus()
             isTerminalOpen -> isTerminalOpen = false
             showWebContent -> onGoBack()
             else -> onRequestExitPcMode()
@@ -668,78 +1082,80 @@ fun UbuntuDesktopShell(
                     }
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
-                    // 1. DESKTOP CHROME / EDGE TOP CHROME (Tabs + Nav + Synced Omnibox + Three-Line Menu)
-                    DesktopBrowserTopChrome(
-                        tabs = tabs,
-                        activeTab = currentTab,
-                        faviconStates = faviconStates,
-                        omniboxText = omniboxText,
-                        isOmniboxFocused = isOmniboxFocused || isHomeSearchFocused,
-                        omniboxFocusRequester = omniboxFocusRequester,
-                        isBookmarked = isBookmarked,
-                        isHamburgerMenuOpen = isHamburgerMenuOpen,
-                        isVirtualKeyboardOpen = isVirtualKeyboardOpen,
-                        pointerMode = pointerMode,
-                        isNetworkOnline = isNetworkOnline,
-                        batteryPercent = batteryPercent,
-                        timeLabel = currentTimeLabel,
-                        onOmniboxTextChange = { omniboxText = it },
-                        onOmniboxFocusChanged = { focused -> isOmniboxFocused = focused },
-                        onOmniboxSubmit = ::submitQuery,
-                        onAddressLongPress = {
-                            if (!currentTab?.url.isNullOrBlank()) {
-                                isUrlLongPressSheetOpen = true
-                            }
-                        },
-                        onSelectTab = { tabId ->
-                            focusManager.clearFocus()
-                            isHamburgerMenuOpen = false
-                            activeModal = DesktopModalType.NONE
-                            onSelectTab(tabId)
-                        },
-                        onCloseTab = onCloseTab,
-                        onNewTab = {
-                            focusManager.clearFocus()
-                            isHamburgerMenuOpen = false
-                            activeModal = DesktopModalType.NONE
-                            onNewTab(false)
-                        },
-                        onOpenTabSwitcher = {
-                            isHamburgerMenuOpen = false
-                            activeModal = if (activeModal == DesktopModalType.TABS) {
-                                DesktopModalType.NONE
-                            } else {
-                                DesktopModalType.TABS
-                            }
-                        },
-                        onToggleVirtualKeyboard = {
-                            isVirtualKeyboardOpen = !isVirtualKeyboardOpen
-                        },
-                        onOpenMouseSettings = {
-                            isHamburgerMenuOpen = false
-                            activeModal = if (activeModal == DesktopModalType.MOUSE_SETTINGS) {
-                                DesktopModalType.NONE
-                            } else {
-                                DesktopModalType.MOUSE_SETTINGS
-                            }
-                        },
-                        onGoBack = { onGoBack() },
-                        onGoForward = { onGoForward() },
-                        onReloadOrStop = onReloadOrStop,
-                        onGoHome = {
-                            focusManager.clearFocus()
-                            isHamburgerMenuOpen = false
-                            activeModal = DesktopModalType.NONE
-                            omniboxText = ""
-                            onGoHome()
-                        },
-                        onToggleBookmark = onToggleBookmark,
-                        onToggleHamburgerMenu = {
-                            isContextMenuOpen = false
-                            isHamburgerMenuOpen = !isHamburgerMenuOpen
-                        },
-                        onExitPcMode = onRequestExitPcMode
-                    )
+                    // 1. DESKTOP CHROME / EDGE TOP CHROME (Hidden cleanly in F11 Fullscreen)
+                    if (!isPcFullscreen) {
+                        DesktopBrowserTopChrome(
+                            tabs = tabs,
+                            activeTab = currentTab,
+                            faviconStates = faviconStates,
+                            omniboxValue = omniboxValue,
+                            isOmniboxFocused = isOmniboxFocused || isHomeSearchFocused,
+                            omniboxFocusRequester = omniboxFocusRequester,
+                            isBookmarked = isBookmarked,
+                            isHamburgerMenuOpen = isHamburgerMenuOpen,
+                            isVirtualKeyboardOpen = isVirtualKeyboardOpen,
+                            pointerMode = pointerMode,
+                            isNetworkOnline = isNetworkOnline,
+                            batteryPercent = batteryPercent,
+                            timeLabel = currentTimeLabel,
+                            onOmniboxValueChange = { omniboxValue = it },
+                            onOmniboxFocusChanged = { focused -> isOmniboxFocused = focused },
+                            onOmniboxSubmit = ::submitQuery,
+                            onAddressLongPress = {
+                                if (!currentTab?.url.isNullOrBlank()) {
+                                    isUrlLongPressSheetOpen = true
+                                }
+                            },
+                            onSelectTab = { tabId ->
+                                focusManager.clearFocus()
+                                isHamburgerMenuOpen = false
+                                activeModal = DesktopModalType.NONE
+                                onSelectTab(tabId)
+                            },
+                            onCloseTab = onCloseTab,
+                            onNewTab = {
+                                focusManager.clearFocus()
+                                isHamburgerMenuOpen = false
+                                activeModal = DesktopModalType.NONE
+                                onNewTab(false)
+                            },
+                            onOpenTabSwitcher = {
+                                isHamburgerMenuOpen = false
+                                activeModal = if (activeModal == DesktopModalType.TABS) {
+                                    DesktopModalType.NONE
+                                } else {
+                                    DesktopModalType.TABS
+                                }
+                            },
+                            onToggleVirtualKeyboard = {
+                                isVirtualKeyboardOpen = !isVirtualKeyboardOpen
+                            },
+                            onOpenMouseSettings = {
+                                isHamburgerMenuOpen = false
+                                activeModal = if (activeModal == DesktopModalType.MOUSE_SETTINGS) {
+                                    DesktopModalType.NONE
+                                } else {
+                                    DesktopModalType.MOUSE_SETTINGS
+                                }
+                            },
+                            onGoBack = { onGoBack() },
+                            onGoForward = { onGoForward() },
+                            onReloadOrStop = onReloadOrStop,
+                            onGoHome = {
+                                focusManager.clearFocus()
+                                isHamburgerMenuOpen = false
+                                activeModal = DesktopModalType.NONE
+                                omniboxValue = TextFieldValue("")
+                                onGoHome()
+                            },
+                            onToggleBookmark = onToggleBookmark,
+                            onToggleHamburgerMenu = {
+                                isContextMenuOpen = false
+                                isHamburgerMenuOpen = !isHamburgerMenuOpen
+                            },
+                            onExitPcMode = onRequestExitPcMode
+                        )
+                    }
 
                     // 2. FULL-WIDTH LANDSCAPE CONTENT AREA (Zero Side Toolbar!)
                     Box(
@@ -842,17 +1258,40 @@ fun UbuntuDesktopShell(
                                         )
                                     }
                                 }
+
+                                // Desktop Find-in-Page Floating Bar (Ctrl+F)
+                                if (isFindInPageVisible) {
+                                    DesktopFindInPageBar(
+                                        queryValue = findQueryValue,
+                                        focusRequester = findFocusRequester,
+                                        onQueryValueChange = { next ->
+                                            findQueryValue = next
+                                            onUpdateFindQuery(next.text)
+                                        },
+                                        onFocusChanged = { isFindFocused = it },
+                                        onFindPrevious = { onFindNext(false) },
+                                        onFindNext = { onFindNext(true) },
+                                        onClose = {
+                                            focusManager.clearFocus()
+                                            isFindFocused = false
+                                            onToggleFindInPage(false)
+                                        },
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(top = 10.dp, end = 14.dp)
+                                    )
+                                }
                             }
                         } else {
                             // Centered Desktop New Tab Home Page with Synced Search Bar
                             DesktopNewTabHomePage(
                                 preferences = preferences,
-                                searchText = omniboxText,
+                                searchValue = omniboxValue,
                                 isSearchFocused = isHomeSearchFocused,
                                 searchFocusRequester = homeSearchFocusRequester,
                                 recentSearches = recentSearches,
                                 faviconStates = faviconStates,
-                                onSearchTextChange = { omniboxText = it },
+                                onSearchValueChange = { omniboxValue = it },
                                 onSearchFocusChanged = { focused -> isHomeSearchFocused = focused },
                                 onSubmitSearch = ::submitQuery,
                                 onVoiceSearchClick = onVoiceSearchClick,
@@ -862,15 +1301,41 @@ fun UbuntuDesktopShell(
                                 }
                             )
                         }
+
+                        // Unobtrusive F11 Fullscreen Exit Pill
+                        if (isPcFullscreen) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = Color(0xCC121620),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 6.dp)
+                                    .clickable { isPcFullscreen = false }
+                                    .testTag("pc_mode_exit_fullscreen_pill")
+                            ) {
+                                Text(
+                                    text = "Fullscreen • Press F11 or tap to exit",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
                     }
 
-                    // Collapsible DevTools Console Drawer
+                    // Collapsible DevTools Console Drawer (F12)
                     AnimatedVisibility(visible = isTerminalOpen) {
                         DesktopDevToolsDrawer(
                             currentUrl = currentTab?.url.orEmpty(),
                             currentTitle = currentTab?.title.orEmpty(),
                             adBlockerSummary = adBlockerSummary,
                             viewportInfo = "1280px Desktop (${pointerMode.label} Pointer)",
+                            cmdValue = devToolsCmdValue,
+                            cmdFocusRequester = devToolsFocusRequester,
+                            submitCounter = devToolsSubmitCounter,
+                            onCmdValueChange = { devToolsCmdValue = it },
+                            onCmdFocusChanged = { isDevToolsFocused = it },
                             onReload = onReloadOrStop,
                             onNavigateUrl = ::submitQuery,
                             onClose = { isTerminalOpen = false }
@@ -1200,6 +1665,110 @@ fun UbuntuDesktopShell(
     }
 }
 
+@Composable
+private fun DesktopFindInPageBar(
+    queryValue: TextFieldValue,
+    focusRequester: FocusRequester,
+    onQueryValueChange: (TextFieldValue) -> Unit,
+    onFocusChanged: (Boolean) -> Unit,
+    onFindPrevious: () -> Unit,
+    onFindNext: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = Color(0xF21A1F2B),
+        border = BorderStroke(1.dp, DesktopAccentBlue.copy(alpha = 0.45f)),
+        shadowElevation = 12.dp,
+        modifier = modifier
+            .widthIn(min = 240.dp, max = 320.dp)
+            .testTag("pc_mode_find_in_page_bar")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Search,
+                contentDescription = "Find in page",
+                tint = DesktopAccentBlue,
+                modifier = Modifier.size(16.dp)
+            )
+            Box(modifier = Modifier.weight(1f)) {
+                if (queryValue.text.isEmpty()) {
+                    Text(
+                        text = "Find in page...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.48f),
+                        maxLines = 1
+                    )
+                }
+                BasicTextField(
+                    value = queryValue,
+                    onValueChange = onQueryValueChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall.copy(color = Color.White),
+                    cursorBrush = SolidColor(DesktopAccentBlue),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { onFindNext() }),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester)
+                        .onFocusChanged { onFocusChanged(it.isFocused) }
+                        .testTag("pc_mode_find_in_page_input")
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onFindPrevious)
+                    .testTag("pc_mode_find_prev"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.KeyboardArrowUp,
+                    contentDescription = "Previous match",
+                    tint = Color.White.copy(alpha = 0.82f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onFindNext)
+                    .testTag("pc_mode_find_next"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.KeyboardArrowDown,
+                    contentDescription = "Next match",
+                    tint = Color.White.copy(alpha = 0.82f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onClose)
+                    .testTag("pc_mode_find_close"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Close find bar",
+                    tint = Color.White.copy(alpha = 0.78f),
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+        }
+    }
+}
+
 /**
  * Desktop Chrome / Edge style centered New Tab Home Page featuring a prominent Search Bar
  * right below the VEYRA logo/header that syncs live with the top URL address bar.
@@ -1207,17 +1776,18 @@ fun UbuntuDesktopShell(
 @Composable
 private fun DesktopNewTabHomePage(
     preferences: BrowserPreferences,
-    searchText: String,
+    searchValue: TextFieldValue,
     isSearchFocused: Boolean,
     searchFocusRequester: FocusRequester,
     recentSearches: List<String>,
     faviconStates: Map<String, FaviconState>,
-    onSearchTextChange: (String) -> Unit,
+    onSearchValueChange: (TextFieldValue) -> Unit,
     onSearchFocusChanged: (Boolean) -> Unit,
     onSubmitSearch: (String) -> Unit,
     onVoiceSearchClick: () -> Unit,
     onOpenUrl: (String) -> Unit
 ) {
+    val searchText = searchValue.text
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1297,8 +1867,8 @@ private fun DesktopNewTabHomePage(
                             )
                         }
                         BasicTextField(
-                            value = searchText,
-                            onValueChange = onSearchTextChange,
+                            value = searchValue,
+                            onValueChange = onSearchValueChange,
                             singleLine = true,
                             textStyle = MaterialTheme.typography.bodyMedium.copy(color = Color.White),
                             cursorBrush = SolidColor(DesktopAccentBlue),
@@ -1319,7 +1889,7 @@ private fun DesktopNewTabHomePage(
                                 .size(26.dp)
                                 .clip(CircleShape)
                                 .pcCursorHoverHighlight(Color.White.copy(alpha = 0.16f), CircleShape)
-                                .clickable { onSearchTextChange("") },
+                                .clickable { onSearchValueChange(TextFieldValue("")) },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -1470,11 +2040,15 @@ private fun DesktopDevToolsDrawer(
     currentTitle: String,
     adBlockerSummary: String,
     viewportInfo: String,
+    cmdValue: TextFieldValue,
+    cmdFocusRequester: FocusRequester,
+    submitCounter: Int,
+    onCmdValueChange: (TextFieldValue) -> Unit,
+    onCmdFocusChanged: (Boolean) -> Unit,
     onReload: () -> Unit,
     onNavigateUrl: (String) -> Unit,
     onClose: () -> Unit
 ) {
-    var cmdInput by remember { mutableStateOf("") }
     var terminalLog by remember(currentUrl, viewportInfo) {
         mutableStateOf(
             listOf(
@@ -1490,7 +2064,7 @@ private fun DesktopDevToolsDrawer(
     fun executeCommand(raw: String) {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return
-        cmdInput = ""
+        onCmdValueChange(TextFieldValue(""))
         val lower = trimmed.lowercase()
         when {
             lower == "clear" -> terminalLog = listOf("veyra@desktop:~$ # cleared")
@@ -1517,6 +2091,12 @@ private fun DesktopDevToolsDrawer(
                 terminalLog = terminalLog + "veyra@desktop:~$ $trimmed" +
                     "  Unknown command. Type 'help' or 'open <url>'."
             }
+        }
+    }
+
+    LaunchedEffect(submitCounter) {
+        if (submitCounter > 0) {
+            executeCommand(cmdValue.text)
         }
     }
 
@@ -1590,8 +2170,8 @@ private fun DesktopDevToolsDrawer(
                     color = DesktopAccentBlue
                 )
                 BasicTextField(
-                    value = cmdInput,
-                    onValueChange = { cmdInput = it },
+                    value = cmdValue,
+                    onValueChange = onCmdValueChange,
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodySmall.copy(
                         fontFamily = JetBrainsMonoFamily,
@@ -1600,8 +2180,12 @@ private fun DesktopDevToolsDrawer(
                     ),
                     cursorBrush = SolidColor(DesktopAccentBlue),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { executeCommand(cmdInput) }),
-                    modifier = Modifier.weight(1f)
+                    keyboardActions = KeyboardActions(onSend = { executeCommand(cmdValue.text) }),
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(cmdFocusRequester)
+                        .onFocusChanged { onCmdFocusChanged(it.isFocused) }
+                        .testTag("pc_mode_terminal_input")
                 )
             }
         }
@@ -1613,6 +2197,14 @@ private fun readClipboardText(context: Context): String? {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
     }.getOrNull()
+}
+
+private fun writeClipboardText(context: Context, text: String) {
+    if (text.isEmpty()) return
+    runCatching {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("VEYRA", text))
+    }
 }
 
 private fun formatCurrentTime(): String {
