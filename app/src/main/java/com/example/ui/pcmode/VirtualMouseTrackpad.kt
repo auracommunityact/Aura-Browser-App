@@ -752,43 +752,95 @@ fun VirtualTrackpadWidget(
                     }
                 }
 
-                // Dedicated Tactile Left-Click & Right-Click Buttons
+                // Dedicated Tactile Left-Click, Drag-Lock, Middle-Click & Right-Click Buttons
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(35.dp)
                         .padding(start = 7.dp, end = 7.dp, bottom = 7.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    // Left-Click Button (quick tap = Left-Click; hold = Drag toggle)
+                    // Left-Click Button
                     Surface(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             cursorEngine.triggerLeftClick()
                         },
                         shape = RoundedCornerShape(9.dp),
-                        color = if (cursorEngine.isDragging) {
-                            UbuntuOrange.copy(alpha = 0.36f)
-                        } else {
-                            Color.White.copy(alpha = 0.13f)
-                        },
-                        border = BorderStroke(
-                            1.dp,
-                            if (cursorEngine.isDragging) UbuntuOrange else Color.White.copy(alpha = 0.20f)
-                        ),
+                        color = Color.White.copy(alpha = 0.13f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(1.15f)
                             .fillMaxHeight()
                             .testTag("pc_mode_left_click")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Text(
-                                text = if (cursorEngine.isDragging) "Drop" else "Left Click",
+                                text = if (cursorEngine.isDragging) "Drop" else "Left",
                                 style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.5.sp,
+                                    fontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold
                                 ),
                                 color = Color.White.copy(alpha = 0.96f)
+                            )
+                        }
+                    }
+
+                    // One-Hand Drag-Lock Toggle (paint / drag layers effortlessly)
+                    Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            cursorEngine.toggleDragLock()
+                        },
+                        shape = RoundedCornerShape(9.dp),
+                        color = if (cursorEngine.isDragLocked) {
+                            UbuntuOrange.copy(alpha = 0.40f)
+                        } else {
+                            Color.White.copy(alpha = 0.09f)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (cursorEngine.isDragLocked) UbuntuOrange else Color.White.copy(alpha = 0.18f)
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .testTag("pc_mode_drag_lock")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = if (cursorEngine.isDragLocked) "Hold ON" else "DragLock",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = if (cursorEngine.isDragLocked) Color(0xFFFFE0B2) else Color.White.copy(alpha = 0.88f)
+                            )
+                        }
+                    }
+
+                    // Middle-Click Button
+                    Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            cursorEngine.triggerMiddleClick()
+                        },
+                        shape = RoundedCornerShape(9.dp),
+                        color = Color.White.copy(alpha = 0.08f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                        modifier = Modifier
+                            .width(34.dp)
+                            .fillMaxHeight()
+                            .testTag("pc_mode_middle_click")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "M",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = Color.White.copy(alpha = 0.86f)
                             )
                         }
                     }
@@ -809,9 +861,9 @@ fun VirtualTrackpadWidget(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Text(
-                                text = "Right Click",
+                                text = "Right",
                                 style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.5.sp,
+                                    fontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold
                                 ),
                                 color = Color(0xFFFFD8C8)

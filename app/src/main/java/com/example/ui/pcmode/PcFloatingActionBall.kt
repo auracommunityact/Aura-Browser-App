@@ -220,13 +220,12 @@ fun VeyraFloatingActionBallOverlay(
     containerWidthPx: Float,
     containerHeightPx: Float,
     isMenuOpen: Boolean,
-    isManualKeyboardOpen: Boolean,
-    isPcKeypadOpen: Boolean,
-    hasFocusedTextInput: Boolean,
+    isVirtualKeyboardOpen: Boolean,
+    isMouseRailOpen: Boolean,
     pointerMode: PcPointerMode,
     onMenuOpenChanged: (Boolean) -> Unit,
-    onToggleManualKeyboard: () -> Unit,
-    onTogglePcKeypad: () -> Unit,
+    onToggleVirtualKeyboard: () -> Unit,
+    onToggleMouseRail: () -> Unit,
     onCyclePointerMode: () -> Unit,
     onOpenMouseSettings: () -> Unit,
     onReloadPage: () -> Unit,
@@ -418,18 +417,18 @@ fun VeyraFloatingActionBallOverlay(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(
-                                    if (isManualKeyboardOpen) VeyraSuccessGreen.copy(alpha = 0.20f)
+                                    if (isVirtualKeyboardOpen) VeyraSuccessGreen.copy(alpha = 0.20f)
                                     else Color.White.copy(alpha = 0.08f)
                                 )
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
                             Text(
-                                text = if (isManualKeyboardOpen) "KB ON" else "KB LOCK",
+                                text = if (isVirtualKeyboardOpen) "PC KB" else "NO IME",
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.Bold
                                 ),
-                                color = if (isManualKeyboardOpen) VeyraSuccessGreen else Color.White.copy(alpha = 0.65f)
+                                color = if (isVirtualKeyboardOpen) VeyraSuccessGreen else Color.White.copy(alpha = 0.65f)
                             )
                         }
                     }
@@ -439,18 +438,18 @@ fun VeyraFloatingActionBallOverlay(
                         modifier = Modifier.padding(vertical = 6.dp)
                     )
 
-                    // Primary Action: Manual Open / Close Keyboard Toggle (Direct Finger Touch ONLY)
+                    // Primary Action: Unified Full 75% In-App Virtual PC Keyboard Toggle (Zero System IME!)
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = if (isManualKeyboardOpen) {
-                            Color(0xFFE53935).copy(alpha = 0.22f)
+                        color = if (isVirtualKeyboardOpen) {
+                            VeyraSuccessGreen.copy(alpha = 0.22f)
                         } else {
                             DesktopAccentBlue.copy(alpha = 0.20f)
                         },
                         border = BorderStroke(
                             1.dp,
-                            if (isManualKeyboardOpen) {
-                                Color(0xFFFF8A80).copy(alpha = 0.60f)
+                            if (isVirtualKeyboardOpen) {
+                                VeyraSuccessGreen.copy(alpha = 0.72f)
                             } else {
                                 DesktopAccentBlue.copy(alpha = 0.65f)
                             }
@@ -461,7 +460,7 @@ fun VeyraFloatingActionBallOverlay(
                             .directFingerTouchOnlyTap {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onMenuOpenChanged(false)
-                                onToggleManualKeyboard()
+                                onToggleVirtualKeyboard()
                             }
                             .testTag("pc_floating_ball_keyboard_toggle")
                     ) {
@@ -471,22 +470,22 @@ fun VeyraFloatingActionBallOverlay(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Icon(
-                                imageVector = if (isManualKeyboardOpen) Icons.Default.KeyboardHide else Icons.Default.Keyboard,
-                                contentDescription = if (isManualKeyboardOpen) "Close Keyboard" else "Open Keyboard",
-                                tint = if (isManualKeyboardOpen) Color(0xFFFF8A80) else DesktopAccentBlue,
+                                imageVector = if (isVirtualKeyboardOpen) Icons.Default.KeyboardHide else Icons.Default.Keyboard,
+                                contentDescription = if (isVirtualKeyboardOpen) "Hide PC Keyboard" else "Show PC Keyboard",
+                                tint = if (isVirtualKeyboardOpen) VeyraSuccessGreen else DesktopAccentBlue,
                                 modifier = Modifier.size(18.dp)
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (isManualKeyboardOpen) "Close Keyboard" else "Open Keyboard",
+                                    text = if (isVirtualKeyboardOpen) "Hide PC Keyboard" else "PC Keyboard (75%)",
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                     color = Color.White
                                 )
                                 Text(
-                                    text = when {
-                                        isManualKeyboardOpen -> "Hide & re-lock auto keyboard"
-                                        hasFocusedTextInput -> "Unlock active input to type"
-                                        else -> "Manual typing mode (auto-blocked)"
+                                    text = if (isVirtualKeyboardOpen) {
+                                        "In-app native PC keyboard active"
+                                    } else {
+                                        "QWERTY, F1–F12, Ctrl/Alt/Shift, Arrows"
                                     },
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
                                     color = Color.White.copy(alpha = 0.66f),
@@ -497,18 +496,18 @@ fun VeyraFloatingActionBallOverlay(
                         }
                     }
 
-                    // Secondary Primary Action: PC Keys Hardware Shortcut Keypad Toggle (Direct Finger Touch ONLY)
+                    // Secondary Primary Action: Movable One-Hand Floating Mouse Rail Toggle
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = if (isPcKeypadOpen) {
-                            VeyraSuccessGreen.copy(alpha = 0.20f)
+                        color = if (isMouseRailOpen) {
+                            DesktopAccentBlue.copy(alpha = 0.18f)
                         } else {
                             Color.White.copy(alpha = 0.06f)
                         },
                         border = BorderStroke(
                             1.dp,
-                            if (isPcKeypadOpen) {
-                                VeyraSuccessGreen.copy(alpha = 0.65f)
+                            if (isMouseRailOpen) {
+                                DesktopAccentBlue.copy(alpha = 0.65f)
                             } else {
                                 Color.White.copy(alpha = 0.16f)
                             }
@@ -519,9 +518,9 @@ fun VeyraFloatingActionBallOverlay(
                             .directFingerTouchOnlyTap {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onMenuOpenChanged(false)
-                                onTogglePcKeypad()
+                                onToggleMouseRail()
                             }
-                            .testTag("pc_floating_ball_pc_keys_toggle")
+                            .testTag("pc_floating_ball_mouse_rail_toggle")
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
@@ -530,21 +529,21 @@ fun VeyraFloatingActionBallOverlay(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.KeyboardCommandKey,
-                                contentDescription = if (isPcKeypadOpen) "Close PC Keys" else "Open PC Keys",
-                                tint = if (isPcKeypadOpen) VeyraSuccessGreen else Color(0xFFB3C7FF),
+                                contentDescription = if (isMouseRailOpen) "Hide Mouse Rail" else "Show Mouse Rail",
+                                tint = if (isMouseRailOpen) DesktopAccentBlue else Color(0xFFB3C7FF),
                                 modifier = Modifier.size(18.dp)
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "PC Keys",
+                                    text = "Mouse Rail",
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                     color = Color.White
                                 )
                                 Text(
-                                    text = if (isPcKeypadOpen) {
-                                        "Shortcut keypad active"
+                                    text = if (isMouseRailOpen) {
+                                        "L/R/M Click, Drag-Lock & Scroll Strip"
                                     } else {
-                                        "Esc, Ctrl, Alt, Arrows, F1–F12"
+                                        "One-hand Drag-Lock & Scroll controls"
                                     },
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
                                     color = Color.White.copy(alpha = 0.66f),
@@ -556,18 +555,18 @@ fun VeyraFloatingActionBallOverlay(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(
-                                        if (isPcKeypadOpen) VeyraSuccessGreen.copy(alpha = 0.22f)
+                                        if (isMouseRailOpen) DesktopAccentBlue.copy(alpha = 0.22f)
                                         else Color.White.copy(alpha = 0.08f)
                                     )
                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                             ) {
                                 Text(
-                                    text = if (isPcKeypadOpen) "ON" else "OFF",
+                                    text = if (isMouseRailOpen) "ON" else "OFF",
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontSize = 9.sp,
                                         fontWeight = FontWeight.Bold
                                     ),
-                                    color = if (isPcKeypadOpen) VeyraSuccessGreen else Color.White.copy(alpha = 0.65f)
+                                    color = if (isMouseRailOpen) DesktopAccentBlue else Color.White.copy(alpha = 0.65f)
                                 )
                             }
                         }
@@ -648,9 +647,9 @@ fun VeyraFloatingActionBallOverlay(
                     )
                 )
                 .border(
-                    width = if (isMenuOpen || isManualKeyboardOpen) 2.2.dp else 1.8.dp,
+                    width = if (isMenuOpen || isVirtualKeyboardOpen) 2.2.dp else 1.8.dp,
                     brush = Brush.sweepGradient(
-                        colors = if (isManualKeyboardOpen) {
+                        colors = if (isVirtualKeyboardOpen) {
                             listOf(VeyraSuccessGreen, DesktopAccentBlue, VeyraSuccessGreen)
                         } else {
                             listOf(
@@ -752,8 +751,8 @@ fun VeyraFloatingActionBallOverlay(
         ) {
             VeyraLogoMark(size = 28.dp, cornerRadius = 8.dp, showBorder = false)
 
-            // Active keyboard status indicator dot on top-right rim of the ball
-            if (isManualKeyboardOpen) {
+            // Active Virtual PC Keyboard status indicator dot on top-right rim of the ball
+            if (isVirtualKeyboardOpen) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)

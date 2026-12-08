@@ -531,5 +531,151 @@ class VeyraPcModeAndSettingsSearchTest {
         assertFalse(controller.triggerLeftClick())
         assertEquals(com.example.ui.pcmode.PcCursorType.DEFAULT, controller.activeCursorType)
     }
+
+    @Test
+    fun `virtual pc keyboard modifier state supports sticky armed locked caps lock and exact android metastate`() {
+        var mod = com.example.ui.pcmode.PcKeyboardModifierState()
+        assertEquals(0, mod.toAndroidMetaState())
+        assertFalse(mod.hasAnyStickyOrLocked)
+
+        // Single-tap Ctrl -> ARMED
+        mod = mod.onModifierTapped(com.example.ui.pcmode.StickyModifierKey.CTRL, nowMs = 1000L)
+        assertEquals(com.example.ui.pcmode.ModifierLatchState.ARMED, mod.ctrl)
+        assertTrue((mod.toAndroidMetaState() and android.view.KeyEvent.META_CTRL_ON) != 0)
+
+        // Double-tap Ctrl within 380ms -> LOCKED
+        mod = mod.onModifierTapped(com.example.ui.pcmode.StickyModifierKey.CTRL, nowMs = 1220L)
+        assertEquals(com.example.ui.pcmode.ModifierLatchState.LOCKED, mod.ctrl)
+
+        // Single-tap Shift -> ARMED + CapsLock ON
+        mod = mod.onModifierTapped(com.example.ui.pcmode.StickyModifierKey.SHIFT, nowMs = 1500L)
+        mod = mod.toggleCapsLock()
+        val combinedMeta = mod.toAndroidMetaState()
+        assertTrue((combinedMeta and android.view.KeyEvent.META_CTRL_ON) != 0)
+        assertTrue((combinedMeta and android.view.KeyEvent.META_SHIFT_ON) != 0)
+        assertTrue((combinedMeta and android.view.KeyEvent.META_CAPS_LOCK_ON) != 0)
+
+        // Consume sticky: ARMED Shift releases, LOCKED Ctrl and CapsLock remain active
+        mod = mod.consumeSticky()
+        assertEquals(com.example.ui.pcmode.ModifierLatchState.LOCKED, mod.ctrl)
+        assertEquals(com.example.ui.pcmode.ModifierLatchState.OFF, mod.shift)
+        assertTrue(mod.capsLock)
+    }
+
+    @Test
+    fun `virtual pc keyboard layout includes complete 75 percent desktop keyset and compose text bridge works`() {
+        val all = com.example.ui.pcmode.VirtualPcKeyboardLayout.ALL_KEYS
+        val ids = all.map { it.id }.toSet()
+
+        assertTrue(ids.contains("esc"))
+        assertTrue(ids.contains("bracket_left"))
+        assertTrue(ids.contains("bracket_right"))
+        assertTrue(ids.contains("arrow_up"))
+        assertTrue(ids.contains("arrow_down"))
+        assertTrue(ids.contains("arrow_left"))
+        assertTrue(ids.contains("arrow_right"))
+        assertTrue(ids.contains("home"))
+        assertTrue(ids.contains("end"))
+        assertTrue(ids.contains("pgup"))
+        assertTrue(ids.contains("pgdn"))
+        assertTrue(ids.contains("ins"))
+        assertTrue(ids.contains("del"))
+        for (n in 1..12) {
+            assertTrue("Missing F$n", ids.contains("f$n"))
+        }
+
+        val space = all.first { it.id == "space" }
+        assertTrue(space.isHoldable)
+        assertTrue(space.isRepeatable)
+        assertTrue(all.first { it.id == "backspace" }.isRepeatable)
+        assertTrue(all.first { it.id == "arrow_left" }.isRepeatable)
+
+        // Test Compose text bridge (Omnibox / Search typing with zero system IME)
+        val keyA = all.first { it.id == "key_a" }
+        val keyV = all.first { it.id == "key_v" }
+        val enter = all.first { it.id == "enter" }
+        val esc = all.first { it.id == "esc_main" }
+        val backspace = all.first { it.id == "backspace" }
+
+        val plainA = com.example.ui.pcmode.PcComposeTextBridge.applyKeyToText(
+            "photope",
+            keyA,
+            com.example.ui.pcmode.PcKeyboardModifierState()
+        )
+        assertEquals(com.example.ui.pcmode.PcComposeTextBridge.TextEditResult.Updated("photopea"), plainA)
+
+        val shiftedA = com.example.ui.pcmode.PcComposeTextBridge.applyKeyToText(
+            "",
+            keyA,
+            com.example.ui.pcmode.PcKeyboardModifierState(shift = com.example.ui.pcmode.ModifierLatchState.ARMED)
+        )
+        assertEquals(com.example.ui.pcmode.PcComposeTextBridge.TextEditResult.Updated("A"), shiftedA)
+
+        val pasted = com.example.ui.pcmode.PcComposeTextBridge.applyKeyToText(
+            "https://",
+            keyV,
+            com.example.ui.pcmode.PcKeyboardModifierState(ctrl = com.example.ui.pcmode.ModifierLatchState.ARMED),
+            clipboardText = "photopea.com"
+        )
+        assertEquals(com.example.ui.pcmode.PcComposeTextBridge.TextEditResult.Updated("https://photopea.com"), pasted)
+
+        val deleted = com.example.ui.pcmode.PcComposeTextBridge.applyKeyToText(
+            "abc",
+            backspace,
+            com.example.ui.pcmode.PcKeyboardModifierState()
+        )
+        assertEquals(com.example.ui.pcmode.PcComposeTextBridge.TextEditResult.Updated("ab"), deleted)
+
+        assertEquals(
+            com.example.ui.pcmode.PcComposeTextBridge.TextEditResult.Submit,
+            com.example.ui.pcmode.PcComposeTextBridge.applyKeyToText("test", enter, com.example.ui.pcmode.PcKeyboardModifierState())
+        )
+        assertEquals(
+            com.example.ui.pcmode.PcComposeTextBridge.TextEditResult.DismissFocus,
+            com.example.ui.pcmode.PcComposeTextBridge.applyKeyToText("test", esc, com.example.ui.pcmode.PcKeyboardModifierState())
+        )
+    }
+
+    @Test
+    fun `cursor engine excludes virtual keyboard and mouse rail from advance interception and supports drag lock`() {
+        val controller = CursorEngineController(initialMode = PcPointerMode.ADVANCE)
+        controller.updateViewportBounds(1280f, 720f)
+
+        val kbRect = androidx.compose.ui.geometry.Rect(140f, 480f, 1140f, 710f)
+        val railRect = androidx.compose.ui.geometry.Rect(1205f, 160f, 1272f, 520f)
+        controller.updateVirtualKeyboardBounds(kbRect)
+        controller.updateMouseRailBounds(railRect)
+
+        assertTrue(controller.isPointOverDirectTouchOverlay(Offset(640f, 600f)))
+        assertTrue(controller.isPointOverDirectTouchOverlay(Offset(1240f, 320f)))
+        assertFalse(controller.isPointOverDirectTouchOverlay(Offset(500f, 200f)))
+
+        // Drag-Lock toggle engages isDragLocked + isDragging and releasing invokes sticky-modifier callback
+        var stickyConsumedCount = 0
+        controller.onMouseActionConsumedStickyModifiers = { stickyConsumedCount++ }
+        assertTrue(controller.toggleDragLock())
+        assertTrue(controller.isDragLocked)
+        assertTrue(controller.isDragging)
+        assertFalse(controller.toggleDragLock())
+        assertFalse(controller.isDragLocked)
+        assertFalse(controller.isDragging)
+        assertEquals(1, stickyConsumedCount)
+    }
+
+    @Test
+    fun `desktop spoof injector exposes modern chrome desktop ua and pc mode geckoview blocks system ime`() {
+        val ua = com.example.ui.pcmode.DesktopSpoofInjector.DESKTOP_CHROME_USER_AGENT
+        assertTrue(ua.contains("Windows NT 10.0; Win64; x64"))
+        assertTrue(ua.contains("Chrome/"))
+        assertFalse(ua.contains("Mobile"))
+        assertEquals(1280, com.example.ui.pcmode.DesktopSpoofInjector.DESKTOP_VIEWPORT_WIDTH_PX)
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val pcGeckoView = com.example.ui.pcmode.PcModeGeckoView(context)
+        pcGeckoView.suppressSystemIme = true
+        assertFalse(pcGeckoView.onCheckIsTextEditor())
+        assertEquals(null, pcGeckoView.onCreateInputConnection(android.view.inputmethod.EditorInfo()))
+    }
 }
+
 

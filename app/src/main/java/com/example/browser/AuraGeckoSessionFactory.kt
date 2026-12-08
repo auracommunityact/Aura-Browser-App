@@ -178,16 +178,7 @@ object AuraGeckoSessionFactory {
     }
 
     fun applyDesktopMode(session: GeckoSession, isDesktopMode: Boolean) {
-        session.settings.userAgentMode = if (isDesktopMode) {
-            GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
-        } else {
-            GeckoSessionSettings.USER_AGENT_MODE_MOBILE
-        }
-        session.settings.viewportMode = if (isDesktopMode) {
-            GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
-        } else {
-            GeckoSessionSettings.VIEWPORT_MODE_MOBILE
-        }
+        com.example.ui.pcmode.DesktopSpoofInjector.applyToLiveSession(session, isDesktopMode)
     }
 
     private fun buildSessionSettings(
@@ -195,24 +186,12 @@ object AuraGeckoSessionFactory {
         isDesktopMode: Boolean,
         trackingProtection: Boolean = true
     ): GeckoSessionSettings {
-        return GeckoSessionSettings.Builder()
+        val builder = GeckoSessionSettings.Builder()
             .usePrivateMode(isIncognito)
             .useTrackingProtection(trackingProtection)
             .allowJavascript(true)
-            .userAgentMode(
-                if (isDesktopMode) {
-                    GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
-                } else {
-                    GeckoSessionSettings.USER_AGENT_MODE_MOBILE
-                }
-            )
-            .viewportMode(
-                if (isDesktopMode) {
-                    GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
-                } else {
-                    GeckoSessionSettings.VIEWPORT_MODE_MOBILE
-                }
-            )
+        return com.example.ui.pcmode.DesktopSpoofInjector
+            .applyToSessionSettingsBuilder(builder, isDesktopMode)
             .build()
     }
 
@@ -527,7 +506,7 @@ object AuraGeckoSessionFactory {
                         it.startsWith("https://", ignoreCase = true)
                 }.orEmpty()
                 val userAgent = if (isDesktopMode) {
-                    "Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0"
+                    com.example.ui.pcmode.DesktopSpoofInjector.DESKTOP_CHROME_USER_AGENT
                 } else {
                     IncomingDownloadRequest.DEFAULT_USER_AGENT
                 }

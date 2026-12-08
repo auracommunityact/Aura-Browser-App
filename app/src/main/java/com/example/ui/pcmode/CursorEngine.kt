@@ -51,16 +51,16 @@ data class ComposeCursorZoneEntry(
 val LocalCursorUiLayer = compositionLocalOf { CursorUiLayer.BASE_CONTENT }
 
 /**
- * Dedicated Global Cursor State & 60fps Controller for VEYRA PC Mode.
+ * Dedicated Global Cursor State & 60–120fps Virtual Mouse Engine for VEYRA PC Mode.
  * Manages:
  * - [mode]: `NORMAL`, `CLASSIC`, or `ADVANCE`
  * - [pos]: `(x, y)` clamped strictly within `0..(viewportWidth - 4)` and `0..(viewportHeight - 4)`
- * - [sensitivity]: `0.8f..3.0f` (default `1.6f`) with smooth velocity acceleration
+ * - [sensitivity]: `0.8f..3.0f` (default `1.6f`) with micro-precision (1px) slow curve + smooth fast acceleration
  * - [cursorSizePx]: `16px..48px` (default `24px`) for dynamic vector scaling
+ * - [activeMetaState]: live keyboard modifier bitmask (`Ctrl`, `Shift`, `Alt`) injected into EVERY mouse click, drag & wheel
+ * - [isDragging] / [isDragLocked]: supports both gesture drag AND one-hand Drag-Lock toggle for painting/dragging
  * - [activeTopLayer]: enforces strict topmost popup/modal layer isolation
- * - [floatingBallRect] / [floatingBallMenuRect]: direct-finger-only exclusion regions ignored by the virtual arrow
- * - [isDragging]: active click-and-drag state for text selection, sliders, scrollbars & windows
- * - Visual feedback triggers: [leftClickPulse], [doubleClickPulse], [rightClickPulse]
+ * - Direct-touch exclusion regions: Floating Ball/Menu, Virtual PC Keyboard, and Floating Mouse Rail
  */
 @Stable
 class CursorEngineController(
@@ -90,6 +90,12 @@ class CursorEngineController(
     var isDragging by mutableStateOf(false)
         private set
 
+    var isDragLocked by mutableStateOf(false)
+        private set
+
+    var activeMetaState by mutableIntStateOf(0)
+        private set
+
     var webCursorType by mutableStateOf(PcCursorType.DEFAULT)
         private set
 
@@ -105,16 +111,23 @@ class CursorEngineController(
     var floatingBallMenuRect by mutableStateOf<Rect?>(null)
         private set
 
+    // Direct-touch floating tool rects (Virtual PC Keyboard & Floating Mouse Rail)
+    // so Advance Mode lets real finger touches hit keys/rail buttons without swallowing them!
+    var virtualKeyboardRect by mutableStateOf<Rect?>(null)
+        private set
+
+    var mouseRailRect by mutableStateOf<Rect?>(null)
+        private set
+
+    /**
+     * Callback invoked after a mouse click, double-click, middle-click, right-click, or drag-end
+     * so single-tap Sticky modifiers (`Ctrl`, `Shift`, `Alt`) auto-release seamlessly.
+     */
+    var onMouseActionConsumedStickyModifiers: (() -> Unit)? = null
+
     private val composeCursorZones = mutableStateMapOf<Int, ComposeCursorZoneEntry>()
     private var nextZoneId = 1
 
-    /**
-     * Resolves the active cursor icon dynamically while strictly respecting:
-     * 1. Direct-finger-only Floating Ball exclusion (virtual arrow ignores ball & its menu).
-     * 2. Active Topmost Layer isolation (background layers never affect cursor behind an open popup/modal).
-     * 3. Native Compose UI hover zones at or above [activeTopLayer].
-     * 4. Real-time DOM cursor type from `document.elementFromPoint(x, y)` when unoccluded over GeckoView.
-     */
     val activeCursorType: PcCursorType
         get() {
             if (mode == PcPointerMode.NORMAL) return PcCursorType.DEFAULT
@@ -186,6 +199,14 @@ class CursorEngineController(
         isFloatingBallMenuOpen = menuOpen
     }
 
+    fun updateVirtualKeyboardBounds(rect: Rect?) {
+        virtualKeyboardRect = rect
+    }
+
+    fun updateMouseRailBounds(rect: Rect?) {
+        mouseRailRect = rect
+    }
+
     fun isPointOverFloatingBall(point: Offset): Boolean {
         val r = floatingBallRect ?: return false
         return point.x in r.left..r.right && point.y in r.top..r.bottom
@@ -198,9 +219,29 @@ class CursorEngineController(
         return point.x in mr.left..mr.right && point.y in mr.top..mr.bottom
     }
 
+    /**
+     * Returns true when a real physical finger down is aimed at ANY direct-touch floating control
+     * (Floating Ball/Menu, Virtual PC Keyboard, or Floating Mouse Rail) so Advance Mode's full-screen
+     * touchpad never swallows taps on keyboard keys or mouse rail controls.
+     */
+    fun isPointOverDirectTouchOverlay(point: Offset): Boolean {
+        if (isPointOverFloatingBallOrMenu(point)) return true
+        val kb = virtualKeyboardRect
+        if (kb != null && point.x in kb.left..kb.right && point.y in kb.top..kb.bottom) return true
+        val rail = mouseRailRect
+        if (rail != null && point.x in rail.left..rail.right && point.y in rail.top..rail.bottom) return true
+        return false
+    }
+
     fun syncWebCursorType(cursorType: PcCursorType) {
         if (webCursorType != cursorType) {
             webCursorType = cursorType
+        }
+    }
+
+    fun syncActiveMetaState(metaState: Int) {
+        if (activeMetaState != metaState) {
+            activeMetaState = metaState
         }
     }
 
@@ -217,7 +258,7 @@ class CursorEngineController(
         newCursorSizePx: Int = cursorSizePx
     ) {
         if (mode != newMode) {
-            if (isDragging) {
+            if (isDragging || isDragLocked) {
                 cancelDrag()
             }
             PcModeInputEngine.endContinuousScroll()
@@ -230,11 +271,6 @@ class CursorEngineController(
         )
     }
 
-    /**
-     * Returns true ONLY when the virtual mouse cursor is visible, hovering directly inside
-     * [left]..[right] / [top]..[bottom], the Floating Ball Menu is not blocking, AND [layer]
-     * is not occluded by a higher-priority active modal/popup layer.
-     */
     fun isHoveringRect(
         left: Float,
         top: Float,
@@ -291,19 +327,21 @@ class CursorEngineController(
         if (isDragging) {
             PcModeInputEngine.moveDragTo(
                 rootWindowPos = rootWindowPosRef,
-                cursorRootPx = next
+                cursorRootPx = next,
+                metaState = activeMetaState
             )
         } else {
-            // Throttle hover dispatch & live DOM cursor probing to ~60Hz while position updates every frame
+            // Up to ~120Hz hover dispatch (8ms floor) for silky-smooth brush previews & tooltips
             val now = SystemClock.uptimeMillis()
-            if (now - lastHoverDispatchMs >= 14L) {
+            if (now - lastHoverDispatchMs >= 8L) {
                 lastHoverDispatchMs = now
                 PcModeInputEngine.dispatchHoverAt(
                     rootView = rootViewRef,
                     geckoView = geckoViewRef,
                     isViewportOccluded = isViewportOccludedRef || activeTopLayer != CursorUiLayer.BASE_CONTENT,
                     rootWindowPos = rootWindowPosRef,
-                    cursorRootPx = next
+                    cursorRootPx = next,
+                    metaState = activeMetaState
                 )
             }
         }
@@ -311,31 +349,32 @@ class CursorEngineController(
 
     fun triggerLeftClick(): Boolean {
         if (isFloatingBallMenuOpen) return false
-        if (isDragging) {
+        if (isDragging || isDragLocked) {
             endDrag()
             return true
         }
         val occluded = isViewportOccludedRef || activeTopLayer != CursorUiLayer.BASE_CONTENT
         val underBall = isPointOverFloatingBall(pos)
-        // If virtual cursor is positioned directly under the Floating Ball over Compose UI
-        // (no webpage beneath), ignore so the Floating Ball is NEVER triggered by the virtual arrow.
         if (underBall && (occluded || geckoViewRef == null)) {
             return false
         }
         leftClickPulse++
-        return PcModeInputEngine.dispatchLeftClickAt(
+        val dispatched = PcModeInputEngine.dispatchLeftClickAt(
             rootView = rootViewRef,
             geckoView = geckoViewRef,
             isViewportOccluded = occluded,
             bypassFloatingBallToGecko = underBall,
             rootWindowPos = rootWindowPosRef,
-            cursorRootPx = pos
+            cursorRootPx = pos,
+            metaState = activeMetaState
         )
+        onMouseActionConsumedStickyModifiers?.invoke()
+        return dispatched
     }
 
     fun triggerDoubleClick(): Boolean {
         if (isFloatingBallMenuOpen) return false
-        if (isDragging) {
+        if (isDragging || isDragLocked) {
             cancelDrag()
         }
         val occluded = isViewportOccludedRef || activeTopLayer != CursorUiLayer.BASE_CONTENT
@@ -345,19 +384,44 @@ class CursorEngineController(
         }
         leftClickPulse++
         doubleClickPulse++
-        return PcModeInputEngine.dispatchDoubleClickAt(
+        val dispatched = PcModeInputEngine.dispatchDoubleClickAt(
             rootView = rootViewRef,
             geckoView = geckoViewRef,
             isViewportOccluded = occluded,
             bypassFloatingBallToGecko = underBall,
             rootWindowPos = rootWindowPosRef,
-            cursorRootPx = pos
+            cursorRootPx = pos,
+            metaState = activeMetaState
         )
+        onMouseActionConsumedStickyModifiers?.invoke()
+        return dispatched
     }
 
     fun triggerRightClick(onOpenContextMenu: () -> Unit) {
         if (isFloatingBallMenuOpen) return
-        if (isDragging) {
+        if (isDragging || isDragLocked) {
+            cancelDrag()
+        }
+        rightClickPulse++
+        val occluded = isViewportOccludedRef || activeTopLayer != CursorUiLayer.BASE_CONTENT
+        val dispatchedToWeb = PcModeInputEngine.dispatchRightClickAt(
+            geckoView = geckoViewRef,
+            isViewportOccluded = occluded,
+            rootWindowPos = rootWindowPosRef,
+            cursorRootPx = pos,
+            metaState = activeMetaState
+        )
+        onMouseActionConsumedStickyModifiers?.invoke()
+        // When over a desktop web app (like Photopea), let the web app's own right-click menu appear
+        // unless the user right-clicks browser chrome or the caller wants the browser menu.
+        if (!dispatchedToWeb) {
+            onOpenContextMenu()
+        }
+    }
+
+    fun triggerRightClickWithBrowserMenu(onOpenContextMenu: () -> Unit) {
+        if (isFloatingBallMenuOpen) return
+        if (isDragging || isDragLocked) {
             cancelDrag()
         }
         rightClickPulse++
@@ -365,9 +429,28 @@ class CursorEngineController(
             geckoView = geckoViewRef,
             isViewportOccluded = isViewportOccludedRef || activeTopLayer != CursorUiLayer.BASE_CONTENT,
             rootWindowPos = rootWindowPosRef,
-            cursorRootPx = pos
+            cursorRootPx = pos,
+            metaState = activeMetaState
         )
+        onMouseActionConsumedStickyModifiers?.invoke()
         onOpenContextMenu()
+    }
+
+    fun triggerMiddleClick(): Boolean {
+        if (isFloatingBallMenuOpen) return false
+        if (isDragging || isDragLocked) {
+            cancelDrag()
+        }
+        leftClickPulse++
+        val ok = PcModeInputEngine.dispatchMiddleClickAt(
+            geckoView = geckoViewRef,
+            isViewportOccluded = isViewportOccludedRef || activeTopLayer != CursorUiLayer.BASE_CONTENT,
+            rootWindowPos = rootWindowPosRef,
+            cursorRootPx = pos,
+            metaState = activeMetaState
+        )
+        onMouseActionConsumedStickyModifiers?.invoke()
+        return ok
     }
 
     fun beginDrag() {
@@ -383,25 +466,86 @@ class CursorEngineController(
             isViewportOccluded = occluded,
             bypassFloatingBallToGecko = underBall,
             rootWindowPos = rootWindowPosRef,
-            cursorRootPx = pos
+            cursorRootPx = pos,
+            metaState = activeMetaState
         )
         if (started) {
             isDragging = true
         }
     }
 
-    fun endDrag() {
-        if (!isDragging) return
+    /**
+     * One-Hand Drag-Lock Toggle:
+     * - Tap once to lock Left Mouse Button DOWN (`ACTION_DOWN` + `BUTTON_PRIMARY`) so users can
+     *   paint, mask, lasso-select, or drag layers effortlessly with a single finger.
+     * - Tap again (or tap Left Click) to release cleanly (`ACTION_UP`).
+     */
+    fun toggleDragLock(): Boolean {
+        if (isDragLocked || isDragging) {
+            releaseDragLock()
+            return false
+        }
+        return beginDragLock()
+    }
+
+    fun beginDragLock(): Boolean {
+        if (isFloatingBallMenuOpen) return false
+        if (isDragLocked) return true
+        val occluded = isViewportOccludedRef || activeTopLayer != CursorUiLayer.BASE_CONTENT
+        val underBall = isPointOverFloatingBall(pos)
+        if (underBall && (occluded || geckoViewRef == null)) {
+            return false
+        }
+        // Even in headless unit tests without a real Android View, track logical drag-lock cleanly
+        if (rootViewRef == null && geckoViewRef == null) {
+            isDragging = true
+            isDragLocked = true
+            return true
+        }
+        val started = PcModeInputEngine.startDragAt(
+            rootView = rootViewRef,
+            geckoView = geckoViewRef,
+            isViewportOccluded = occluded,
+            bypassFloatingBallToGecko = underBall,
+            rootWindowPos = rootWindowPosRef,
+            cursorRootPx = pos,
+            metaState = activeMetaState
+        )
+        if (started) {
+            isDragging = true
+            isDragLocked = true
+        }
+        return started
+    }
+
+    fun releaseDragLock() {
+        if (!isDragging && !isDragLocked) return
+        isDragLocked = false
         isDragging = false
         PcModeInputEngine.endDragAt(
             rootWindowPos = rootWindowPosRef,
-            cursorRootPx = pos
+            cursorRootPx = pos,
+            metaState = activeMetaState
         )
+        onMouseActionConsumedStickyModifiers?.invoke()
+    }
+
+    fun endDrag() {
+        if (!isDragging && !isDragLocked) return
+        isDragging = false
+        isDragLocked = false
+        PcModeInputEngine.endDragAt(
+            rootWindowPos = rootWindowPosRef,
+            cursorRootPx = pos,
+            metaState = activeMetaState
+        )
+        onMouseActionConsumedStickyModifiers?.invoke()
     }
 
     fun cancelDrag() {
-        if (!isDragging) return
+        if (!isDragging && !isDragLocked) return
         isDragging = false
+        isDragLocked = false
         PcModeInputEngine.cancelDragAt(
             rootWindowPos = rootWindowPosRef,
             cursorRootPx = pos
@@ -417,7 +561,8 @@ class CursorEngineController(
             rootWindowPos = rootWindowPosRef,
             cursorRootPx = pos,
             deltaX = deltaX,
-            deltaY = deltaY
+            deltaY = deltaY,
+            metaState = activeMetaState
         )
     }
 
@@ -434,14 +579,12 @@ class CursorEngineController(
             rootWindowPos = rootWindowPosRef,
             cursorRootPx = pos,
             verticalScrollUnits = verticalUnits,
-            horizontalScrollUnits = horizontalUnits
+            horizontalScrollUnits = horizontalUnits,
+            metaState = activeMetaState
         )
     }
 
     companion object {
-        /**
-         * Clamps pointer strictly within `0..(width - 4)` and `0..(height - 4)`.
-         */
         fun clampPosition(candidate: Offset, widthPx: Float, heightPx: Float): Offset {
             val maxX = (widthPx - 4f).coerceAtLeast(0f)
             val maxY = (heightPx - 4f).coerceAtLeast(0f)
@@ -452,9 +595,11 @@ class CursorEngineController(
         }
 
         /**
-         * Precision-first velocity acceleration curve:
-         * - Tiny micro-adjustments (`< 2px/frame`) stay crisp with minimal gain for exact button targeting.
-         * - Fast swipes smoothly ramp up acceleration up to `2.45x` to traverse full 1280px desktops in one flick.
+         * Laptop-Trackpad Precision Acceleration Curve:
+         * - Ultra-slow micro-movements (`< 0.12 px/ms`): damped (`0.60x`) for effortless 1px
+         *   precision on masks, layer checkboxes, and tiny Photopea tool icons.
+         * - Medium glides (`0.12..0.55 px/ms`): smooth linear transition (`0.75x..1.28x`).
+         * - Fast flicks (`> 0.55 px/ms`): ramps cleanly up to `2.65x` to cross a full 1280px desktop.
          */
         fun computeAcceleratedDelta(
             rawDelta: Offset,
@@ -466,9 +611,9 @@ class CursorEngineController(
             val safeDt = dtMs.coerceIn(4L, 64L).toFloat()
             val velocityPxPerMs = dist / safeDt
             val accelMultiplier = when {
-                velocityPxPerMs < 0.15f -> 0.88f
-                velocityPxPerMs < 0.60f -> 1.0f + (velocityPxPerMs - 0.15f) * 0.65f
-                else -> (1.29f + (velocityPxPerMs - 0.60f) * 0.72f).coerceAtMost(2.45f)
+                velocityPxPerMs < 0.12f -> 0.60f + (velocityPxPerMs / 0.12f) * 0.18f
+                velocityPxPerMs < 0.55f -> 0.78f + ((velocityPxPerMs - 0.12f) / 0.43f) * 0.52f
+                else -> (1.30f + (velocityPxPerMs - 0.55f) * 0.85f).coerceAtMost(2.65f)
             }
             val factor = sensitivity.coerceIn(PcModeStore.MIN_SENSITIVITY, PcModeStore.MAX_SENSITIVITY) * accelMultiplier
             return Offset(rawDelta.x * factor, rawDelta.y * factor)
@@ -478,10 +623,6 @@ class CursorEngineController(
 
 val LocalCursorEngine = compositionLocalOf<CursorEngineController?> { null }
 
-/**
- * Lightweight 60fps-safe hover highlight + dynamic cursor shape registration for Desktop PC Mode
- * buttons, menu items, and modal rows — strictly obeying [LocalCursorUiLayer] isolation.
- */
 @Composable
 fun Modifier.pcCursorHoverHighlight(
     hoverColor: Color = Color.White.copy(alpha = 0.13f),
@@ -524,11 +665,6 @@ fun Modifier.pcCursorHoverHighlight(
         )
 }
 
-/**
- * Registers a Compose area (e.g., Address Bar I-Beam text field or Draggable Header move handle)
- * so the virtual cursor switches icon cleanly when hovering over native desktop chrome,
- * strictly obeying [LocalCursorUiLayer] isolation.
- */
 @Composable
 fun Modifier.pcCursorZone(
     cursorType: PcCursorType

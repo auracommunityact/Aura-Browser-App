@@ -39,11 +39,187 @@
     "input, textarea, [contenteditable], [contenteditable='true'], [contenteditable=''], [role='textbox']";
 
   const VIEWPORT_CONTENT =
-    "width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no";
+    "width=1280, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no";
 
   let pcModeEnabled = false;
   let keyboardUnlocked = false;
+  let desktopSpoofInstalled = false;
   let bgPort = null;
+
+  // =========================================================================
+  // 0. EARLY DOCUMENT_START DESKTOP ENVIRONMENT SPOOFING (MAIN WORLD)
+  //    Spoofs navigator.maxTouchPoints = 0, platform = "Win32", userAgentData,
+  //    and window.matchMedia("(pointer: fine)") / ("hover: hover") BEFORE
+  //    heavy desktop web apps like Photopea inspect device capabilities.
+  // =========================================================================
+
+  function installDesktopCapabilitySpoof() {
+    if (desktopSpoofInstalled) return;
+    desktopSpoofInstalled = true;
+
+    const spoofSource = `
+      (function () {
+        if (window.__veyraDesktopSpoofed) return;
+        window.__veyraDesktopSpoofed = true;
+        try {
+          Object.defineProperty(Navigator.prototype, "maxTouchPoints", {
+            get: function () { return 0; },
+            configurable: true
+          });
+        } catch (_e) {}
+        try {
+          Object.defineProperty(Navigator.prototype, "platform", {
+            get: function () { return "Win32"; },
+            configurable: true
+          });
+        } catch (_e) {}
+        try {
+          if (!("userAgentData" in Navigator.prototype)) {
+            Object.defineProperty(Navigator.prototype, "userAgentData", {
+              get: function () {
+                return {
+                  brands: [
+                    { brand: "Chromium", version: "131" },
+                    { brand: "Google Chrome", version: "131" },
+                    { brand: "Not_A Brand", version: "24" }
+                  ],
+                  mobile: false,
+                  platform: "Windows",
+                  getHighEntropyValues: function (hints) {
+                    return Promise.resolve({
+                      architecture: "x86",
+                      bitness: "64",
+                      mobile: false,
+                      model: "",
+                      platform: "Windows",
+                      platformVersion: "15.0.0",
+                      uaFullVersion: "131.0.0.0"
+                    });
+                  }
+                };
+              },
+              configurable: true
+            });
+          }
+        } catch (_e) {}
+        try {
+          const origMatchMedia = window.matchMedia ? window.matchMedia.bind(window) : null;
+          if (origMatchMedia) {
+            window.matchMedia = function (query) {
+              const raw = String(query || "");
+              const q = raw.toLowerCase().replace(/\\s+/g, " ");
+              const res = origMatchMedia(raw);
+              let overrideMatches = null;
+              if (q.includes("pointer: fine") || q.includes("any-pointer: fine") || q.includes("hover: hover") || q.includes("any-hover: hover")) {
+                overrideMatches = true;
+              } else if (q.includes("pointer: coarse") || q.includes("any-pointer: coarse") || q.includes("hover: none") || q.includes("any-hover: none")) {
+                overrideMatches = false;
+              }
+              if (overrideMatches === null || res.matches === overrideMatches) {
+                return res;
+              }
+              return {
+                matches: overrideMatches,
+                media: res.media || raw,
+                onchange: null,
+                addListener: function (fn) { try { res.addListener(fn); } catch (_e) {} },
+                removeListener: function (fn) { try { res.removeListener(fn); } catch (_e) {} },
+                addEventListener: function (t, fn, opts) { try { res.addEventListener(t, fn, opts); } catch (_e) {} },
+                removeEventListener: function (t, fn, opts) { try { res.removeEventListener(t, fn, opts); } catch (_e) {} },
+                dispatchEvent: function (ev) { return false; }
+              };
+            };
+          }
+        } catch (_e) {}
+      })();
+    `;
+
+    // Path A: Gecko Xray-safe main-world patch via wrappedJSObject (works even under strict CSP!)
+    try {
+      const pageWin = window.wrappedJSObject;
+      if (pageWin && !pageWin.__veyraDesktopSpoofed) {
+        const nav = pageWin.navigator;
+        if (nav) {
+          try {
+            Object.defineProperty(nav, "maxTouchPoints", {
+              value: 0,
+              writable: false,
+              configurable: true
+            });
+          } catch (_e) {}
+          try {
+            Object.defineProperty(nav, "platform", {
+              value: "Win32",
+              writable: false,
+              configurable: true
+            });
+          } catch (_e) {}
+        }
+        if (typeof pageWin.matchMedia === "function" && typeof exportFunction === "function") {
+          const origMM = pageWin.matchMedia.bind(pageWin);
+          const wrappedMM = function (query) {
+            const raw = String(query || "");
+            const q = raw.toLowerCase().replace(/\s+/g, " ");
+            const res = origMM(raw);
+            let overrideMatches = null;
+            if (
+              q.includes("pointer: fine") ||
+              q.includes("any-pointer: fine") ||
+              q.includes("hover: hover") ||
+              q.includes("any-hover: hover")
+            ) {
+              overrideMatches = true;
+            } else if (
+              q.includes("pointer: coarse") ||
+              q.includes("any-pointer: coarse") ||
+              q.includes("hover: none") ||
+              q.includes("any-hover: none")
+            ) {
+              overrideMatches = false;
+            }
+            if (overrideMatches === null || res.matches === overrideMatches) {
+              return res;
+            }
+            return cloneInto(
+              {
+                matches: overrideMatches,
+                media: res.media || raw,
+                onchange: null
+              },
+              pageWin,
+              { cloneFunctions: true }
+            );
+          };
+          try {
+            pageWin.matchMedia = exportFunction(wrappedMM, pageWin);
+            pageWin.__veyraDesktopSpoofed = true;
+          } catch (_e) {}
+        }
+      }
+    } catch (_e) {}
+
+    // Path B: Synchronous inline script injection into documentElement at document_start
+    try {
+      const root = document.head || document.documentElement;
+      if (root) {
+        const script = document.createElement("script");
+        script.textContent = spoofSource;
+        root.appendChild(script);
+        if (script.parentNode) script.parentNode.removeChild(script);
+      }
+    } catch (_e) {}
+  }
+
+  // Trigger early spoofing immediately if UA is already Desktop Chrome (PC Mode)
+  try {
+    if (
+      typeof navigator !== "undefined" &&
+      navigator.userAgent &&
+      navigator.userAgent.indexOf("Windows NT 10.0") !== -1
+    ) {
+      installDesktopCapabilitySpoof();
+    }
+  } catch (_e) {}
   let domObserver = null;
   let lastEditableEl = null;
   let lastCursorSent = "default";
@@ -227,7 +403,7 @@
       styleEl = document.createElement("style");
       styleEl.id = id;
       styleEl.textContent =
-        "html, body { touch-action: pan-x pan-y !important; -webkit-text-size-adjust: 100% !important; }";
+        "html, body { touch-action: pan-x pan-y !important; -webkit-text-size-adjust: 100% !important; -webkit-touch-callout: none !important; }";
       const parent = document.head || document.documentElement;
       if (parent) parent.appendChild(styleEl);
     }
@@ -940,28 +1116,29 @@
     );
   });
 
-  // Block Ctrl+Scroll / Meta+Scroll zoom
+  // Allow Photopea / Canvas web apps to handle Ctrl+Wheel & Alt+Wheel zooming first;
+  // only prevent default browser page zoom in bubble phase if the web app did NOT consume it!
   window.addEventListener(
     "wheel",
     (e) => {
       if (!pcModeEnabled) return;
-      if (e.ctrlKey || e.metaKey) {
+      if ((e.ctrlKey || e.metaKey) && !e.defaultPrevented) {
         e.preventDefault();
       }
     },
-    { passive: false, capture: true }
+    { passive: false, capture: false }
   );
 
   function applyPcModeState(enabled, unlocked) {
     pcModeEnabled = Boolean(enabled);
-    keyboardUnlocked = Boolean(unlocked);
+    // Strict Zero System Keyboard rule: always keep system IME locked in PC Mode
+    keyboardUnlocked = false;
     if (pcModeEnabled) {
+      installDesktopCapabilitySpoof();
       enforceNoZoomViewport();
       enforceNoZoomStyle();
       ensureDomObserver();
-      if (!keyboardUnlocked) {
-        lockAllEditablesInSubtree(document);
-      }
+      lockAllEditablesInSubtree(document);
     } else {
       enforceNoZoomStyle();
       restoreAllEditables();

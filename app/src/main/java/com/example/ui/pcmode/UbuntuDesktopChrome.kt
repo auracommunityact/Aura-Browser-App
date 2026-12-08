@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Menu
@@ -116,6 +117,7 @@ fun DesktopBrowserTopChrome(
     omniboxFocusRequester: FocusRequester,
     isBookmarked: Boolean,
     isHamburgerMenuOpen: Boolean,
+    isVirtualKeyboardOpen: Boolean = false,
     pointerMode: PcPointerMode,
     isNetworkOnline: Boolean,
     batteryPercent: Int,
@@ -128,6 +130,7 @@ fun DesktopBrowserTopChrome(
     onCloseTab: (String) -> Unit,
     onNewTab: () -> Unit,
     onOpenTabSwitcher: () -> Unit,
+    onToggleVirtualKeyboard: () -> Unit = {},
     onOpenMouseSettings: () -> Unit,
     onGoBack: () -> Unit,
     onGoForward: () -> Unit,
@@ -338,6 +341,51 @@ fun DesktopBrowserTopChrome(
                                 fontWeight = FontWeight.SemiBold
                             ),
                             color = Color.White.copy(alpha = 0.92f)
+                        )
+                    }
+                }
+
+                // 1-Tap Virtual PC Keyboard Quick Pill
+                Surface(
+                    onClick = onToggleVirtualKeyboard,
+                    shape = RoundedCornerShape(7.dp),
+                    color = if (isVirtualKeyboardOpen) {
+                        VeyraSuccessGreen.copy(alpha = 0.22f)
+                    } else {
+                        Color.White.copy(alpha = 0.08f)
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (isVirtualKeyboardOpen) {
+                            VeyraSuccessGreen.copy(alpha = 0.68f)
+                        } else {
+                            Color.White.copy(alpha = 0.14f)
+                        }
+                    ),
+                    modifier = Modifier
+                        .height(22.dp)
+                        .pcCursorHoverHighlight(DesktopAccentBlue.copy(alpha = 0.22f), RoundedCornerShape(7.dp))
+                        .testTag("pc_mode_top_keyboard_pill")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Keyboard,
+                            contentDescription = "Toggle Virtual PC Keyboard",
+                            tint = if (isVirtualKeyboardOpen) VeyraSuccessGreen else Color.White.copy(alpha = 0.80f),
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = "KB",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = JetBrainsMonoFamily
+                            ),
+                            color = if (isVirtualKeyboardOpen) VeyraSuccessGreen else Color.White.copy(alpha = 0.88f)
                         )
                     }
                 }

@@ -76,6 +76,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
@@ -91,6 +92,7 @@ import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -128,6 +130,7 @@ import com.example.ui.browser.UrlLongPressBottomSheet
 import com.example.ui.browser.copyUrlWithToast
 import com.example.ui.browser.shareUrlViaAndroidSheet
 import com.example.ui.theme.JetBrainsMonoFamily
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import org.mozilla.geckoview.GeckoView
 import java.text.SimpleDateFormat
@@ -145,6 +148,7 @@ import java.util.Locale
  * - Clean Z-Index stack keeping Virtual Mouse Cursor (`2147483647f`) strictly above all menus,
  *   modals, trackpad widget, and full-screen GeckoView webviews.
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @SuppressLint("ClickableViewAccessibility")
 @Composable
 fun UbuntuDesktopShell(
@@ -210,17 +214,14 @@ fun UbuntuDesktopShell(
 
     var isHamburgerMenuOpen by remember { mutableStateOf(false) }
     var isFloatingBallMenuOpen by remember { mutableStateOf(false) }
-    var isPcKeypadOpen by remember { mutableStateOf(false) }
-    var stickyModifiers by remember { mutableStateOf(StickyModifiersState()) }
+    var isVirtualKeyboardOpen by remember { mutableStateOf(false) }
+    var isMouseRailOpen by remember { mutableStateOf(pointerMode != PcPointerMode.NORMAL) }
+    var pcKeyboardModifiers by remember { mutableStateOf(PcKeyboardModifierState()) }
+    var isSpaceHeld by remember { mutableStateOf(false) }
     var activeModal by remember { mutableStateOf(DesktopModalType.NONE) }
     var isTerminalOpen by remember { mutableStateOf(false) }
     var isUrlLongPressSheetOpen by remember { mutableStateOf(false) }
     var isContextMenuOpen by remember { mutableStateOf(false) }
-
-    // Strict Manual-Only Keyboard State: NEVER opens automatically on field click/focus;
-    // ONLY opens when user explicitly triggers "Open Keyboard" inside the Veyra Floating Ball Menu.
-    var isManualKeyboardOpen by remember { mutableStateOf(false) }
-    var sawImeVisibleDuringManualSession by remember { mutableStateOf(false) }
 
     // Two-way synchronized search / URL state shared by Top Omnibox AND New Tab Center Search Bar
     val omniboxFocusRequester = remember { FocusRequester() }
@@ -237,9 +238,6 @@ fun UbuntuDesktopShell(
     var rootWindowPos by remember { mutableStateOf(Offset.Zero) }
 
     val webCursorType by GeckoPcModeBridge.webCursorType.collectAsStateWithLifecycle()
-    val hasFocusedWebInput by GeckoPcModeBridge.hasFocusedWebInput.collectAsStateWithLifecycle()
-    val keyboardRelockedCounter by GeckoPcModeBridge.keyboardRelockedCounter.collectAsStateWithLifecycle()
-    val stickyConsumedCounter by GeckoPcModeBridge.stickyConsumedCounter.collectAsStateWithLifecycle()
 
     val cursorEngine = remember {
         CursorEngineController(
@@ -276,40 +274,94 @@ fun UbuntuDesktopShell(
         runCatching { imm?.hideSoftInputFromWindow(rootView.windowToken, 0) }
     }
 
-    fun openSoftKeyboardManually() {
-        isManualKeyboardOpen = true
-        sawImeVisibleDuringManualSession = false
-        val targetView = if (showWebContent && !isOmniboxFocused && !isHomeSearchFocused && activeModal == DesktopModalType.NONE) {
-            GeckoPcModeBridge.unlockWebKeyboard()
-            attachedGeckoView ?: rootView
-        } else {
-            rootView
+    fun releaseModifierKeyEvents(
+        previous: PcKeyboardModifierState,
+        next: PcKeyboardModifierState
+    ) {
+        val gv = if (showWebContent) attachedGeckoView else null
+        if (gv == null) return
+        val nextMeta = next.toAndroidMetaState()
+        if (previous.ctrl.isActive && !next.ctrl.isActive) {
+            PcModeInputEngine.dispatchNativeKeyEvent(
+                geckoView = gv,
+                action = KeyEvent.ACTION_UP,
+                keyCode = KeyEvent.KEYCODE_CTRL_LEFT,
+                metaState = nextMeta
+            )
         }
-        mainHandler.postDelayed({
-            if (!isManualKeyboardOpen) return@postDelayed
-            runCatching { targetView.requestFocus() }
-            softwareKeyboardController?.show()
-            val window = hostActivity?.window
-            if (window != null) {
-                runCatching {
-                    WindowCompat.getInsetsController(window, targetView)
-                        .show(WindowInsetsCompat.Type.ime())
-                }
+        if (previous.shift.isActive && !next.shift.isActive) {
+            PcModeInputEngine.dispatchNativeKeyEvent(
+                geckoView = gv,
+                action = KeyEvent.ACTION_UP,
+                keyCode = KeyEvent.KEYCODE_SHIFT_LEFT,
+                metaState = nextMeta
+            )
+        }
+        if (previous.alt.isActive && !next.alt.isActive) {
+            PcModeInputEngine.dispatchNativeKeyEvent(
+                geckoView = gv,
+                action = KeyEvent.ACTION_UP,
+                keyCode = KeyEvent.KEYCODE_ALT_LEFT,
+                metaState = nextMeta
+            )
+        }
+    }
+
+    fun consumeStickyModifiersAndSync() {
+        if (!pcKeyboardModifiers.hasAnyStickyOrLocked) return
+        val previous = pcKeyboardModifiers
+        val next = previous.consumeSticky()
+        if (next != previous) {
+            pcKeyboardModifiers = next
+            releaseModifierKeyEvents(previous, next)
+        }
+    }
+
+    fun handleVirtualModifierTap(modKey: StickyModifierKey) {
+        val previous = pcKeyboardModifiers
+        val next = previous.onModifierTapped(modKey, SystemClock.uptimeMillis())
+        pcKeyboardModifiers = next
+        val gv = if (showWebContent) attachedGeckoView else null
+        if (gv != null) {
+            val wasActive = previous.stateOf(modKey).isActive
+            val nowActive = next.stateOf(modKey).isActive
+            val keyCode = when (modKey) {
+                StickyModifierKey.CTRL -> KeyEvent.KEYCODE_CTRL_LEFT
+                StickyModifierKey.SHIFT -> KeyEvent.KEYCODE_SHIFT_LEFT
+                StickyModifierKey.ALT -> KeyEvent.KEYCODE_ALT_LEFT
             }
-            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-            @Suppress("DEPRECATION")
-            runCatching { imm?.showSoftInput(targetView, InputMethodManager.SHOW_FORCED) }
-        }, 70L)
+            if (!wasActive && nowActive) {
+                PcModeInputEngine.dispatchNativeKeyEvent(
+                    geckoView = gv,
+                    action = KeyEvent.ACTION_DOWN,
+                    keyCode = keyCode,
+                    metaState = next.toAndroidMetaState()
+                )
+            } else if (wasActive && !nowActive) {
+                PcModeInputEngine.dispatchNativeKeyEvent(
+                    geckoView = gv,
+                    action = KeyEvent.ACTION_UP,
+                    keyCode = keyCode,
+                    metaState = next.toAndroidMetaState()
+                )
+            }
+        }
     }
 
-    fun closeAndRelockSoftKeyboard() {
-        isManualKeyboardOpen = false
-        sawImeVisibleDuringManualSession = false
-        GeckoPcModeBridge.lockWebKeyboard()
-        hideSoftKeyboardStrictly()
+    fun handleVirtualCapsLockToggle() {
+        val next = pcKeyboardModifiers.toggleCapsLock()
+        pcKeyboardModifiers = next
+        val gv = if (showWebContent) attachedGeckoView else null
+        if (gv != null) {
+            PcModeInputEngine.dispatchNativeKeyTap(
+                geckoView = gv,
+                keyCode = KeyEvent.KEYCODE_CAPS_LOCK,
+                metaState = next.toAndroidMetaState()
+            )
+        }
     }
 
-    // Ensure WebExtension PC Mode bridge + window soft-input suppression stay synced
+    // Permanent ZERO System Keyboard (IME) enforcement + WebExtension PC Mode bridge sync
     DisposableEffect(hostActivity) {
         val window = hostActivity?.window
         val previousSoftInputMode = window?.attributes?.softInputMode
@@ -317,12 +369,14 @@ fun UbuntuDesktopShell(
             WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
                 WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
         )
+        hideSoftKeyboardStrictly()
         GeckoPcModeBridge.syncWithRuntime(
             runtime = GeckoRuntimeProvider.getRuntimeOrNull(),
             enabled = true,
             isKeyboardUnlocked = false
         )
         onDispose {
+            releaseModifierKeyEvents(pcKeyboardModifiers, PcKeyboardModifierState())
             GeckoPcModeBridge.lockWebKeyboard()
             GeckoPcModeBridge.syncWithRuntime(
                 runtime = GeckoRuntimeProvider.getRuntimeOrNull(),
@@ -335,79 +389,24 @@ fun UbuntuDesktopShell(
         }
     }
 
-    // Real-time Android IME visibility guard:
-    // 1. If the system keyboard attempts to open while manual keyboard is locked -> immediately suppress it.
-    // 2. If user dismisses the manually opened keyboard -> immediately re-lock auto-keyboard across all frames.
+    // Real-time Android IME visibility guard: NEVER allow system soft keyboard to stay visible in PC Mode
     val imeBottomPx = WindowInsets.ime.getBottom(density)
     val isImeCurrentlyVisible = imeBottomPx > 0
-    LaunchedEffect(isImeCurrentlyVisible, isManualKeyboardOpen) {
-        if (!isManualKeyboardOpen) {
-            if (isImeCurrentlyVisible) {
-                hideSoftKeyboardStrictly()
-            }
-        } else {
-            if (isImeCurrentlyVisible) {
-                sawImeVisibleDuringManualSession = true
-            } else if (sawImeVisibleDuringManualSession) {
-                closeAndRelockSoftKeyboard()
-            }
-        }
-    }
-
-    // Suppress soft keyboard immediately when Compose inputs gain focus in manual-locked mode
-    LaunchedEffect(isOmniboxFocused, isHomeSearchFocused, isManualKeyboardOpen) {
-        if (!isManualKeyboardOpen && (isOmniboxFocused || isHomeSearchFocused)) {
+    LaunchedEffect(isImeCurrentlyVisible) {
+        if (isImeCurrentlyVisible) {
             hideSoftKeyboardStrictly()
         }
     }
 
-    // Re-lock Android IME if the focused webpage input blurs and content.js re-locks itself
-    LaunchedEffect(keyboardRelockedCounter) {
-        if (keyboardRelockedCounter > 0 && isManualKeyboardOpen) {
-            isManualKeyboardOpen = false
-            sawImeVisibleDuringManualSession = false
+    LaunchedEffect(isOmniboxFocused, isHomeSearchFocused) {
+        if (isOmniboxFocused || isHomeSearchFocused) {
             hideSoftKeyboardStrictly()
         }
     }
 
-    // Sync sticky Ctrl/Alt/Shift modifier states to WebExtension so mobile keyboard inherits them
-    LaunchedEffect(stickyModifiers) {
-        GeckoPcModeBridge.syncStickyModifiers(stickyModifiers)
-    }
-
-    // When a mobile keyboard press consumes an armed (non-locked) sticky modifier in content.js,
-    // reset the highlighted keycap on the PC Shortcut Keypad immediately
-    LaunchedEffect(stickyConsumedCounter) {
-        if (stickyConsumedCounter > 0) {
-            stickyModifiers = stickyModifiers.consumeArmed()
-        }
-    }
-
-    fun dispatchPcKeypadHardwareKey(spec: PcHardwareKeySpec) {
-        val effectiveCtrl = spec.ctrlKey || stickyModifiers.ctrl.isActive
-        val effectiveAlt = spec.altKey || stickyModifiers.alt.isActive
-        val effectiveShift = spec.shiftKey || stickyModifiers.shift.isActive
-        val effectiveMeta = spec.metaKey
-
-        GeckoPcModeBridge.dispatchPcHardwareKey(
-            spec = spec,
-            ctrlKey = effectiveCtrl,
-            altKey = effectiveAlt,
-            shiftKey = effectiveShift,
-            metaKey = effectiveMeta
-        )
-
-        // Bridge system clipboard natively for Ctrl+C / Ctrl+V inside GeckoView
-        val gv = if (showWebContent) attachedGeckoView else null
-        if (gv != null && spec.useNativeClipboardBridge && effectiveCtrl &&
-            (spec.androidKeyCode == KeyEvent.KEYCODE_C || spec.androidKeyCode == KeyEvent.KEYCODE_V)
-        ) {
-            PcModeInputEngine.dispatchCtrlShortcutToGecko(gv, spec.androidKeyCode)
-        }
-
-        if (stickyModifiers.hasAnyActive) {
-            stickyModifiers = stickyModifiers.consumeArmed()
-        }
+    // Sync active keyboard modifiers to WebExtension bridge
+    LaunchedEffect(pcKeyboardModifiers) {
+        GeckoPcModeBridge.syncStickyModifiers(pcKeyboardModifiers.toStickyModifiersState())
     }
 
     SideEffect {
@@ -416,6 +415,10 @@ fun UbuntuDesktopShell(
             newSensitivity = cursorSensitivity,
             newCursorSizePx = cursorSizePx
         )
+        cursorEngine.syncActiveMetaState(pcKeyboardModifiers.toAndroidMetaState())
+        cursorEngine.onMouseActionConsumedStickyModifiers = {
+            consumeStickyModifiersAndSync()
+        }
         cursorEngine.syncWebCursorType(if (showWebContent) webCursorType else PcCursorType.DEFAULT)
         cursorEngine.syncHostTargets(
             rootView = rootView,
@@ -506,7 +509,7 @@ fun UbuntuDesktopShell(
     fun submitQuery(raw: String) {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return
-        closeAndRelockSoftKeyboard()
+        hideSoftKeyboardStrictly()
         focusManager.clearFocus()
         isOmniboxFocused = false
         isHomeSearchFocused = false
@@ -516,13 +519,71 @@ fun UbuntuDesktopShell(
         onSubmitUrl(trimmed)
     }
 
+    fun handleVirtualKeyDown(spec: PcVirtualKeySpec, repeatCount: Int) {
+        val composeFieldFocused = isOmniboxFocused || isHomeSearchFocused
+        if (composeFieldFocused) {
+            when (
+                val edit = PcComposeTextBridge.applyKeyToText(
+                    currentText = omniboxText,
+                    spec = spec,
+                    modifiers = pcKeyboardModifiers,
+                    clipboardText = readClipboardText(context)
+                )
+            ) {
+                is PcComposeTextBridge.TextEditResult.Updated -> omniboxText = edit.newText
+                PcComposeTextBridge.TextEditResult.Submit -> submitQuery(omniboxText)
+                PcComposeTextBridge.TextEditResult.DismissFocus -> {
+                    focusManager.clearFocus()
+                    isOmniboxFocused = false
+                    isHomeSearchFocused = false
+                }
+                PcComposeTextBridge.TextEditResult.NoOp -> Unit
+            }
+            return
+        }
+
+        if (spec.id == "space") {
+            isSpaceHeld = true
+        }
+        val gv = if (showWebContent) attachedGeckoView else null
+        if (gv != null) {
+            PcModeInputEngine.dispatchNativeKeyEvent(
+                geckoView = gv,
+                action = KeyEvent.ACTION_DOWN,
+                keyCode = spec.androidKeyCode,
+                metaState = pcKeyboardModifiers.toAndroidMetaState(),
+                repeatCount = repeatCount
+            )
+        }
+    }
+
+    fun handleVirtualKeyUp(spec: PcVirtualKeySpec) {
+        if (spec.id == "space") {
+            isSpaceHeld = false
+        }
+        val composeFieldFocused = isOmniboxFocused || isHomeSearchFocused
+        if (!composeFieldFocused) {
+            val gv = if (showWebContent) attachedGeckoView else null
+            if (gv != null) {
+                PcModeInputEngine.dispatchNativeKeyEvent(
+                    geckoView = gv,
+                    action = KeyEvent.ACTION_UP,
+                    keyCode = spec.androidKeyCode,
+                    metaState = pcKeyboardModifiers.toAndroidMetaState(),
+                    repeatCount = 0
+                )
+            }
+        }
+        consumeStickyModifiersAndSync()
+    }
+
     BackHandler {
         when {
-            isManualKeyboardOpen -> closeAndRelockSoftKeyboard()
+            cursorEngine.isDragLocked -> cursorEngine.releaseDragLock()
             cursorEngine.isDragging -> cursorEngine.cancelDrag()
+            isVirtualKeyboardOpen -> isVirtualKeyboardOpen = false
             isContextMenuOpen -> isContextMenuOpen = false
             isFloatingBallMenuOpen -> isFloatingBallMenuOpen = false
-            isPcKeypadOpen -> isPcKeypadOpen = false
             isHamburgerMenuOpen -> isHamburgerMenuOpen = false
             activeModal != DesktopModalType.NONE -> activeModal = DesktopModalType.NONE
             isUrlLongPressSheetOpen -> isUrlLongPressSheetOpen = false
@@ -533,50 +594,55 @@ fun UbuntuDesktopShell(
         }
     }
 
-    CompositionLocalProvider(LocalCursorEngine provides cursorEngine) {
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(Color(0xFF141722), Color(0xFF0E111A), Color(0xFF0B0D14))
-                    )
-                )
-                .onGloballyPositioned { coords ->
-                    rootWindowPos = coords.positionInWindow()
-                }
-                .testTag("pc_mode_desktop_shell")
-        ) {
-            val containerWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(8f)
-            val containerHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(8f)
-
-            SideEffect {
-                cursorEngine.updateViewportBounds(containerWidthPx, containerHeightPx)
-            }
-
-            // Full-Screen Advance Mode Gesture Capture Layer on PointerEventPass.Initial
-            Box(
+    // InterceptPlatformTextInput guarantees ZERO Android soft keyboard popup across every Compose
+    // text field in PC Mode while preserving full focus and cursor blinking.
+    InterceptPlatformTextInput(
+        interceptor = { _, _ -> awaitCancellation() }
+    ) {
+        CompositionLocalProvider(LocalCursorEngine provides cursorEngine) {
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(pointerMode, isUrlLongPressSheetOpen, advanceRecognizer) {
-                        if (pointerMode != PcPointerMode.ADVANCE || isUrlLongPressSheetOpen) {
-                            return@pointerInput
-                        }
-                        awaitEachGesture {
-                            val firstEvent = awaitPointerEvent(PointerEventPass.Initial)
-                            if (SyntheticPointerDispatch.isActive) return@awaitEachGesture
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color(0xFF141722), Color(0xFF0E111A), Color(0xFF0B0D14))
+                        )
+                    )
+                    .onGloballyPositioned { coords ->
+                        rootWindowPos = coords.positionInWindow()
+                    }
+                    .testTag("pc_mode_desktop_shell")
+            ) {
+                val containerWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(8f)
+                val containerHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(8f)
 
-                            val firstTouchChanges = firstEvent.changes.filter { it.type == PointerType.Touch }
-                            if (firstTouchChanges.none { it.pressed }) return@awaitEachGesture
+                SideEffect {
+                    cursorEngine.updateViewportBounds(containerWidthPx, containerHeightPx)
+                }
 
-                            // Direct Finger Touch Exclusion: NEVER intercept real finger touches aimed at the
-                            // Veyra Floating Ball or its open Floating Menu so direct finger control always works!
-                            val firstDownPos = firstTouchChanges.firstOrNull { it.pressed }?.position
-                            if (latestFloatingBallMenuOpen ||
-                                (firstDownPos != null && cursorEngine.isPointOverFloatingBallOrMenu(firstDownPos))
-                            ) {
-                                return@awaitEachGesture
+                // Full-Screen Advance Mode Gesture Capture Layer on PointerEventPass.Initial
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(pointerMode, isUrlLongPressSheetOpen, advanceRecognizer) {
+                            if (pointerMode != PcPointerMode.ADVANCE || isUrlLongPressSheetOpen) {
+                                return@pointerInput
                             }
+                            awaitEachGesture {
+                                val firstEvent = awaitPointerEvent(PointerEventPass.Initial)
+                                if (SyntheticPointerDispatch.isActive) return@awaitEachGesture
+
+                                val firstTouchChanges = firstEvent.changes.filter { it.type == PointerType.Touch }
+                                if (firstTouchChanges.none { it.pressed }) return@awaitEachGesture
+
+                                // Direct Finger Touch Exclusion: NEVER intercept physical finger touches aimed at
+                                // the Virtual PC Keyboard, Floating Mouse Rail, or Veyra Floating Ball / Menu!
+                                val firstDownPos = firstTouchChanges.firstOrNull { it.pressed }?.position
+                                if (latestFloatingBallMenuOpen ||
+                                    (firstDownPos != null && cursorEngine.isPointOverDirectTouchOverlay(firstDownPos))
+                                ) {
+                                    return@awaitEachGesture
+                                }
 
                             firstTouchChanges.forEach { it.consume() }
                             val firstPressed = firstTouchChanges
@@ -612,6 +678,7 @@ fun UbuntuDesktopShell(
                         omniboxFocusRequester = omniboxFocusRequester,
                         isBookmarked = isBookmarked,
                         isHamburgerMenuOpen = isHamburgerMenuOpen,
+                        isVirtualKeyboardOpen = isVirtualKeyboardOpen,
                         pointerMode = pointerMode,
                         isNetworkOnline = isNetworkOnline,
                         batteryPercent = batteryPercent,
@@ -644,6 +711,9 @@ fun UbuntuDesktopShell(
                             } else {
                                 DesktopModalType.TABS
                             }
+                        },
+                        onToggleVirtualKeyboard = {
+                            isVirtualKeyboardOpen = !isVirtualKeyboardOpen
                         },
                         onOpenMouseSettings = {
                             isHamburgerMenuOpen = false
@@ -684,7 +754,8 @@ fun UbuntuDesktopShell(
                                         .fillMaxSize()
                                         .testTag("pc_mode_geckoview_surface"),
                                     factory = { ctx ->
-                                        GeckoView(ctx).also { gv ->
+                                        PcModeGeckoView(ctx).also { gv ->
+                                            gv.suppressSystemIme = true
                                             attachedGeckoView = gv
                                             gv.setOnTouchListener { _, ev ->
                                                 if (SyntheticPointerDispatch.isActive) {
@@ -702,7 +773,7 @@ fun UbuntuDesktopShell(
                                                 }
                                             }
                                             gv.setOnGenericMotionListener { _, ev ->
-                                                // Block Ctrl+Scroll / Meta+Scroll zooming in PC Mode
+                                                // Block hardware Ctrl+Scroll zoom unless dispatched by our virtual mouse
                                                 !SyntheticPointerDispatch.isActive &&
                                                     ev.action == MotionEvent.ACTION_SCROLL &&
                                                     (ev.metaState and (KeyEvent.META_CTRL_ON or KeyEvent.META_META_ON)) != 0
@@ -712,6 +783,7 @@ fun UbuntuDesktopShell(
                                         }
                                     },
                                     update = { gv ->
+                                        gv.suppressSystemIme = true
                                         attachedGeckoView = gv
                                         gv.setOnTouchListener { _, ev ->
                                             if (SyntheticPointerDispatch.isActive) {
@@ -1019,30 +1091,55 @@ fun UbuntuDesktopShell(
                     )
                 }
 
-                // 7. FLOATING DRAGGABLE PC SHORTCUT KEYPAD OVERLAY (zIndex = 99965f — below Floating Ball)
-                PcShortcutKeypadOverlay(
-                    visible = isPcKeypadOpen,
+                // 7. MOVABLE ONE-HAND FLOATING MOUSE RAIL (zIndex = 99920f — L/R/M Click, Drag-Lock, Scroll Strip)
+                VirtualMouseRailOverlay(
+                    visible = isMouseRailOpen,
+                    cursorEngine = cursorEngine,
+                    pointerMode = pointerMode,
+                    sensitivity = cursorSensitivity,
+                    isVirtualKeyboardOpen = isVirtualKeyboardOpen,
                     containerWidthPx = containerWidthPx,
                     containerHeightPx = containerHeightPx,
-                    stickyModifiers = stickyModifiers,
-                    onModifierTap = { modKey ->
-                        stickyModifiers = stickyModifiers.onModifierTapped(
-                            key = modKey,
-                            nowMs = SystemClock.uptimeMillis()
-                        )
+                    onOpenContextMenu = {
+                        isHamburgerMenuOpen = false
+                        isContextMenuOpen = !isContextMenuOpen
                     },
-                    onHardwareKeyPress = ::dispatchPcKeypadHardwareKey,
-                    onClose = { isPcKeypadOpen = false }
+                    onSensitivityChanged = onCursorSensitivityChanged,
+                    onToggleTrackpadVsDirectTouch = {
+                        val next = when (pointerMode) {
+                            PcPointerMode.NORMAL -> PcPointerMode.ADVANCE
+                            PcPointerMode.ADVANCE -> PcPointerMode.CLASSIC
+                            PcPointerMode.CLASSIC -> PcPointerMode.NORMAL
+                        }
+                        onSelectPointerMode(next)
+                    },
+                    onToggleVirtualKeyboard = {
+                        isVirtualKeyboardOpen = !isVirtualKeyboardOpen
+                    },
+                    onDismiss = { isMouseRailOpen = false }
                 )
 
-                // 8. VEYRA DRAGGABLE FLOATING ACTION BALL & INWARD MENU (zIndex = 99980f)
+                // 8. FULL 75% FLOATING / DOCKABLE IN-APP VIRTUAL PC KEYBOARD (zIndex = 99965f — Replaces Old Extra Keys & System IME!)
+                VirtualPcKeyboardView(
+                    visible = isVirtualKeyboardOpen,
+                    containerWidthPx = containerWidthPx,
+                    containerHeightPx = containerHeightPx,
+                    modifierState = pcKeyboardModifiers,
+                    isSpaceHeld = isSpaceHeld,
+                    onModifierTap = ::handleVirtualModifierTap,
+                    onToggleCapsLock = ::handleVirtualCapsLockToggle,
+                    onKeyDown = ::handleVirtualKeyDown,
+                    onKeyUp = ::handleVirtualKeyUp,
+                    onClose = { isVirtualKeyboardOpen = false }
+                )
+
+                // 9. VEYRA DRAGGABLE FLOATING ACTION BALL & INWARD MENU (zIndex = 100100f — Direct Finger Touch Only)
                 VeyraFloatingActionBallOverlay(
                     containerWidthPx = containerWidthPx,
                     containerHeightPx = containerHeightPx,
                     isMenuOpen = isFloatingBallMenuOpen,
-                    isManualKeyboardOpen = isManualKeyboardOpen,
-                    isPcKeypadOpen = isPcKeypadOpen,
-                    hasFocusedTextInput = hasFocusedWebInput || isOmniboxFocused || isHomeSearchFocused,
+                    isVirtualKeyboardOpen = isVirtualKeyboardOpen,
+                    isMouseRailOpen = isMouseRailOpen,
                     pointerMode = pointerMode,
                     onMenuOpenChanged = { open ->
                         if (open) {
@@ -1051,15 +1148,11 @@ fun UbuntuDesktopShell(
                         }
                         isFloatingBallMenuOpen = open
                     },
-                    onToggleManualKeyboard = {
-                        if (isManualKeyboardOpen) {
-                            closeAndRelockSoftKeyboard()
-                        } else {
-                            openSoftKeyboardManually()
-                        }
+                    onToggleVirtualKeyboard = {
+                        isVirtualKeyboardOpen = !isVirtualKeyboardOpen
                     },
-                    onTogglePcKeypad = {
-                        isPcKeypadOpen = !isPcKeypadOpen
+                    onToggleMouseRail = {
+                        isMouseRailOpen = !isMouseRailOpen
                     },
                     onCyclePointerMode = {
                         val next = when (pointerMode) {
@@ -1077,13 +1170,14 @@ fun UbuntuDesktopShell(
                     onRequestExitPcMode = onRequestExitPcMode
                 )
 
-                // 9. HARDWARE-ACCELERATED 60FPS MULTI-STATE VIRTUAL MOUSE CURSOR (zIndex = 2147483647f — ALWAYS TOPMOST!)
+                // 10. HARDWARE-ACCELERATED 60–120FPS MULTI-STATE VIRTUAL MOUSE CURSOR (zIndex = 100000f)
                 VirtualMouseCursorOverlay(
                     cursorEngine = cursorEngine,
                     visible = pointerMode != PcPointerMode.NORMAL
                 )
             }
         }
+    }
     }
 
     if (isUrlLongPressSheetOpen && !currentTab?.url.isNullOrBlank()) {
