@@ -313,14 +313,19 @@ fun BrowserScreen(
                 factory = { ctx ->
                     GeckoView(ctx).also { gv ->
                         GeckoViewAuthConfigurator.configureForAuthAndAutofill(gv, ctx)
+                        gv.tag = tab.id
                         onAttachGeckoView(tab.id, gv)
                     }
                 },
                 update = { gv ->
-                    GeckoViewAuthConfigurator.configureForAuthAndAutofill(gv, context)
-                    onAttachGeckoView(tab.id, gv)
+                    if (gv.tag != tab.id || gv.session == null) {
+                        GeckoViewAuthConfigurator.configureForAuthAndAutofill(gv, context)
+                        gv.tag = tab.id
+                        onAttachGeckoView(tab.id, gv)
+                    }
                 },
                 onRelease = { gv ->
+                    gv.tag = null
                     GeckoViewAuthConfigurator.clearActivityContextDelegate(gv)
                     onDetachGeckoView(gv)
                 }

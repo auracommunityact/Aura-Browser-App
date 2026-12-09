@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -32,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
@@ -73,6 +75,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -201,89 +204,92 @@ fun DesktopBrowserTopChrome(
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 tabs.forEach { tab ->
-                    val isSelected = tab.id == activeTab?.id
-                    val domainKey = FaviconDomainKey.normalize(tab.url)
-                    val tabShape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)
-                    Row(
-                        modifier = Modifier
-                            .widthIn(min = 108.dp, max = 186.dp)
-                            .height(31.dp)
-                            .clip(tabShape)
-                            .background(
-                                if (isSelected) Win12AcrylicToolbarBg
-                                else Color.White.copy(alpha = 0.045f)
+                    key(tab.id) {
+                        val isSelected = tab.id == activeTab?.id
+                        val domainKey = FaviconDomainKey.normalize(tab.url)
+                        val tabShape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)
+                        Row(
+                            modifier = Modifier
+                                .widthIn(min = 108.dp, max = 186.dp)
+                                .height(31.dp)
+                                .clip(tabShape)
+                                .background(
+                                    if (isSelected) Win12AcrylicToolbarBg
+                                    else Color.White.copy(alpha = 0.045f)
+                                )
+                                .pcCursorHoverHighlight(
+                                    hoverColor = if (isSelected) Color.Transparent else Color.White.copy(alpha = 0.11f),
+                                    shape = tabShape
+                                )
+                                .then(
+                                    if (isSelected) {
+                                        Modifier.border(
+                                            width = 1.dp,
+                                            color = Win12AccentBlue.copy(alpha = 0.36f),
+                                            shape = tabShape
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .clickable { onSelectTab(tab.id) }
+                                .padding(horizontal = 8.dp)
+                                .testTag("pc_window_tab_${tab.id}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (tab.url.isNotBlank() && !tab.isHomePage) {
+                                VeyraFaviconIcon(
+                                    siteUrl = tab.url,
+                                    siteTitle = tab.title,
+                                    faviconState = domainKey?.let { faviconStates[it] },
+                                    size = 14.dp,
+                                    iconPadding = 1.dp,
+                                    cornerRadius = 3.dp
+                                )
+                            } else {
+                                VeyraLogoMark(size = 14.dp, cornerRadius = 3.dp, showBorder = false)
+                            }
+                            Text(
+                                text = tab.title.ifBlank { "New Tab" },
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                ),
+                                color = when {
+                                    isSelected -> Color.White
+                                    tab.isSuspended -> Color.White.copy(alpha = 0.48f)
+                                    else -> Color.White.copy(alpha = 0.76f)
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
-                            .then(
-                                if (!isSelected) {
-                                    Modifier.pcCursorHoverHighlight(
-                                        hoverColor = Color.White.copy(alpha = 0.11f),
-                                        shape = tabShape
-                                    )
-                                } else {
-                                    Modifier.border(
-                                        width = 1.dp,
-                                        color = Win12AccentBlue.copy(alpha = 0.36f),
-                                        shape = tabShape
-                                    )
-                                }
-                            )
-                            .clickable { onSelectTab(tab.id) }
-                            .padding(horizontal = 8.dp)
-                            .testTag("pc_window_tab_${tab.id}"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (tab.url.isNotBlank() && !tab.isHomePage) {
-                            VeyraFaviconIcon(
-                                siteUrl = tab.url,
-                                siteTitle = tab.title,
-                                faviconState = domainKey?.let { faviconStates[it] },
-                                size = 14.dp,
-                                iconPadding = 1.dp,
-                                cornerRadius = 3.dp
-                            )
-                        } else {
-                            VeyraLogoMark(size = 14.dp, cornerRadius = 3.dp, showBorder = false)
-                        }
-                        Text(
-                            text = tab.title.ifBlank { "New Tab" },
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 11.sp,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
-                            ),
-                            color = when {
-                                isSelected -> Color.White
-                                tab.isSuspended -> Color.White.copy(alpha = 0.48f)
-                                else -> Color.White.copy(alpha = 0.76f)
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        // Smart Memory indicator for frozen background tabs
-                        if (tab.isSuspended && !isSelected) {
+                            // Smart Memory indicator for frozen background tabs
+                            if (tab.isSuspended && !isSelected) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(Win12AccentBlue.copy(alpha = 0.65f))
+                                )
+                            }
                             Box(
                                 modifier = Modifier
-                                    .size(6.dp)
+                                    .size(18.dp)
                                     .clip(CircleShape)
-                                    .background(Win12AccentBlue.copy(alpha = 0.65f))
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(18.dp)
-                                .clip(CircleShape)
-                                .pcCursorHoverHighlight(Color.White.copy(alpha = 0.18f), CircleShape)
-                                .clickable { onCloseTab(tab.id) }
-                                .testTag("pc_window_close_tab_${tab.id}"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Close tab",
-                                tint = Color.White.copy(alpha = 0.72f),
-                                modifier = Modifier.size(11.dp)
-                            )
+                                    .pcCursorHoverHighlight(Color.White.copy(alpha = 0.18f), CircleShape)
+                                    .clickable { onCloseTab(tab.id) }
+                                    .testTag("pc_window_close_tab_${tab.id}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Close tab",
+                                    tint = Color.White.copy(alpha = 0.72f),
+                                    modifier = Modifier.size(11.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1060,12 +1066,17 @@ fun DesktopHamburgerMenuPopup(
                     shadowElevation = 22.dp,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .offset(x = (-10).dp, y = 79.dp)
+                        .padding(top = 79.dp, end = 10.dp, bottom = 12.dp)
                         .width(276.dp)
+                        .heightIn(max = 460.dp)
                         .clickable(enabled = false) {}
                         .testTag("pc_mode_hamburger_menu_popup")
                 ) {
-                    Column(modifier = Modifier.padding(vertical = 6.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .verticalScroll(rememberScrollState())
+                            .padding(vertical = 6.dp)
+                    ) {
                         DesktopDropdownItem(
                             icon = Icons.Default.Add,
                             label = "New Tab",

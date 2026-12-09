@@ -85,14 +85,15 @@ class ExternalMouseDetector(
             updateDevices(emptyList())
             return
         }
+        val deviceIds = runCatching { mgr.inputDeviceIds }.getOrNull() ?: intArrayOf()
         val detected = buildList {
-            for (deviceId in mgr.inputDeviceIds) {
+            for (deviceId in deviceIds) {
                 val device = runCatching { mgr.getInputDevice(deviceId) }.getOrNull() ?: continue
-                if (isPhysicalExternalMouse(device)) {
+                if (runCatching { isPhysicalExternalMouse(device) }.getOrDefault(false)) {
                     val isExt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        device.isExternal
+                        runCatching { device.isExternal }.getOrDefault(false)
                     } else {
-                        !device.isVirtual
+                        runCatching { !device.isVirtual }.getOrDefault(false)
                     }
                     val supportsRel = (device.sources and InputDevice.SOURCE_MOUSE_RELATIVE) ==
                         InputDevice.SOURCE_MOUSE_RELATIVE

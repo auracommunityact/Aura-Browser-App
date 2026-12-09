@@ -195,7 +195,10 @@ class CursorEngineController(
         cursorType: PcCursorType,
         layer: CursorUiLayer = CursorUiLayer.BASE_CONTENT
     ) {
-        composeCursorZones[zoneId] = ComposeCursorZoneEntry(rect, cursorType, layer)
+        val next = ComposeCursorZoneEntry(rect, cursorType, layer)
+        if (composeCursorZones[zoneId] != next) {
+            composeCursorZones[zoneId] = next
+        }
     }
 
     fun removeComposeCursorZone(zoneId: Int) {
@@ -203,17 +206,28 @@ class CursorEngineController(
     }
 
     fun updateFloatingBallBounds(ballRect: Rect?, menuRect: Rect?, menuOpen: Boolean) {
-        floatingBallRect = ballRect
-        floatingBallMenuRect = if (menuOpen) menuRect else null
-        isFloatingBallMenuOpen = menuOpen
+        val effectiveMenuRect = if (menuOpen) menuRect else null
+        if (floatingBallRect != ballRect) {
+            floatingBallRect = ballRect
+        }
+        if (floatingBallMenuRect != effectiveMenuRect) {
+            floatingBallMenuRect = effectiveMenuRect
+        }
+        if (isFloatingBallMenuOpen != menuOpen) {
+            isFloatingBallMenuOpen = menuOpen
+        }
     }
 
     fun updateVirtualKeyboardBounds(rect: Rect?) {
-        virtualKeyboardRect = rect
+        if (virtualKeyboardRect != rect) {
+            virtualKeyboardRect = rect
+        }
     }
 
     fun updateMouseRailBounds(rect: Rect?) {
-        mouseRailRect = rect
+        if (mouseRailRect != rect) {
+            mouseRailRect = rect
+        }
     }
 
     fun isPointOverFloatingBall(point: Offset): Boolean {
@@ -273,12 +287,27 @@ class CursorEngineController(
             PcModeInputEngine.endContinuousScroll()
             mode = newMode
         }
-        sensitivity = newSensitivity.coerceIn(PcModeStore.MIN_SENSITIVITY, PcModeStore.MAX_SENSITIVITY)
-        pointerSpeed = newPointerSpeed.coerceIn(PcModeStore.MIN_POINTER_SPEED, PcModeStore.MAX_POINTER_SPEED)
-        cursorSizePx = newCursorSizePx.coerceIn(
+        val clampedSensitivity = newSensitivity.coerceIn(
+            PcModeStore.MIN_SENSITIVITY,
+            PcModeStore.MAX_SENSITIVITY
+        )
+        if (sensitivity != clampedSensitivity) {
+            sensitivity = clampedSensitivity
+        }
+        val clampedSpeed = newPointerSpeed.coerceIn(
+            PcModeStore.MIN_POINTER_SPEED,
+            PcModeStore.MAX_POINTER_SPEED
+        )
+        if (pointerSpeed != clampedSpeed) {
+            pointerSpeed = clampedSpeed
+        }
+        val clampedSize = newCursorSizePx.coerceIn(
             PcModeStore.MIN_CURSOR_SIZE_PX,
             PcModeStore.MAX_CURSOR_SIZE_PX
         )
+        if (cursorSizePx != clampedSize) {
+            cursorSizePx = clampedSize
+        }
     }
 
     fun isHoveringRect(
@@ -321,8 +350,12 @@ class CursorEngineController(
     fun updateViewportBounds(widthPx: Float, heightPx: Float) {
         val safeW = widthPx.coerceAtLeast(8f)
         val safeH = heightPx.coerceAtLeast(8f)
-        viewportWidthPx = safeW
-        viewportHeightPx = safeH
+        if (viewportWidthPx != safeW) {
+            viewportWidthPx = safeW
+        }
+        if (viewportHeightPx != safeH) {
+            viewportHeightPx = safeH
+        }
         PcModeInputEngine.configureFullScreenTouchpadMapping(
             enabled = directGeckoNormalizedMapping,
             surfaceWidthPx = safeW,
@@ -332,7 +365,10 @@ class CursorEngineController(
             pos = clampPosition(Offset(safeW * 0.48f, safeH * 0.44f), safeW, safeH)
             initializedBounds = true
         } else {
-            pos = clampPosition(pos, safeW, safeH)
+            val clamped = clampPosition(pos, safeW, safeH)
+            if (pos != clamped) {
+                pos = clamped
+            }
         }
     }
 
@@ -692,6 +728,7 @@ fun Modifier.pcCursorHoverHighlight(
     }
     return this
         .onGloballyPositioned { coords ->
+            if (!coords.isAttached) return@onGloballyPositioned
             val p = coords.positionInRoot()
             val rect = Rect(
                 left = p.x,
@@ -699,7 +736,9 @@ fun Modifier.pcCursorHoverHighlight(
                 right = p.x + coords.size.width,
                 bottom = p.y + coords.size.height
             )
-            rectBounds = rect
+            if (rectBounds != rect) {
+                rectBounds = rect
+            }
             engine.updateComposeCursorZone(zoneId, rect, cursorType, layer)
         }
         .then(
@@ -724,6 +763,7 @@ fun Modifier.pcCursorZone(
     }
 
     return this.onGloballyPositioned { coords ->
+        if (!coords.isAttached) return@onGloballyPositioned
         val p = coords.positionInRoot()
         val rect = Rect(
             left = p.x,

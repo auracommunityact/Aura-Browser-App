@@ -184,14 +184,17 @@ object DesktopSpoofInjector {
         }
         val targetUaOverride = if (isDesktopMode) DESKTOP_CHROME_USER_AGENT else null
 
-        if (session.settings.userAgentMode != targetUaMode) {
-            session.settings.userAgentMode = targetUaMode
-        }
-        if (session.settings.viewportMode != targetViewportMode) {
-            session.settings.viewportMode = targetViewportMode
-        }
-        if (session.settings.userAgentOverride != targetUaOverride) {
-            session.settings.userAgentOverride = targetUaOverride
+        runCatching {
+            val settings = session.settings
+            if (settings.userAgentMode != targetUaMode) {
+                settings.userAgentMode = targetUaMode
+            }
+            if (settings.viewportMode != targetViewportMode) {
+                settings.viewportMode = targetViewportMode
+            }
+            if (settings.userAgentOverride != targetUaOverride) {
+                settings.userAgentOverride = targetUaOverride
+            }
         }
     }
 }

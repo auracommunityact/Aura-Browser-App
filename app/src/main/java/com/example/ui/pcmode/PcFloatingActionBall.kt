@@ -695,9 +695,11 @@ fun VeyraFloatingActionBallOverlay(
                                 }
                                 if (didDrag) {
                                     change.consume()
+                                    val dragMaxX = (containerWidthPx - ballSizePx).coerceAtLeast(0f)
+                                    val dragMaxY = (containerHeightPx - ballSizePx).coerceAtLeast(0f)
                                     currentPos = Offset(
-                                        x = (currentPos.x + delta.x).coerceIn(0f, containerWidthPx - ballSizePx),
-                                        y = (currentPos.y + delta.y).coerceIn(0f, containerHeightPx - ballSizePx)
+                                        x = (currentPos.x + delta.x).coerceIn(0f, dragMaxX),
+                                        y = (currentPos.y + delta.y).coerceIn(0f, dragMaxY)
                                     )
                                     scope.launch { ballAnim.snapTo(currentPos) }
                                 }

@@ -387,21 +387,29 @@ class TabManager(
             runOnMainThread { attachSessionToView(tabId, geckoView) }
             return true
         }
+        val previousActiveView = activeGeckoViewRef?.get()
         registerActiveGeckoView(geckoView)
         val session = getOrCreateSession(tabId) ?: return false
         return try {
             val previousOwner = sessionViewOwners[tabId]?.get()
             if (previousOwner != null && previousOwner !== geckoView && previousOwner.session === session) {
-                previousOwner.releaseSession()
+                runCatching { previousOwner.releaseSession() }
+            }
+            if (previousActiveView != null &&
+                previousActiveView !== geckoView &&
+                previousActiveView !== previousOwner &&
+                previousActiveView.session === session
+            ) {
+                runCatching { previousActiveView.releaseSession() }
             }
             if (geckoView.session !== session) {
                 if (geckoView.session != null) {
-                    geckoView.releaseSession()
+                    runCatching { geckoView.releaseSession() }
                 }
                 geckoView.setSession(session)
             }
             sessionViewOwners[tabId] = WeakReference(geckoView)
-            session.setActive(true)
+            runCatching { session.setActive(true) }
             true
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to attach GeckoSession to GeckoView for tab $tabId", t)
@@ -473,8 +481,10 @@ class TabManager(
             GeckoRuntimeProvider.applyPreferences(currentPreferences)
             val targetDesktop = enabled || currentPreferences.desktopModeDefault
             _tabs.update { list -> list.map { it.copy(isDesktopMode = targetDesktop) } }
-            sessions.forEach { (_, session) ->
-                AuraGeckoSessionFactory.applyDesktopMode(session, targetDesktop)
+            sessions.values.toList().forEach { session ->
+                runCatching {
+                    AuraGeckoSessionFactory.applyDesktopMode(session, targetDesktop)
+                }
             }
             if (reloadActiveWebTab) {
                 val active = getActiveTab()
@@ -484,11 +494,13 @@ class TabManager(
                         val rewritten = if (enabled) {
                             DesktopSpoofInjector.rewriteMobileSubdomainToDesktop(active.url)
                         } else null
-                        if (rewritten != null && rewritten != active.url) {
-                            activeSession.loadUri(rewritten)
-                        } else {
-                            // Reload preserves full session back/forward browsing history!
-                            activeSession.reload()
+                        runCatching {
+                            if (rewritten != null && rewritten != active.url) {
+                                activeSession.loadUri(rewritten)
+                            } else {
+                                // Reload preserves full session back/forward browsing history!
+                                activeSession.reload()
+                            }
                         }
                     }
                 }

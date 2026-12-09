@@ -509,22 +509,30 @@ fun FullScreenVirtualTouchpadOverlay(
     // Unlock both Portrait & Landscape orientations while Full-Screen Touchpad is active,
     // keep immersive system bars hidden, and restore exact previous orientation on exit.
     DisposableEffect(hostActivity, rootView) {
-        val previousOrientation = hostActivity?.requestedOrientation
-        hostActivity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
-        hostActivity?.window?.let { win ->
+        val previousOrientation = runCatching { hostActivity?.requestedOrientation }.getOrNull()
+        if (hostActivity != null && !hostActivity.isFinishing && !hostActivity.isDestroyed) {
             runCatching {
-                val controller = WindowCompat.getInsetsController(win, win.decorView)
-                controller.systemBarsBehavior =
-                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                controller.hide(WindowInsetsCompat.Type.systemBars())
+                hostActivity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+            }
+            hostActivity.window?.let { win ->
+                runCatching {
+                    val controller = WindowCompat.getInsetsController(win, win.decorView)
+                    controller.systemBarsBehavior =
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    controller.hide(WindowInsetsCompat.Type.systemBars())
+                }
             }
         }
         onDispose {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 runCatching { rootView.systemGestureExclusionRects = emptyList() }
             }
-            if (hostActivity != null && previousOrientation != null) {
-                hostActivity.requestedOrientation = previousOrientation
+            if (hostActivity != null && previousOrientation != null &&
+                !hostActivity.isFinishing && !hostActivity.isDestroyed
+            ) {
+                runCatching {
+                    hostActivity.requestedOrientation = previousOrientation
+                }
             }
         }
     }
@@ -598,6 +606,8 @@ fun FullScreenVirtualTouchpadOverlay(
 
     val edgeStripWidthPx = with(density) { 40.dp.toPx() }.roundToInt()
     val maxAndroidEdgeExclusionHeightPx = with(density) { 200.dp.toPx() }.roundToInt()
+    var lastExclusionW by remember { mutableIntStateOf(-1) }
+    var lastExclusionH by remember { mutableIntStateOf(-1) }
 
     BoxWithConstraints(
         modifier = modifier
@@ -613,11 +623,14 @@ fun FullScreenVirtualTouchpadOverlay(
                 )
             )
             .onGloballyPositioned { coords ->
+                if (!coords.isAttached) return@onGloballyPositioned
                 // Prevent accidental Android edge-back gestures within Android's permitted 200dp edge cap
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     val w = coords.size.width
                     val h = coords.size.height
-                    if (w > 0 && h > 0) {
+                    if (w > 0 && h > 0 && (w != lastExclusionW || h != lastExclusionH)) {
+                        lastExclusionW = w
+                        lastExclusionH = h
                         val exclH = minOf(h, maxAndroidEdgeExclusionHeightPx)
                         val topY = ((h - exclH) / 2).coerceAtLeast(0)
                         val bottomY = (topY + exclH).coerceAtMost(h)

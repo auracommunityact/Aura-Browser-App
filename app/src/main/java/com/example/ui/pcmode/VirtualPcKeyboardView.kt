@@ -185,6 +185,7 @@ fun VirtualPcKeyboardView(
                             if (sz.height > 0) measuredH = sz.height
                         }
                         .onGloballyPositioned { coords ->
+                            if (!coords.isAttached) return@onGloballyPositioned
                             val p = coords.positionInRoot()
                             cursorEngine?.updateVirtualKeyboardBounds(
                                 Rect(p.x, p.y, p.x + coords.size.width, p.y + coords.size.height)

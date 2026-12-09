@@ -370,7 +370,10 @@ fun DesktopSettingsModalContent(
                             )
                         }
                         Slider(
-                            value = tpSettings.pointerSpeed,
+                            value = tpSettings.pointerSpeed.coerceIn(
+                                PcModeStore.MIN_POINTER_SPEED,
+                                PcModeStore.MAX_POINTER_SPEED
+                            ),
                             onValueChange = { raw ->
                                 val rounded = (raw * 20f).roundToInt() / 20f
                                 onTouchpadSettingsChanged(tpSettings.copy(pointerSpeed = rounded))
@@ -427,7 +430,10 @@ fun DesktopSettingsModalContent(
                             )
                         }
                         Slider(
-                            value = tpSettings.pointerSensitivity,
+                            value = tpSettings.pointerSensitivity.coerceIn(
+                                PcModeStore.MIN_SENSITIVITY,
+                                PcModeStore.MAX_SENSITIVITY
+                            ),
                             onValueChange = { raw ->
                                 val rounded = (raw * 20f).roundToInt() / 20f
                                 onSensitivityChanged(rounded)
@@ -833,7 +839,7 @@ fun DesktopSettingsModalContent(
                             )
                         }
                         Slider(
-                            value = preferences.pageZoomPercent.toFloat(),
+                            value = preferences.pageZoomPercent.toFloat().coerceIn(75f, 150f),
                             onValueChange = { onPageZoomChanged((it / 5f).roundToInt() * 5) },
                             valueRange = 75f..150f,
                             colors = SliderDefaults.colors(

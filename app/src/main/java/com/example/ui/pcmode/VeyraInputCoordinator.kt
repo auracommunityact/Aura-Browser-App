@@ -175,13 +175,18 @@ class VeyraInputCoordinator(
         newTouchpadSettings: TouchpadSettings
     ) {
         val modeChanged = newInputMode != inputMode
-        inputMode = newInputMode
-        legacyPointerMode = newPointerMode
-        touchpadSettings = newTouchpadSettings.sanitized()
         if (modeChanged) {
-            if (newInputMode != BrowserInputMode.PC_VIRTUAL_TOUCHPAD) {
-                isFullScreenTouchpadActive = false
-            }
+            inputMode = newInputMode
+        }
+        if (legacyPointerMode != newPointerMode) {
+            legacyPointerMode = newPointerMode
+        }
+        val sanitized = newTouchpadSettings.sanitized()
+        if (touchpadSettings != sanitized) {
+            touchpadSettings = sanitized
+        }
+        if (modeChanged && newInputMode != BrowserInputMode.PC_VIRTUAL_TOUCHPAD && isFullScreenTouchpadActive) {
+            isFullScreenTouchpadActive = false
         }
     }
 
@@ -190,7 +195,9 @@ class VeyraInputCoordinator(
      * STRICT RULE: NEVER auto-switches [inputMode] when a mouse connects or disconnects!
      */
     fun syncConnectedMice(devices: List<ConnectedExternalMouse>) {
-        connectedExternalMice = devices
+        if (connectedExternalMice != devices) {
+            connectedExternalMice = devices
+        }
     }
 
     /**

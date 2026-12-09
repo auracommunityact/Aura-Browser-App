@@ -34,16 +34,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -472,11 +474,13 @@ fun UbuntuDesktopShell(
     // Permanent ZERO System Keyboard (IME) enforcement + WebExtension PC Mode bridge sync
     DisposableEffect(hostActivity) {
         val window = hostActivity?.window
-        val previousSoftInputMode = window?.attributes?.softInputMode
-        window?.setSoftInputMode(
-            WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
-                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
-        )
+        val previousSoftInputMode = runCatching { window?.attributes?.softInputMode }.getOrNull()
+        runCatching {
+            window?.setSoftInputMode(
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
+                    WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+            )
+        }
         hideSoftKeyboardStrictly()
         GeckoPcModeBridge.onWebClipboardCopy = { copied ->
             writeClipboardText(context, copied)
@@ -496,7 +500,7 @@ fun UbuntuDesktopShell(
                 isKeyboardUnlocked = false
             )
             if (window != null && previousSoftInputMode != null) {
-                window.setSoftInputMode(previousSoftInputMode)
+                runCatching { window.setSoftInputMode(previousSoftInputMode) }
             }
         }
     }
@@ -709,10 +713,12 @@ fun UbuntuDesktopShell(
             VeyraShortcutAction.TOGGLE_FULLSCREEN -> {
                 isPcFullscreen = !isPcFullscreen
                 hostActivity?.window?.let { win ->
-                    val controller = WindowCompat.getInsetsController(win, win.decorView)
-                    controller.systemBarsBehavior =
-                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                    controller.hide(WindowInsetsCompat.Type.systemBars())
+                    runCatching {
+                        val controller = WindowCompat.getInsetsController(win, win.decorView)
+                        controller.systemBarsBehavior =
+                            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                        controller.hide(WindowInsetsCompat.Type.systemBars())
+                    }
                 }
                 true
             }
@@ -1046,7 +1052,11 @@ fun UbuntuDesktopShell(
                         )
                     )
                     .onGloballyPositioned { coords ->
-                        rootWindowPos = coords.positionInWindow()
+                        if (!coords.isAttached) return@onGloballyPositioned
+                        val nextWindowPos = coords.positionInWindow()
+                        if (rootWindowPos != nextWindowPos) {
+                            rootWindowPos = nextWindowPos
+                        }
                     }
                     .testTag("pc_mode_desktop_shell")
             ) {
@@ -1195,7 +1205,6 @@ fun UbuntuDesktopShell(
                                                     gv.suppressSystemIme = policy.suppressSystemIme
                                                     gv.allowPinchZoom = policy.allowNativePinchZoomOnWebpage
                                                     gv.allowDirectTouchLongPress = policy.allowDirectTouchOnWebpage
-                                                    attachedGeckoView = gv
                                                     gv.setOnTouchListener { _, ev ->
                                                         if (ev.actionMasked == MotionEvent.ACTION_CANCEL) {
                                                             inputCoordinator.handlePointerCancel(cursorEngine)
@@ -1215,7 +1224,11 @@ fun UbuntuDesktopShell(
                                                         }
                                                     }
                                                     GeckoViewAuthConfigurator.configureForAuthAndAutofill(gv, ctx)
+                                                    gv.tag = currentTab.id
                                                     onAttachGeckoView(currentTab.id, gv)
+                                                    if (attachedGeckoView !== gv) {
+                                                        attachedGeckoView = gv
+                                                    }
                                                 }
                                             },
                                             update = { gv ->
@@ -1223,30 +1236,19 @@ fun UbuntuDesktopShell(
                                                 gv.suppressSystemIme = policy.suppressSystemIme
                                                 gv.allowPinchZoom = policy.allowNativePinchZoomOnWebpage
                                                 gv.allowDirectTouchLongPress = policy.allowDirectTouchOnWebpage
-                                                attachedGeckoView = gv
-                                                gv.setOnTouchListener { _, ev ->
-                                                    if (ev.actionMasked == MotionEvent.ACTION_CANCEL) {
-                                                        inputCoordinator.handlePointerCancel(cursorEngine)
-                                                        return@setOnTouchListener false
-                                                    }
-                                                    !inputCoordinator.shouldPassMotionEventNativelyToGecko(ev, ev.eventTime)
+                                                if (attachedGeckoView !== gv) {
+                                                    attachedGeckoView = gv
                                                 }
-                                                gv.setOnGenericMotionListener { _, ev ->
-                                                    if (ExternalMouseDetector.isPhysicalMouseMotionEvent(ev)) {
-                                                        inputCoordinator.onPhysicalMouseEventObserved(ev.eventTime)
-                                                        false
-                                                    } else {
-                                                        !SyntheticPointerDispatch.isActive &&
-                                                            ev.action == MotionEvent.ACTION_SCROLL &&
-                                                            (ev.metaState and (KeyEvent.META_CTRL_ON or KeyEvent.META_META_ON)) != 0
-                                                    }
+                                                if (gv.tag != currentTab.id || gv.session == null) {
+                                                    GeckoViewAuthConfigurator.configureForAuthAndAutofill(gv, context)
+                                                    gv.tag = currentTab.id
+                                                    onAttachGeckoView(currentTab.id, gv)
                                                 }
-                                                GeckoViewAuthConfigurator.configureForAuthAndAutofill(gv, context)
-                                                onAttachGeckoView(currentTab.id, gv)
                                             },
                                             onRelease = { gv ->
                                                 gv.setOnTouchListener(null)
                                                 gv.setOnGenericMotionListener(null)
+                                                gv.tag = null
                                                 if (attachedGeckoView === gv) attachedGeckoView = null
                                                 GeckoViewAuthConfigurator.clearActivityContextDelegate(gv)
                                                 onDetachGeckoView(gv)
@@ -1328,7 +1330,8 @@ fun UbuntuDesktopShell(
                             if (isSplitViewEnabled) {
                                 Box(
                                     modifier = Modifier
-                                        .size(width = 1.dp, height = 10000.dp)
+                                        .width(1.dp)
+                                        .fillMaxHeight()
                                         .background(Win12GlassBorder)
                                 )
                                 Column(
@@ -1397,7 +1400,11 @@ fun UbuntuDesktopShell(
                                     }
 
                                     val secondary = splitSecondaryTab
-                                    if (secondary != null && !secondary.isHomePage && secondary.url.isNotBlank()) {
+                                    if (secondary != null &&
+                                        secondary.id != currentTab?.id &&
+                                        !secondary.isHomePage &&
+                                        secondary.url.isNotBlank()
+                                    ) {
                                         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                                             AndroidView(
                                                 modifier = Modifier.fillMaxSize(),
@@ -1405,15 +1412,20 @@ fun UbuntuDesktopShell(
                                                     PcModeGeckoView(ctx).also { gv ->
                                                         gv.suppressSystemIme = true
                                                         gv.allowPinchZoom = true
+                                                        gv.tag = secondary.id
                                                         onAttachGeckoView(secondary.id, gv)
                                                     }
                                                 },
                                                 update = { gv ->
                                                     gv.suppressSystemIme = true
                                                     gv.allowPinchZoom = true
-                                                    onAttachGeckoView(secondary.id, gv)
+                                                    if (gv.tag != secondary.id || gv.session == null) {
+                                                        gv.tag = secondary.id
+                                                        onAttachGeckoView(secondary.id, gv)
+                                                    }
                                                 },
                                                 onRelease = { gv ->
+                                                    gv.tag = null
                                                     onDetachGeckoView(gv)
                                                 }
                                             )
@@ -2226,7 +2238,10 @@ private fun DesktopNewTabHomePage(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(preferences.customShortcuts, key = { it.url }) { shortcut ->
+            itemsIndexed(
+                items = preferences.customShortcuts,
+                key = { idx, shortcut -> "${idx}_${shortcut.url}" }
+            ) { _, shortcut ->
                 val domainKey = FaviconDomainKey.normalize(shortcut.url)
                 val cardShape = RoundedCornerShape(14.dp)
                 Surface(

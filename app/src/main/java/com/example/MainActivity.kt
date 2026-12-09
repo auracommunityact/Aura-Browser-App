@@ -203,18 +203,27 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun applyPcModeSystemWindowState(enabled: Boolean) {
-        requestedOrientation = if (enabled) {
+        if (isFinishing || isDestroyed) return
+        val targetOrientation = if (enabled) {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         } else {
             ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
-        val controller = WindowCompat.getInsetsController(window, window.decorView)
-        if (enabled) {
-            controller.systemBarsBehavior =
-                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller.hide(WindowInsetsCompat.Type.systemBars())
-        } else {
-            controller.show(WindowInsetsCompat.Type.systemBars())
+        runCatching {
+            if (requestedOrientation != targetOrientation) {
+                requestedOrientation = targetOrientation
+            }
+        }
+        runCatching {
+            val decor = window?.decorView ?: return@runCatching
+            val controller = WindowCompat.getInsetsController(window, decor)
+            if (enabled) {
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
         }
     }
 
