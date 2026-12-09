@@ -246,7 +246,6 @@ fun UbuntuDesktopShell(
     var isHamburgerMenuOpen by remember { mutableStateOf(false) }
     var isFloatingBallMenuOpen by remember { mutableStateOf(false) }
     var isVirtualKeyboardOpen by remember { mutableStateOf(false) }
-    var isMouseRailOpen by remember { mutableStateOf(pointerMode != PcPointerMode.NORMAL) }
     var pcKeyboardModifiers by remember { mutableStateOf(PcKeyboardModifierState()) }
     var isSpaceHeld by remember { mutableStateOf(false) }
     var isOverwriteMode by remember { mutableStateOf(false) }
@@ -556,7 +555,7 @@ fun UbuntuDesktopShell(
         inputCoordinator.syncConnectedMice(connectedExternalMice)
         val policy = inputCoordinator.currentPolicy()
         cursorEngine.syncConfig(
-            newMode = if (policy.showSimulatedVirtualCursor) pointerMode else PcPointerMode.NORMAL,
+            newMode = if (policy.showSimulatedVirtualCursor) PcPointerMode.CLASSIC else PcPointerMode.NORMAL,
             newSensitivity = touchpadSettings.pointerSensitivity,
             newCursorSizePx = cursorSizePx,
             newPointerSpeed = touchpadSettings.pointerSpeed
@@ -571,90 +570,22 @@ fun UbuntuDesktopShell(
             geckoView = if (showWebContent) attachedGeckoView else null,
             rootWindowPos = rootWindowPos,
             isViewportOccluded = isViewportOccluded,
-            topLayer = activeTopLayer
+            topLayer = activeTopLayer,
+            directGeckoNormalized = policy.useDirectGeckoNormalizedMapping
         )
     }
 
     val routingPolicy = inputCoordinator.currentPolicy()
-    val latestLongPressSheetOpen by rememberUpdatedState(isUrlLongPressSheetOpen)
-    val latestFloatingBallMenuOpen by rememberUpdatedState(isFloatingBallMenuOpen)
+    val isFullScreenTouchpadActive = routingPolicy.showFullScreenVirtualTouchpad
 
-    val advanceRecognizer = remember(cursorEngine, inputCoordinator) {
-        TouchpadGestureRecognizer(
-            callbacks = object : TouchpadGestureCallbacks {
-                override fun onMoveCursor(rawDelta: Offset, dtMs: Long) {
-                    cursorEngine.moveByRawDelta(rawDelta, dtMs)
-                }
-
-                override fun onLeftClick() {
-                    if (!inputCoordinator.shouldAcceptClick(InputClickSource.VIRTUAL_TOUCHPAD, SystemClock.uptimeMillis())) {
-                        return
-                    }
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    cursorEngine.triggerLeftClick()
-                }
-
-                override fun onDoubleClick() {
-                    if (!inputCoordinator.shouldAcceptClick(InputClickSource.VIRTUAL_TOUCHPAD, SystemClock.uptimeMillis())) {
-                        return
-                    }
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    cursorEngine.triggerDoubleClick()
-                }
-
-                override fun onRightClick() {
-                    if (!inputCoordinator.shouldAcceptClick(InputClickSource.VIRTUAL_TOUCHPAD, SystemClock.uptimeMillis())) {
-                        return
-                    }
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    cursorEngine.triggerRightClick {
-                        isHamburgerMenuOpen = false
-                        isContextMenuOpen = true
-                    }
-                }
-
-                override fun onDragStart() {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    cursorEngine.beginDrag()
-                }
-
-                override fun onDragEnd() {
-                    cursorEngine.endDrag()
-                }
-
-                override fun onTwoFingerScroll(deltaX: Float, deltaY: Float) {
-                    cursorEngine.scrollContinuous(deltaX, deltaY)
-                }
-
-                override fun onTwoFingerScrollEnd() {
-                    cursorEngine.endContinuousScroll()
-                }
-
-                override fun onPinchZoom(scaleFactor: Float) {
-                    cursorEngine.triggerPinchZoom(scaleFactor)
-                }
-            },
-            initialSettings = touchpadSettings
-        )
-    }
-
-    LaunchedEffect(touchpadSettings) {
-        advanceRecognizer.updateSettings(touchpadSettings)
-    }
-
-    LaunchedEffect(inputMode, pointerMode, isUrlLongPressSheetOpen) {
-        val policyNow = inputCoordinator.currentPolicy()
-        if (!policyNow.interceptFullscreenTouchAsTouchpad || isUrlLongPressSheetOpen) {
-            inputCoordinator.handlePointerCancel(cursorEngine, listOf(advanceRecognizer))
-        }
-        if (inputMode != BrowserInputMode.PC_VIRTUAL_TOUCHPAD) {
-            isMouseRailOpen = false
+    LaunchedEffect(isFullScreenTouchpadActive, inputMode) {
+        if (!isFullScreenTouchpadActive) {
+            inputCoordinator.handlePointerCancel(cursorEngine)
         }
     }
 
-    DisposableEffect(advanceRecognizer, cursorEngine) {
+    DisposableEffect(cursorEngine) {
         onDispose {
-            advanceRecognizer.reset()
             cursorEngine.cancelDrag()
             cursorEngine.endContinuousScroll()
         }
@@ -1126,59 +1057,9 @@ fun UbuntuDesktopShell(
                     cursorEngine.updateViewportBounds(containerWidthPx, containerHeightPx)
                 }
 
-                // Full-Screen Advance Mode Gesture Capture Layer on PointerEventPass.Initial
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInput(routingPolicy.interceptFullscreenTouchAsTouchpad, isUrlLongPressSheetOpen, advanceRecognizer) {
-                            if (!routingPolicy.interceptFullscreenTouchAsTouchpad || isUrlLongPressSheetOpen) {
-                                return@pointerInput
-                            }
-                            awaitEachGesture {
-                                val firstEvent = awaitPointerEvent(PointerEventPass.Initial)
-                                if (SyntheticPointerDispatch.isActive) return@awaitEachGesture
-
-                                // Never intercept real USB/Bluetooth physical mouse pointer events
-                                if (firstEvent.changes.any { it.type == PointerType.Mouse }) {
-                                    inputCoordinator.onPhysicalMouseEventObserved(SystemClock.uptimeMillis())
-                                    return@awaitEachGesture
-                                }
-
-                                val firstTouchChanges = firstEvent.changes.filter { it.type == PointerType.Touch }
-                                if (firstTouchChanges.none { it.pressed }) return@awaitEachGesture
-
-                                // Direct Finger Touch Exclusion: NEVER intercept physical finger touches aimed at
-                                // the Virtual PC Keyboard, Floating Mouse Rail, or Veyra Floating Ball / Menu!
-                                val firstDownPos = firstTouchChanges.firstOrNull { it.pressed }?.position
-                                if (latestFloatingBallMenuOpen ||
-                                    (firstDownPos != null && cursorEngine.isPointOverDirectTouchOverlay(firstDownPos))
-                                ) {
-                                    return@awaitEachGesture
-                                }
-
-                            firstTouchChanges.forEach { it.consume() }
-                            val firstPressed = firstTouchChanges
-                                .filter { it.pressed }
-                                .map { TouchPointSample(it.id.value, it.position) }
-                            advanceRecognizer.onFrame(firstPressed, SystemClock.uptimeMillis())
-
-                            while (true) {
-                                val event = awaitPointerEvent(PointerEventPass.Initial)
-                                if (SyntheticPointerDispatch.isActive) continue
-
-                                val touchChanges = event.changes.filter { it.type == PointerType.Touch }
-                                if (touchChanges.isEmpty()) break
-                                touchChanges.forEach { it.consume() }
-
-                                val pressedNow = touchChanges
-                                    .filter { it.pressed }
-                                    .map { TouchPointSample(it.id.value, it.position) }
-                                advanceRecognizer.onFrame(pressedNow, SystemClock.uptimeMillis())
-                                if (pressedNow.isEmpty()) break
-                            }
-                        }
-                    }
-            ) {
+                // Root Desktop Shell Container (Full-Screen Virtual Touchpad renders opaquely on top
+                // when active, keeping GeckoView & session 100% live without reload or refresh)
+                Box(modifier = Modifier.fillMaxSize()) {
                 Column(modifier = Modifier.fillMaxSize()) {
                     // 1. WINDOWS 12 FLUENT GLASS TOP CHROME (Hidden cleanly in F11 Fullscreen)
                     if (!isPcFullscreen) {
@@ -1195,7 +1076,7 @@ fun UbuntuDesktopShell(
                             pointerMode = pointerMode,
                             inputMode = inputMode,
                             hasExternalMouseConnected = hasExternalMouseConnected,
-                            isTouchpadPanelActive = inputCoordinator.isTouchpadPanelOpen,
+                            isTouchpadPanelActive = isFullScreenTouchpadActive,
                             isNetworkOnline = isNetworkOnline,
                             batteryPercent = batteryPercent,
                             timeLabel = currentTimeLabel,
@@ -1220,12 +1101,14 @@ fun UbuntuDesktopShell(
                                 if (isTaskbarPinned) GeckoPcModeBridge.resetTaskbarAutoHide()
                             },
                             onToggleTouchpadPanel = {
+                                isHamburgerMenuOpen = false
+                                isFloatingBallMenuOpen = false
+                                isContextMenuOpen = false
+                                activeModal = DesktopModalType.NONE
                                 if (inputMode != BrowserInputMode.PC_VIRTUAL_TOUCHPAD) {
                                     onSelectInputMode(BrowserInputMode.PC_VIRTUAL_TOUCHPAD)
-                                    inputCoordinator.restoreTouchpadPanel()
-                                } else {
-                                    inputCoordinator.toggleTouchpadPanelFromToolbar()
                                 }
+                                inputCoordinator.activateFullScreenTouchpad()
                             },
                             onOmniboxValueChange = { omniboxValue = it },
                             onOmniboxFocusChanged = { focused -> isOmniboxFocused = focused },
@@ -1315,17 +1198,10 @@ fun UbuntuDesktopShell(
                                                     attachedGeckoView = gv
                                                     gv.setOnTouchListener { _, ev ->
                                                         if (ev.actionMasked == MotionEvent.ACTION_CANCEL) {
-                                                            inputCoordinator.handlePointerCancel(cursorEngine, listOf(advanceRecognizer))
+                                                            inputCoordinator.handlePointerCancel(cursorEngine)
                                                             return@setOnTouchListener false
                                                         }
-                                                        if (inputCoordinator.shouldPassMotionEventNativelyToGecko(ev, ev.eventTime)) {
-                                                            false
-                                                        } else if (!latestLongPressSheetOpen) {
-                                                            advanceRecognizer.onAndroidMotionEvent(ev)
-                                                            true
-                                                        } else {
-                                                            false
-                                                        }
+                                                        !inputCoordinator.shouldPassMotionEventNativelyToGecko(ev, ev.eventTime)
                                                     }
                                                     gv.setOnGenericMotionListener { _, ev ->
                                                         if (ExternalMouseDetector.isPhysicalMouseMotionEvent(ev)) {
@@ -1350,17 +1226,10 @@ fun UbuntuDesktopShell(
                                                 attachedGeckoView = gv
                                                 gv.setOnTouchListener { _, ev ->
                                                     if (ev.actionMasked == MotionEvent.ACTION_CANCEL) {
-                                                        inputCoordinator.handlePointerCancel(cursorEngine, listOf(advanceRecognizer))
+                                                        inputCoordinator.handlePointerCancel(cursorEngine)
                                                         return@setOnTouchListener false
                                                     }
-                                                    if (inputCoordinator.shouldPassMotionEventNativelyToGecko(ev, ev.eventTime)) {
-                                                        false
-                                                    } else if (!latestLongPressSheetOpen) {
-                                                        advanceRecognizer.onAndroidMotionEvent(ev)
-                                                        true
-                                                    } else {
-                                                        false
-                                                    }
+                                                    !inputCoordinator.shouldPassMotionEventNativelyToGecko(ev, ev.eventTime)
                                                 }
                                                 gv.setOnGenericMotionListener { _, ev ->
                                                     if (ExternalMouseDetector.isPhysicalMouseMotionEvent(ev)) {
@@ -1666,6 +1535,11 @@ fun UbuntuDesktopShell(
                         onSelectInputMode = { selectedMode ->
                             if (selectedMode == BrowserInputMode.TOUCH_MOBILE) {
                                 activeModal = DesktopModalType.NONE
+                            } else if (selectedMode == BrowserInputMode.PC_VIRTUAL_TOUCHPAD) {
+                                activeModal = DesktopModalType.NONE
+                                inputCoordinator.activateFullScreenTouchpad()
+                            } else {
+                                inputCoordinator.exitFullScreenTouchpad()
                             }
                             onSelectInputMode(selectedMode)
                         },
@@ -1779,9 +1653,10 @@ fun UbuntuDesktopShell(
                     )
                 }
 
-                // 3.5 FLOATING WINDOWS 12 BOTTOM MINI-TASKBAR (Auto-hides cleanly on scroll down)
+                // 3.5 FLOATING WINDOWS 12 BOTTOM MINI-TASKBAR (Hidden during Full-Screen Touchpad)
                 Windows12FloatingTaskbar(
-                    visible = isTaskbarPinned &&
+                    visible = !isFullScreenTouchpadActive &&
+                        isTaskbarPinned &&
                         !isTaskbarAutoHidden &&
                         !isPcFullscreen &&
                         !isVirtualKeyboardOpen &&
@@ -1804,12 +1679,12 @@ fun UbuntuDesktopShell(
                     },
                     onToggleSpeedBoost = onToggleSpeedBoost,
                     onToggleVirtualCursor = {
-                        val next = if (pointerMode == PcPointerMode.NORMAL) {
-                            PcPointerMode.CLASSIC
-                        } else {
-                            PcPointerMode.NORMAL
+                        isHamburgerMenuOpen = false
+                        activeModal = DesktopModalType.NONE
+                        if (inputMode != BrowserInputMode.PC_VIRTUAL_TOUCHPAD) {
+                            onSelectInputMode(BrowserInputMode.PC_VIRTUAL_TOUCHPAD)
                         }
-                        onSelectPointerMode(next)
+                        inputCoordinator.activateFullScreenTouchpad()
                     },
                     onOpenDownloads = {
                         isHamburgerMenuOpen = false
@@ -1917,68 +1792,9 @@ fun UbuntuDesktopShell(
                     }
                 )
 
-                // 6. MODE 3 FLOATING LAPTOP-STYLE VIRTUAL TOUCHPAD WIDGET (zIndex = 99900f)
-                if (inputMode == BrowserInputMode.PC_VIRTUAL_TOUCHPAD &&
-                    (inputCoordinator.isTouchpadPanelOpen || inputCoordinator.isTouchpadPanelMinimized)
-                ) {
-                    VirtualTrackpadWidget(
-                        cursorEngine = cursorEngine,
-                        containerWidthPx = containerWidthPx,
-                        containerHeightPx = containerHeightPx,
-                        touchpadSettings = touchpadSettings,
-                        isMinimized = inputCoordinator.isTouchpadPanelMinimized,
-                        onMinimize = { inputCoordinator.minimizeTouchpadPanel() },
-                        onRestore = { inputCoordinator.restoreTouchpadPanel() },
-                        onPinchZoom = { scaleFactor -> cursorEngine.triggerPinchZoom(scaleFactor) },
-                        onBeforeVirtualClick = {
-                            inputCoordinator.shouldAcceptClick(
-                                InputClickSource.VIRTUAL_TOUCHPAD,
-                                SystemClock.uptimeMillis()
-                            )
-                        },
-                        onOpenContextMenu = {
-                            isHamburgerMenuOpen = false
-                            isContextMenuOpen = !isContextMenuOpen
-                        },
-                        onMinimizeToNormal = {
-                            isContextMenuOpen = false
-                            inputCoordinator.closeTouchpadPanel()
-                            onSelectInputMode(BrowserInputMode.PC_TOUCHSCREEN)
-                        }
-                    )
-                }
-
-                // 7. MOVABLE ONE-HAND FLOATING MOUSE RAIL (zIndex = 99920f — Only when Virtual Touchpad mode is active)
-                VirtualMouseRailOverlay(
-                    visible = isMouseRailOpen && inputMode == BrowserInputMode.PC_VIRTUAL_TOUCHPAD,
-                    cursorEngine = cursorEngine,
-                    pointerMode = pointerMode,
-                    sensitivity = cursorSensitivity,
-                    isVirtualKeyboardOpen = isVirtualKeyboardOpen,
-                    containerWidthPx = containerWidthPx,
-                    containerHeightPx = containerHeightPx,
-                    onOpenContextMenu = {
-                        isHamburgerMenuOpen = false
-                        isContextMenuOpen = !isContextMenuOpen
-                    },
-                    onSensitivityChanged = onCursorSensitivityChanged,
-                    onToggleTrackpadVsDirectTouch = {
-                        val next = when (pointerMode) {
-                            PcPointerMode.NORMAL -> PcPointerMode.ADVANCE
-                            PcPointerMode.ADVANCE -> PcPointerMode.CLASSIC
-                            PcPointerMode.CLASSIC -> PcPointerMode.NORMAL
-                        }
-                        onSelectPointerMode(next)
-                    },
-                    onToggleVirtualKeyboard = {
-                        isVirtualKeyboardOpen = !isVirtualKeyboardOpen
-                    },
-                    onDismiss = { isMouseRailOpen = false }
-                )
-
-                // 8. FULL 75% FLOATING / DOCKABLE IN-APP VIRTUAL PC KEYBOARD (zIndex = 99965f — Replaces Old Extra Keys & System IME!)
+                // 6. FULL 75% DOCKABLE IN-APP VIRTUAL PC KEYBOARD (Hidden while Full-Screen Touchpad is active)
                 VirtualPcKeyboardView(
-                    visible = isVirtualKeyboardOpen,
+                    visible = isVirtualKeyboardOpen && !isFullScreenTouchpadActive,
                     containerWidthPx = containerWidthPx,
                     containerHeightPx = containerHeightPx,
                     modifierState = pcKeyboardModifiers,
@@ -1990,45 +1806,72 @@ fun UbuntuDesktopShell(
                     onClose = { isVirtualKeyboardOpen = false }
                 )
 
-                // 9. VEYRA DRAGGABLE FLOATING ACTION BALL & INWARD MENU (zIndex = 100100f — Direct Finger Touch Only)
-                VeyraFloatingActionBallOverlay(
-                    containerWidthPx = containerWidthPx,
-                    containerHeightPx = containerHeightPx,
-                    isMenuOpen = isFloatingBallMenuOpen,
-                    isVirtualKeyboardOpen = isVirtualKeyboardOpen,
-                    isMouseRailOpen = isMouseRailOpen,
-                    pointerMode = pointerMode,
-                    onMenuOpenChanged = { open ->
-                        if (open) {
+                // 7. VEYRA FLOATING ACTION BALL & INWARD MENU (Hidden while Full-Screen Touchpad is active)
+                if (!isFullScreenTouchpadActive) {
+                    VeyraFloatingActionBallOverlay(
+                        containerWidthPx = containerWidthPx,
+                        containerHeightPx = containerHeightPx,
+                        isMenuOpen = isFloatingBallMenuOpen,
+                        isVirtualKeyboardOpen = isVirtualKeyboardOpen,
+                        isMouseRailOpen = isFullScreenTouchpadActive,
+                        pointerMode = pointerMode,
+                        onMenuOpenChanged = { open ->
+                            if (open) {
+                                isHamburgerMenuOpen = false
+                                isContextMenuOpen = false
+                            }
+                            isFloatingBallMenuOpen = open
+                        },
+                        onToggleVirtualKeyboard = {
+                            isVirtualKeyboardOpen = !isVirtualKeyboardOpen
+                        },
+                        onToggleMouseRail = {
+                            isFloatingBallMenuOpen = false
+                            if (inputMode != BrowserInputMode.PC_VIRTUAL_TOUCHPAD) {
+                                onSelectInputMode(BrowserInputMode.PC_VIRTUAL_TOUCHPAD)
+                            }
+                            inputCoordinator.activateFullScreenTouchpad()
+                        },
+                        onCyclePointerMode = {
+                            isFloatingBallMenuOpen = false
+                            activeModal = DesktopModalType.MOUSE_SETTINGS
+                        },
+                        onOpenMouseSettings = {
                             isHamburgerMenuOpen = false
-                            isContextMenuOpen = false
-                        }
-                        isFloatingBallMenuOpen = open
-                    },
-                    onToggleVirtualKeyboard = {
-                        isVirtualKeyboardOpen = !isVirtualKeyboardOpen
-                    },
-                    onToggleMouseRail = {
-                        isMouseRailOpen = !isMouseRailOpen
-                    },
-                    onCyclePointerMode = {
-                        val next = when (pointerMode) {
-                            PcPointerMode.CLASSIC -> PcPointerMode.ADVANCE
-                            PcPointerMode.ADVANCE -> PcPointerMode.NORMAL
-                            PcPointerMode.NORMAL -> PcPointerMode.CLASSIC
-                        }
-                        onSelectPointerMode(next)
-                    },
-                    onOpenMouseSettings = {
-                        isHamburgerMenuOpen = false
-                        activeModal = DesktopModalType.MOUSE_SETTINGS
-                    },
-                    onReloadPage = onReloadOrStop,
-                    onRequestExitPcMode = onRequestExitPcMode
-                )
+                            activeModal = DesktopModalType.MOUSE_SETTINGS
+                        },
+                        onReloadPage = onReloadOrStop,
+                        onRequestExitPcMode = onRequestExitPcMode
+                    )
+                }
 
-                // 10. HARDWARE-ACCELERATED 60–120FPS SIMULATED VIRTUAL MOUSE CURSOR (zIndex = 100000f)
-                // Strictly hidden in Touch Mode, PC Mode – Touchscreen, and External Mouse Mode (OS pointer used).
+                // 8. MODE 3 — FULL-SCREEN VIRTUAL TOUCHPAD (zIndex = 99990f)
+                // Occupies 100% of screen, hiding browser UI & webpage behind opaque trackpad glass
+                // while keeping GeckoView alive (no reload, no scroll reset, zero floating touchpad!).
+                if (isFullScreenTouchpadActive) {
+                    FullScreenVirtualTouchpadOverlay(
+                        cursorEngine = cursorEngine,
+                        touchpadSettings = touchpadSettings,
+                        onUpdateTouchpadSettings = onUpdateTouchpadSettings,
+                        onExitTouchpad = {
+                            inputCoordinator.exitFullScreenTouchpad()
+                        },
+                        onPinchZoom = { scaleFactor -> cursorEngine.triggerPinchZoom(scaleFactor) },
+                        onBeforeVirtualClick = {
+                            inputCoordinator.shouldAcceptClick(
+                                InputClickSource.VIRTUAL_TOUCHPAD,
+                                SystemClock.uptimeMillis()
+                            )
+                        },
+                        onPhysicalMouseObserved = { nowMs ->
+                            inputCoordinator.onPhysicalMouseEventObserved(nowMs)
+                        }
+                    )
+                }
+
+                // 9. HARDWARE-ACCELERATED MINIMAL SIMULATED VIRTUAL CURSOR (zIndex = 100000f)
+                // Strictly shown ONLY while Full-Screen Virtual Touchpad is active — NEVER alongside
+                // Android's native OS mouse pointer in External Mouse mode or in Touchscreen modes.
                 VirtualMouseCursorOverlay(
                     cursorEngine = cursorEngine,
                     visible = routingPolicy.showSimulatedVirtualCursor

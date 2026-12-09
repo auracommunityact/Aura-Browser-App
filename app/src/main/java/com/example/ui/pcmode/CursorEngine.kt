@@ -125,7 +125,7 @@ class CursorEngineController(
     var mouseRailRect by mutableStateOf<Rect?>(null)
         private set
 
-    var virtualTouchpadRect by mutableStateOf<Rect?>(null)
+    var directGeckoNormalizedMapping by mutableStateOf(false)
         private set
 
     /**
@@ -216,10 +216,6 @@ class CursorEngineController(
         mouseRailRect = rect
     }
 
-    fun updateVirtualTouchpadBounds(rect: Rect?) {
-        virtualTouchpadRect = rect
-    }
-
     fun isPointOverFloatingBall(point: Offset): Boolean {
         val r = floatingBallRect ?: return false
         return point.x in r.left..r.right && point.y in r.top..r.bottom
@@ -234,8 +230,7 @@ class CursorEngineController(
 
     /**
      * Returns true when a real physical finger down is aimed at ANY direct-touch floating control
-     * (Floating Ball/Menu, Virtual PC Keyboard, Floating Mouse Rail, or Floating Virtual Touchpad)
-     * so full-screen gesture layers never swallow direct touches on tool surfaces.
+     * (Floating Ball/Menu or Virtual PC Keyboard) so gesture layers never swallow direct touches.
      */
     fun isPointOverDirectTouchOverlay(point: Offset): Boolean {
         if (isPointOverFloatingBallOrMenu(point)) return true
@@ -243,8 +238,6 @@ class CursorEngineController(
         if (kb != null && point.x in kb.left..kb.right && point.y in kb.top..kb.bottom) return true
         val rail = mouseRailRect
         if (rail != null && point.x in rail.left..rail.right && point.y in rail.top..rail.bottom) return true
-        val tp = virtualTouchpadRect
-        if (tp != null && point.x in tp.left..tp.right && point.y in tp.top..tp.bottom) return true
         return false
     }
 
@@ -307,12 +300,19 @@ class CursorEngineController(
         geckoView: GeckoView?,
         rootWindowPos: Offset,
         isViewportOccluded: Boolean,
-        topLayer: CursorUiLayer = CursorUiLayer.BASE_CONTENT
+        topLayer: CursorUiLayer = CursorUiLayer.BASE_CONTENT,
+        directGeckoNormalized: Boolean = false
     ) {
         rootViewRef = rootView
         geckoViewRef = geckoView
         rootWindowPosRef = rootWindowPos
         isViewportOccludedRef = isViewportOccluded
+        directGeckoNormalizedMapping = directGeckoNormalized
+        PcModeInputEngine.configureFullScreenTouchpadMapping(
+            enabled = directGeckoNormalized,
+            surfaceWidthPx = viewportWidthPx,
+            surfaceHeightPx = viewportHeightPx
+        )
         if (activeTopLayer != topLayer) {
             activeTopLayer = topLayer
         }
@@ -323,6 +323,11 @@ class CursorEngineController(
         val safeH = heightPx.coerceAtLeast(8f)
         viewportWidthPx = safeW
         viewportHeightPx = safeH
+        PcModeInputEngine.configureFullScreenTouchpadMapping(
+            enabled = directGeckoNormalizedMapping,
+            surfaceWidthPx = safeW,
+            surfaceHeightPx = safeH
+        )
         if (!initializedBounds) {
             pos = clampPosition(Offset(safeW * 0.48f, safeH * 0.44f), safeW, safeH)
             initializedBounds = true

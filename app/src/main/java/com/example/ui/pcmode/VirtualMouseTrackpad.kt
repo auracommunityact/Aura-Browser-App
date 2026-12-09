@@ -1,27 +1,41 @@
 package com.example.ui.pcmode
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
+import android.graphics.Rect as AndroidRect
+import android.os.Build
 import android.os.SystemClock
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -30,12 +44,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.DragIndicator
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.HorizontalDivider
@@ -56,6 +67,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -71,22 +83,26 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.example.settings.TouchpadSettings
-import kotlin.math.abs
+import com.example.ui.theme.JetBrainsMonoFamily
 import kotlin.math.roundToInt
 
 /**
@@ -434,61 +450,86 @@ internal fun DrawScope.drawDesktopDoubleArrow(
     }
 }
 
+private tailrec fun Context.findTouchpadHostActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findTouchpadHostActivity()
+    else -> null
+}
+
 /**
- * Mode 3 (PC Mode – Virtual Touchpad): Floating, Repositionable Laptop-Style Virtual Touchpad Panel.
- * - Draggable smoothly by its top header bar (clamped strictly inside viewport bounds across rotation).
- * - Dedicated **Minimize (`—`)** button collapsing to a compact movable restore chip AND **Close (`×`)** button.
- * - Full multi-gesture touchpad surface governed live by [touchpadSettings]:
- *   1-finger move, tap-to-click, double-tap, 2-finger tap right-click, 2-finger vertical & horizontal
- *   scroll (respecting natural scrolling), double-tap-and-hold drag & drop, and 2-finger pinch zoom.
- * - Strictly consumes all panel touches so the webpage never scrolls underneath while using the touchpad.
- * - Dedicated Left-Click, Drag-Lock, Middle-Click & Right-Click controls + tactile scroll strip.
+ * Mode 3 — **PC Mode – Full-Screen Virtual Touchpad** for VEYRA Browser.
+ *
+ * Design & Architectural Guarantees:
+ * - Occupies **100% of the available screen** with an opaque matte precision-glass laptop trackpad
+ *   surface, temporarily hiding the browser interface and webpage behind it WITHOUT closing,
+ *   refreshing, detaching, or unloading the live GeckoView session (scroll position, DOM state,
+ *   and tabs remain 100% preserved).
+ * - Supports **both portrait and landscape** orientations seamlessly while active, restoring the
+ *   previous PC Mode orientation immediately upon exit.
+ * - Prevents accidental Android edge-navigation gestures where technically permitted via immersive
+ *   transient system bars + Android 10+ `setSystemGestureExclusionRects` along vertical edges.
+ * - Full multi-gesture laptop trackpad surface governed live by [touchpadSettings]:
+ *   1-finger move, single tap (left click), double tap (double click), 2-finger tap (right click),
+ *   2-finger vertical & horizontal scroll (respecting natural scrolling), double-tap-and-hold
+ *   drag & drop, and 2-finger pinch zoom (`Ctrl+Wheel`).
+ * - Provides a small **Exit Touchpad** control and optional **Left Click / Right Click** mechanical
+ *   buttons toggleable anytime.
+ * - Displays the minimal, high-contrast simulated browser cursor above the trackpad via
+ *   [VirtualMouseCursorOverlay] (strictly distinct from Android's native OS mouse pointer).
  */
 @Composable
-fun VirtualTrackpadWidget(
+fun FullScreenVirtualTouchpadOverlay(
     cursorEngine: CursorEngineController,
-    containerWidthPx: Float,
-    containerHeightPx: Float,
-    onOpenContextMenu: () -> Unit,
-    onMinimizeToNormal: () -> Unit,
-    touchpadSettings: TouchpadSettings = TouchpadSettings(),
-    isMinimized: Boolean = false,
-    onMinimize: () -> Unit = {},
-    onRestore: () -> Unit = {},
+    touchpadSettings: TouchpadSettings,
+    onUpdateTouchpadSettings: (TouchpadSettings) -> Unit,
+    onExitTouchpad: () -> Unit,
     onPinchZoom: (Float) -> Unit = { cursorEngine.triggerPinchZoom(it) },
     onBeforeVirtualClick: () -> Boolean = { true },
+    onPhysicalMouseObserved: (Long) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val hostActivity = remember(context) { context.findTouchpadHostActivity() }
+    val rootView = LocalView.current
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
-    val latestOnOpenContextMenu by rememberUpdatedState(onOpenContextMenu)
+
     val latestOnPinchZoom by rememberUpdatedState(onPinchZoom)
     val latestOnBeforeVirtualClick by rememberUpdatedState(onBeforeVirtualClick)
-    val latestSettings by rememberUpdatedState(touchpadSettings)
+    val latestOnPhysicalMouseObserved by rememberUpdatedState(onPhysicalMouseObserved)
+    val latestOnExitTouchpad by rememberUpdatedState(onExitTouchpad)
 
-    val widgetWidthDp = 282.dp
-    val widgetHeightDp = 198.dp
-    val widgetWidthPx = with(density) { widgetWidthDp.toPx() }
-    val widgetHeightPx = with(density) { widgetHeightDp.toPx() }
-    val marginPx = with(density) { 12.dp.toPx() }
+    var activeFeedbackLabel by remember { mutableStateOf<String?>(null) }
 
-    var dragOffset by remember { mutableStateOf(Offset.Zero) }
-    val maxLeftDrag = -(containerWidthPx - widgetWidthPx - marginPx * 2f).coerceAtLeast(0f)
-    val maxUpDrag = -(containerHeightPx - widgetHeightPx - marginPx * 2f).coerceAtLeast(0f)
-    val clampedOffset = Offset(
-        x = dragOffset.x.coerceIn(maxLeftDrag, 0f),
-        y = dragOffset.y.coerceIn(maxUpDrag, 0f)
-    )
-
-    // Keep drag offset cleanly clamped after screen rotation / multi-window resize
-    LaunchedEffect(maxLeftDrag, maxUpDrag) {
-        dragOffset = Offset(
-            x = dragOffset.x.coerceIn(maxLeftDrag, 0f),
-            y = dragOffset.y.coerceIn(maxUpDrag, 0f)
-        )
+    // Hardware / 3-button back exits Full-Screen Virtual Touchpad cleanly without navigating webpage
+    BackHandler {
+        latestOnExitTouchpad()
     }
 
-    val classicRecognizer = remember(cursorEngine) {
+    // Unlock both Portrait & Landscape orientations while Full-Screen Touchpad is active,
+    // keep immersive system bars hidden, and restore exact previous orientation on exit.
+    DisposableEffect(hostActivity, rootView) {
+        val previousOrientation = hostActivity?.requestedOrientation
+        hostActivity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+        hostActivity?.window?.let { win ->
+            runCatching {
+                val controller = WindowCompat.getInsetsController(win, win.decorView)
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+        onDispose {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                runCatching { rootView.systemGestureExclusionRects = emptyList() }
+            }
+            if (hostActivity != null && previousOrientation != null) {
+                hostActivity.requestedOrientation = previousOrientation
+            }
+        }
+    }
+
+    val recognizer = remember(cursorEngine) {
         TouchpadGestureRecognizer(
             callbacks = object : TouchpadGestureCallbacks {
                 override fun onMoveCursor(rawDelta: Offset, dtMs: Long) {
@@ -510,27 +551,32 @@ fun VirtualTrackpadWidget(
                 override fun onRightClick() {
                     if (!latestOnBeforeVirtualClick()) return
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    cursorEngine.triggerRightClick(latestOnOpenContextMenu)
+                    cursorEngine.triggerRightClick(onOpenContextMenu = {})
                 }
 
                 override fun onDragStart() {
+                    activeFeedbackLabel = "DRAGGING"
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     cursorEngine.beginDrag()
                 }
 
                 override fun onDragEnd() {
+                    activeFeedbackLabel = null
                     cursorEngine.endDrag()
                 }
 
                 override fun onTwoFingerScroll(deltaX: Float, deltaY: Float) {
+                    activeFeedbackLabel = "SCROLLING"
                     cursorEngine.scrollContinuous(deltaX, deltaY)
                 }
 
                 override fun onTwoFingerScrollEnd() {
+                    activeFeedbackLabel = null
                     cursorEngine.endContinuousScroll()
                 }
 
                 override fun onPinchZoom(scaleFactor: Float) {
+                    activeFeedbackLabel = "ZOOMING"
                     latestOnPinchZoom(scaleFactor)
                 }
             },
@@ -539,57 +585,285 @@ fun VirtualTrackpadWidget(
     }
 
     LaunchedEffect(touchpadSettings) {
-        classicRecognizer.updateSettings(touchpadSettings)
+        recognizer.updateSettings(touchpadSettings)
     }
 
-    DisposableEffect(classicRecognizer, cursorEngine) {
+    DisposableEffect(recognizer, cursorEngine) {
         onDispose {
-            classicRecognizer.reset()
-            cursorEngine.updateVirtualTouchpadBounds(null)
+            recognizer.reset()
+            cursorEngine.cancelDrag()
+            cursorEngine.endContinuousScroll()
         }
     }
 
-    // Compact Minimized Restore Pill (1-tap restore without leaving Virtual Touchpad mode)
-    if (isMinimized) {
-        CompositionLocalProvider(LocalCursorUiLayer provides CursorUiLayer.FLOATING_TOOL) {
-            Box(
-                modifier = modifier
-                    .fillMaxSize()
-                    .zIndex(99900f)
-                    .padding(end = 14.dp, bottom = 58.dp),
-                contentAlignment = Alignment.BottomEnd
-            ) {
-                Surface(
-                    onClick = onRestore,
-                    shape = RoundedCornerShape(18.dp),
-                    color = Color(0xEC161924),
-                    border = BorderStroke(1.dp, Win12AccentBlue.copy(alpha = 0.65f)),
-                    shadowElevation = 12.dp,
-                    modifier = Modifier
-                        .onGloballyPositioned { coords ->
-                            val p = coords.positionInRoot()
-                            cursorEngine.updateVirtualTouchpadBounds(
-                                Rect(p.x, p.y, p.x + coords.size.width, p.y + coords.size.height)
+    val edgeStripWidthPx = with(density) { 40.dp.toPx() }.roundToInt()
+    val maxAndroidEdgeExclusionHeightPx = with(density) { 200.dp.toPx() }.roundToInt()
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .zIndex(99990f)
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(
+                        Color(0xFF131722),
+                        Color(0xFF0C0F16),
+                        Color(0xFF07090E)
+                    )
+                )
+            )
+            .onGloballyPositioned { coords ->
+                // Prevent accidental Android edge-back gestures within Android's permitted 200dp edge cap
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val w = coords.size.width
+                    val h = coords.size.height
+                    if (w > 0 && h > 0) {
+                        val exclH = minOf(h, maxAndroidEdgeExclusionHeightPx)
+                        val topY = ((h - exclH) / 2).coerceAtLeast(0)
+                        val bottomY = (topY + exclH).coerceAtMost(h)
+                        runCatching {
+                            rootView.systemGestureExclusionRects = listOf(
+                                AndroidRect(0, topY, edgeStripWidthPx.coerceAtMost(w / 4), bottomY),
+                                AndroidRect((w - edgeStripWidthPx).coerceAtLeast(w * 3 / 4), topY, w, bottomY)
                             )
                         }
-                        .testTag("pc_mode_trackpad_minimized_pill")
+                    }
+                }
+            }
+            .testTag("pc_mode_fullscreen_touchpad_root")
+    ) {
+        val isPortrait = maxHeight >= maxWidth
+        val isDragging = cursorEngine.isDragging
+
+        // 1. FULL-BLEED PRECISION-GLASS TOUCHPAD GESTURE SURFACE (100% of available screen)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    // Subtle precision matte trackpad micro-dot surface texture
+                    val stepPx = 28.dp.toPx()
+                    val dotRadius = 0.85.dp.toPx()
+                    val dotColor = Color.White.copy(alpha = 0.045f)
+                    var y = stepPx
+                    while (y < size.height) {
+                        var x = stepPx
+                        while (x < size.width) {
+                            drawCircle(
+                                color = dotColor,
+                                radius = dotRadius,
+                                center = Offset(x, y)
+                            )
+                            x += stepPx
+                        }
+                        y += stepPx
+                    }
+
+                    // Hairline etched glass inset frame
+                    val inset = 10.dp.toPx()
+                    val frameColor = if (isDragging) {
+                        UbuntuOrange.copy(alpha = 0.42f)
+                    } else {
+                        Color.White.copy(alpha = 0.08f)
+                    }
+                    drawRoundRect(
+                        color = frameColor,
+                        topLeft = Offset(inset, inset),
+                        size = Size(
+                            (size.width - inset * 2f).coerceAtLeast(1f),
+                            (size.height - inset * 2f).coerceAtLeast(1f)
+                        ),
+                        cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx()),
+                        style = Stroke(width = 1.dp.toPx())
+                    )
+                }
+                .pointerInput(recognizer) {
+                    awaitEachGesture {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            if (SyntheticPointerDispatch.isActive) continue
+
+                            // Never hijack real physical USB/Bluetooth mouse events
+                            if (event.changes.any { it.type == PointerType.Mouse }) {
+                                latestOnPhysicalMouseObserved(SystemClock.uptimeMillis())
+                                continue
+                            }
+
+                            event.changes.forEach { it.consume() }
+                            val pressed = event.changes
+                                .filter { it.pressed && it.type == PointerType.Touch }
+                                .map { TouchPointSample(it.id.value, it.position) }
+                            recognizer.onFrame(pressed, SystemClock.uptimeMillis())
+                            if (pressed.isEmpty()) {
+                                if (!cursorEngine.isDragging) {
+                                    activeFeedbackLabel = null
+                                }
+                                break
+                            }
+                        }
+                    }
+                }
+                .testTag("pc_mode_fullscreen_touchpad_surface")
+        )
+
+        // 2. MINIMAL TOP SAFE-AREA HEADER: Subtle Trackpad Label + Small Exit Touchpad Control
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color.White.copy(alpha = 0.05f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f))
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.TouchApp,
-                            contentDescription = "Restore Virtual Touchpad",
-                            tint = Win12AccentBlue,
-                            modifier = Modifier.size(16.dp)
+                            contentDescription = null,
+                            tint = Win12AccentBlue.copy(alpha = 0.85f),
+                            modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            text = "Touchpad",
+                            text = "VEYRA Touchpad",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = Color.White.copy(alpha = 0.72f)
+                        )
+                    }
+                }
+
+                // Live compact gesture indicator pill (shown only during Drag / Scroll / Zoom)
+                val statusText = when {
+                    isDragging -> "DRAGGING"
+                    activeFeedbackLabel != null -> activeFeedbackLabel
+                    else -> null
+                }
+                AnimatedVisibility(
+                    visible = statusText != null,
+                    enter = fadeIn(tween(120)),
+                    exit = fadeOut(tween(160))
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (isDragging) UbuntuOrange.copy(alpha = 0.24f) else Win12AccentBlue.copy(alpha = 0.18f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isDragging) UbuntuOrange.copy(alpha = 0.65f) else Win12AccentBlue.copy(alpha = 0.50f)
+                        )
+                    ) {
+                        Text(
+                            text = statusText.orEmpty(),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = JetBrainsMonoFamily
+                            ),
+                            color = if (isDragging) Color(0xFFFFD8C8) else Win12AccentBlue,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Compact optional click-buttons visibility toggle
+                Surface(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onUpdateTouchpadSettings(
+                            touchpadSettings.copy(showClickButtons = !touchpadSettings.showClickButtons)
+                        )
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (touchpadSettings.showClickButtons) {
+                        Win12AccentBlue.copy(alpha = 0.16f)
+                    } else {
+                        Color.White.copy(alpha = 0.05f)
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (touchpadSettings.showClickButtons) {
+                            Win12AccentBlue.copy(alpha = 0.45f)
+                        } else {
+                            Color.White.copy(alpha = 0.12f)
+                        }
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 40.dp)
+                        .testTag("pc_mode_fullscreen_touchpad_buttons_toggle")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Mouse,
+                            contentDescription = if (touchpadSettings.showClickButtons) {
+                                "Hide left and right click buttons"
+                            } else {
+                                "Show left and right click buttons"
+                            },
+                            tint = if (touchpadSettings.showClickButtons) Win12AccentBlue else Color.White.copy(alpha = 0.65f),
+                            modifier = Modifier.size(14.dp)
+                        )
+                        if (!isPortrait) {
+                            Text(
+                                text = "Buttons",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                color = if (touchpadSettings.showClickButtons) Color.White else Color.White.copy(alpha = 0.65f)
+                            )
+                        }
+                    }
+                }
+
+                // Small, clearly visible Exit Touchpad control
+                Surface(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onExitTouchpad()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFF1A202E),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("pc_mode_fullscreen_touchpad_exit_btn")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Exit Touchpad",
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "Exit Touchpad",
                             style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 11.sp
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
                             ),
                             color = Color.White
                         )
@@ -597,403 +871,103 @@ fun VirtualTrackpadWidget(
                 }
             }
         }
-        return
-    }
 
-    CompositionLocalProvider(LocalCursorUiLayer provides CursorUiLayer.FLOATING_TOOL) {
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .zIndex(99900f)
-            .padding(end = 12.dp, bottom = 12.dp),
-        contentAlignment = Alignment.BottomEnd
-    ) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = Color(0xCC16151D),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
-            shadowElevation = 16.dp,
+        // 3. QUIET CENTER GESTURE HINT (ultra-subtle watermark, zero visual clutter)
+        Text(
+            text = if (isDragging) {
+                "Dragging • Lift finger to drop"
+            } else {
+                "1F Move & Tap  •  2F Scroll, Tap (Right-Click) & Pinch Zoom  •  Double-Tap & Hold to Drag"
+            },
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+            color = if (isDragging) UbuntuOrange.copy(alpha = 0.62f) else Color.White.copy(alpha = 0.22f),
             modifier = Modifier
-                .offset { IntOffset(clampedOffset.x.roundToInt(), clampedOffset.y.roundToInt()) }
-                .size(width = widgetWidthDp, height = widgetHeightDp)
-                .onGloballyPositioned { coords ->
-                    val p = coords.positionInRoot()
-                    cursorEngine.updateVirtualTouchpadBounds(
-                        Rect(p.x, p.y, p.x + coords.size.width, p.y + coords.size.height)
-                    )
-                }
-                .testTag("pc_mode_trackpad_widget")
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color(0xDE1B2030),
-                                Color(0xDC141722),
-                                Color(0xE20F121B)
-                            )
-                        )
-                    )
-            ) {
-                // Draggable Top Header Bar with Minimize (—) and Close (×)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(28.dp)
-                        .background(Color(0xEB1F2638))
-                        .pcCursorZone(PcCursorType.MOVE)
-                        .pointerInput(maxLeftDrag, maxUpDrag) {
-                            detectDragGestures { change, dragAmount ->
-                                change.consume()
-                                dragOffset = Offset(
-                                    x = (dragOffset.x + dragAmount.x).coerceIn(maxLeftDrag, 0f),
-                                    y = (dragOffset.y + dragAmount.y).coerceIn(maxUpDrag, 0f)
-                                )
-                            }
-                        }
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.DragIndicator,
-                            contentDescription = "Drag virtual touchpad",
-                            tint = Color.White.copy(alpha = 0.78f),
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = if (cursorEngine.isDragging) "Touchpad • DRAGGING" else "Virtual Touchpad",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            color = if (cursorEngine.isDragging) UbuntuOrange else Color.White.copy(alpha = 0.92f)
-                        )
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(20.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.08f))
-                                .clickable(onClick = onMinimize)
-                                .testTag("pc_mode_trackpad_minimize_btn"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Remove,
-                                contentDescription = "Minimize virtual touchpad",
-                                tint = Color.White.copy(alpha = 0.84f),
-                                modifier = Modifier.size(12.dp)
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(20.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.08f))
-                                .clickable(onClick = onMinimizeToNormal)
-                                .testTag("pc_mode_trackpad_close_btn"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Close virtual touchpad",
-                                tint = Color.White.copy(alpha = 0.84f),
-                                modifier = Modifier.size(12.dp)
-                            )
-                        }
-                    }
-                }
+                .align(Alignment.BottomCenter)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(
+                    bottom = if (touchpadSettings.showClickButtons) {
+                        if (isPortrait) 86.dp else 72.dp
+                    } else {
+                        18.dp
+                    },
+                    start = 20.dp,
+                    end = 20.dp
+                )
+        )
 
-                // Glassmorphic Touchpad Area + Right-Edge Vertical Scroll Strip
-                Row(
+        // 4. OPTIONAL LAPTOP-STYLE MECHANICAL LEFT-CLICK & RIGHT-CLICK BUTTONS
+        if (touchpadSettings.showClickButtons) {
+            val buttonHeight = if (isPortrait) 62.dp else 52.dp
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .height(buttonHeight)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF141824))
+                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
+                    .testTag("pc_mode_fullscreen_touchpad_click_bar"),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Left Click Zone
+                Box(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth()
-                        .padding(horizontal = 7.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    // Main Multi-Gesture Touchpad Surface
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(
-                                Brush.radialGradient(
-                                    colors = listOf(
-                                        Color.White.copy(alpha = if (cursorEngine.isDragging) 0.14f else 0.08f),
-                                        Color.White.copy(alpha = 0.03f)
-                                    )
-                                )
-                            )
-                            .border(
-                                width = 1.dp,
-                                color = if (cursorEngine.isDragging) {
-                                    UbuntuOrange.copy(alpha = 0.75f)
-                                } else {
-                                    Color.White.copy(alpha = 0.16f)
-                                },
-                                shape = RoundedCornerShape(11.dp)
-                            )
-                            .pointerInput(classicRecognizer) {
-                                awaitEachGesture {
-                                    while (true) {
-                                        val event = awaitPointerEvent(PointerEventPass.Main)
-                                        event.changes.forEach { it.consume() }
-                                        val pressed = event.changes
-                                            .filter { it.pressed }
-                                            .map { TouchPointSample(it.id.value, it.position) }
-                                        classicRecognizer.onFrame(pressed, SystemClock.uptimeMillis())
-                                        if (pressed.isEmpty()) break
-                                    }
-                                }
+                        .fillMaxHeight()
+                        .clickable {
+                            if (latestOnBeforeVirtualClick()) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                cursorEngine.triggerLeftClick()
                             }
-                            .testTag("pc_mode_trackpad_surface"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = if (cursorEngine.isDragging) {
-                                "Dragging • Release to drop"
-                            } else {
-                                "Slide • Tap • 2F Scroll • Hold"
-                            },
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                            color = if (cursorEngine.isDragging) {
-                                Color(0xFFFFD8C8)
-                            } else {
-                                Color.White.copy(alpha = 0.44f)
-                            }
-                        )
-                    }
-
-                    // Tactile Vertical Scroll Strip on Right Edge (drag smoothly OR tap top/bottom)
-                    Box(
-                        modifier = Modifier
-                            .width(34.dp)
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color.White.copy(alpha = 0.07f))
-                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(10.dp))
-                            .pointerInput(cursorEngine) {
-                                awaitEachGesture {
-                                    val firstEvent = awaitPointerEvent(PointerEventPass.Main)
-                                    val down = firstEvent.changes.firstOrNull { it.pressed } ?: return@awaitEachGesture
-                                    down.consume()
-                                    val startY = down.position.y
-                                    var lastY = startY
-                                    var totalMoved = 0f
-                                    var didContinuousScroll = false
-
-                                    while (true) {
-                                        val ev = awaitPointerEvent(PointerEventPass.Main)
-                                        val change = ev.changes.firstOrNull { it.id == down.id }
-                                            ?: ev.changes.firstOrNull()
-                                        if (change == null || !change.pressed) {
-                                            change?.consume()
-                                            break
-                                        }
-                                        change.consume()
-                                        val dy = change.position.y - lastY
-                                        lastY = change.position.y
-                                        if (abs(dy) > 0.2f) {
-                                            totalMoved += abs(dy)
-                                            didContinuousScroll = true
-                                            val scrollSign = if (latestSettings.naturalScrolling) 1f else -1f
-                                            cursorEngine.scrollContinuous(0f, dy * 1.45f * scrollSign)
-                                        }
-                                    }
-
-                                    if (didContinuousScroll) {
-                                        cursorEngine.endContinuousScroll()
-                                    }
-                                    if (totalMoved < 8f) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        if (startY < size.height / 2f) {
-                                            cursorEngine.scrollWheel(4.5f)
-                                        } else {
-                                            cursorEngine.scrollWheel(-4.5f)
-                                        }
-                                    }
-                                }
-                            }
-                            .testTag("pc_mode_scroll_strip"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(vertical = 4.dp),
-                            verticalArrangement = Arrangement.SpaceBetween,
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.KeyboardArrowUp,
-                                contentDescription = "Scroll up",
-                                tint = Color.White.copy(alpha = 0.80f),
-                                modifier = Modifier
-                                    .size(16.dp)
-                                    .testTag("pc_mode_scroll_up")
-                            )
-                            // Tactile scroll ridge lines
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(3.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                repeat(4) {
-                                    Box(
-                                        modifier = Modifier
-                                            .width(14.dp)
-                                            .height(1.5.dp)
-                                            .clip(CircleShape)
-                                            .background(Color.White.copy(alpha = 0.28f))
-                                    )
-                                }
-                            }
-                            Icon(
-                                imageVector = Icons.Default.KeyboardArrowDown,
-                                contentDescription = "Scroll down",
-                                tint = Color.White.copy(alpha = 0.80f),
-                                modifier = Modifier
-                                    .size(16.dp)
-                                    .testTag("pc_mode_scroll_down")
-                            )
                         }
-                    }
+                        .testTag("pc_mode_fullscreen_touchpad_left_click"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (isDragging) "Drop (Left Click)" else "Left Click",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = Color.White.copy(alpha = 0.86f)
+                    )
                 }
 
-                // Dedicated Tactile Left-Click, Drag-Lock, Middle-Click & Right-Click Buttons
-                Row(
+                // Hairline Mechanical Split Divider
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(35.dp)
-                        .padding(start = 7.dp, end = 7.dp, bottom = 7.dp),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        .width(1.dp)
+                        .fillMaxHeight(0.62f)
+                        .background(Color.White.copy(alpha = 0.14f))
+                )
+
+                // Right Click Zone
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clickable {
+                            if (latestOnBeforeVirtualClick()) {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                cursorEngine.triggerRightClick(onOpenContextMenu = {})
+                            }
+                        }
+                        .testTag("pc_mode_fullscreen_touchpad_right_click"),
+                    contentAlignment = Alignment.Center
                 ) {
-                    // Left-Click Button
-                    Surface(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            cursorEngine.triggerLeftClick()
-                        },
-                        shape = RoundedCornerShape(9.dp),
-                        color = Color.White.copy(alpha = 0.13f),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
-                        modifier = Modifier
-                            .weight(1.15f)
-                            .fillMaxHeight()
-                            .testTag("pc_mode_left_click")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = if (cursorEngine.isDragging) "Drop" else "Left",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = Color.White.copy(alpha = 0.96f)
-                            )
-                        }
-                    }
-
-                    // One-Hand Drag-Lock Toggle (paint / drag layers effortlessly)
-                    Surface(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            cursorEngine.toggleDragLock()
-                        },
-                        shape = RoundedCornerShape(9.dp),
-                        color = if (cursorEngine.isDragLocked) {
-                            UbuntuOrange.copy(alpha = 0.40f)
-                        } else {
-                            Color.White.copy(alpha = 0.09f)
-                        },
-                        border = BorderStroke(
-                            1.dp,
-                            if (cursorEngine.isDragLocked) UbuntuOrange else Color.White.copy(alpha = 0.18f)
+                    Text(
+                        text = "Right Click",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
                         ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .testTag("pc_mode_drag_lock")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = if (cursorEngine.isDragLocked) "Hold ON" else "DragLock",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = if (cursorEngine.isDragLocked) Color(0xFFFFE0B2) else Color.White.copy(alpha = 0.88f)
-                            )
-                        }
-                    }
-
-                    // Middle-Click Button
-                    Surface(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            cursorEngine.triggerMiddleClick()
-                        },
-                        shape = RoundedCornerShape(9.dp),
-                        color = Color.White.copy(alpha = 0.08f),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
-                        modifier = Modifier
-                            .width(34.dp)
-                            .fillMaxHeight()
-                            .testTag("pc_mode_middle_click")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = "M",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = Color.White.copy(alpha = 0.86f)
-                            )
-                        }
-                    }
-
-                    // Right-Click Button
-                    Surface(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            cursorEngine.triggerRightClick(onOpenContextMenu)
-                        },
-                        shape = RoundedCornerShape(9.dp),
-                        color = UbuntuOrange.copy(alpha = 0.26f),
-                        border = BorderStroke(1.dp, UbuntuOrange.copy(alpha = 0.65f)),
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .testTag("pc_mode_right_click")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = "Right",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = Color(0xFFFFD8C8)
-                            )
-                        }
-                    }
+                        color = Color.White.copy(alpha = 0.86f)
+                    )
                 }
             }
         }
-    }
     }
 }
 

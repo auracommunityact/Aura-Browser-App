@@ -49,12 +49,66 @@ object PcModeInputEngine {
     private var activeScrollTarget: View? = null
     private var activeScrollCurrentPos: Offset = Offset.Zero
 
+    // Full-Screen Virtual Touchpad normalized-to-GeckoView mapping state
+    @Volatile
+    private var directGeckoNormalizedMapping: Boolean = false
+
+    @Volatile
+    private var touchpadSurfaceWidthPx: Float = 1280f
+
+    @Volatile
+    private var touchpadSurfaceHeightPx: Float = 720f
+
+    fun configureFullScreenTouchpadMapping(
+        enabled: Boolean,
+        surfaceWidthPx: Float,
+        surfaceHeightPx: Float
+    ) {
+        directGeckoNormalizedMapping = enabled
+        touchpadSurfaceWidthPx = surfaceWidthPx.coerceAtLeast(1f)
+        touchpadSurfaceHeightPx = surfaceHeightPx.coerceAtLeast(1f)
+    }
+
+    /**
+     * Maps a Full-Screen Virtual Touchpad cursor coordinate `(cursorPx.x, cursorPx.y)` within
+     * `[0..touchpadWidthPx, 0..touchpadHeightPx]` proportionally into the target webpage viewport
+     * `[0..targetWidthPx, 0..targetHeightPx]` so both portrait and landscape touchpad orientations
+     * reach 100% of actual webpage elements cleanly without dead zones.
+     */
+    fun mapNormalizedTouchpadCoords(
+        cursorPx: Offset,
+        touchpadWidthPx: Float,
+        touchpadHeightPx: Float,
+        targetWidthPx: Float,
+        targetHeightPx: Float
+    ): Offset {
+        val safePadW = touchpadWidthPx.coerceAtLeast(1f)
+        val safePadH = touchpadHeightPx.coerceAtLeast(1f)
+        val safeTargetW = targetWidthPx.coerceAtLeast(1f)
+        val safeTargetH = targetHeightPx.coerceAtLeast(1f)
+        val normX = (cursorPx.x / safePadW).coerceIn(0f, 1f)
+        val normY = (cursorPx.y / safePadH).coerceIn(0f, 1f)
+        return Offset(
+            x = (normX * safeTargetW).coerceIn(0f, (safeTargetW - 1f).coerceAtLeast(0f)),
+            y = (normY * safeTargetH).coerceIn(0f, (safeTargetH - 1f).coerceAtLeast(0f))
+        )
+    }
+
     private fun toViewLocalCoords(
         targetView: View,
         rootWindowPos: Offset,
         cursorRootPx: Offset
     ): Offset? {
         if (targetView.width <= 0 || targetView.height <= 0) return null
+        if (directGeckoNormalizedMapping && targetView is GeckoView) {
+            return mapNormalizedTouchpadCoords(
+                cursorPx = cursorRootPx,
+                touchpadWidthPx = touchpadSurfaceWidthPx,
+                touchpadHeightPx = touchpadSurfaceHeightPx,
+                targetWidthPx = targetView.width.toFloat(),
+                targetHeightPx = targetView.height.toFloat()
+            )
+        }
         val viewLoc = IntArray(2)
         targetView.getLocationInWindow(viewLoc)
         val localX = (rootWindowPos.x + cursorRootPx.x) - viewLoc[0]
@@ -79,14 +133,14 @@ object PcModeInputEngine {
         metaState: Int = 0
     ) {
         val now = SystemClock.uptimeMillis()
-        if (rootView != null) {
+        if (!directGeckoNormalizedMapping && rootView != null) {
             val local = toViewLocalCoords(rootView, rootWindowPos, cursorRootPx)
             if (local != null) {
                 dispatchMouseHoverEvent(rootView, MotionEvent.ACTION_HOVER_MOVE, local, now, metaState)
             }
         }
 
-        val gv = if (isViewportOccluded) null else geckoView
+        val gv = if (isViewportOccluded && !directGeckoNormalizedMapping) null else geckoView
         val gvLocal = gv?.let { toViewLocalCoords(it, rootWindowPos, cursorRootPx) }
         if (gv != null && gvLocal != null) {
             if (!isHoveringGeckoView) {
@@ -178,6 +232,15 @@ object PcModeInputEngine {
         rootWindowPos: Offset,
         cursorRootPx: Offset
     ): ResolvedClickTarget? {
+        if (directGeckoNormalizedMapping) {
+            val gv = geckoView ?: return null
+            val gvLocal = toViewLocalCoords(gv, rootWindowPos, cursorRootPx) ?: return null
+            return ResolvedClickTarget(
+                view = gv,
+                local = gvLocal,
+                isGeckoMouseTarget = true
+            )
+        }
         if (!isViewportOccluded && geckoView != null) {
             val gvLocal = toViewLocalCoords(geckoView, rootWindowPos, cursorRootPx)
             if (gvLocal != null) {
@@ -324,7 +387,7 @@ object PcModeInputEngine {
         cursorRootPx: Offset,
         metaState: Int = 0
     ): Boolean {
-        if (isViewportOccluded || geckoView == null) return false
+        if ((isViewportOccluded && !directGeckoNormalizedMapping) || geckoView == null) return false
         val gvLocal = toViewLocalCoords(geckoView, rootWindowPos, cursorRootPx) ?: return false
 
         val downTime = SystemClock.uptimeMillis()
@@ -362,7 +425,7 @@ object PcModeInputEngine {
         cursorRootPx: Offset,
         metaState: Int = 0
     ): Boolean {
-        if (isViewportOccluded || geckoView == null) return false
+        if ((isViewportOccluded && !directGeckoNormalizedMapping) || geckoView == null) return false
         val gvLocal = toViewLocalCoords(geckoView, rootWindowPos, cursorRootPx) ?: return false
 
         val downTime = SystemClock.uptimeMillis()
@@ -583,13 +646,14 @@ object PcModeInputEngine {
         horizontalScrollUnits: Float = 0f,
         metaState: Int = 0
     ): Boolean {
-        val gv = if (isViewportOccluded) null else geckoView
+        val gv = if (isViewportOccluded && !directGeckoNormalizedMapping) null else geckoView
         val gvLocal = gv?.let { toViewLocalCoords(it, rootWindowPos, cursorRootPx) }
         if (gv != null && gvLocal != null) {
             if (dispatchMouseWheelToView(gv, gvLocal, verticalScrollUnits, horizontalScrollUnits, metaState)) {
                 return true
             }
         }
+        if (directGeckoNormalizedMapping) return false
 
         val target = rootView ?: gv ?: return false
         val local = toViewLocalCoords(target, rootWindowPos, cursorRootPx)
@@ -617,7 +681,7 @@ object PcModeInputEngine {
         deltaY: Float,
         metaState: Int = 0
     ) {
-        val gv = if (isViewportOccluded) null else geckoView
+        val gv = if (isViewportOccluded && !directGeckoNormalizedMapping) null else geckoView
         val gvLocal = gv?.let { toViewLocalCoords(it, rootWindowPos, cursorRootPx) }
         if (gv != null && gvLocal != null) {
             endContinuousScroll()
@@ -627,6 +691,7 @@ object PcModeInputEngine {
                 return
             }
         }
+        if (directGeckoNormalizedMapping) return
 
         val target = rootView ?: gv ?: return
         val now = SystemClock.uptimeMillis()

@@ -4,7 +4,6 @@ import android.content.Context
 import android.view.InputDevice
 import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.test.core.app.ApplicationProvider
 import com.example.settings.BrowserInputMode
 import com.example.settings.PcModeStore
@@ -15,6 +14,7 @@ import com.example.ui.pcmode.CursorEngineController
 import com.example.ui.pcmode.ExternalMouseDetector
 import com.example.ui.pcmode.GestureScheduler
 import com.example.ui.pcmode.InputClickSource
+import com.example.ui.pcmode.PcModeInputEngine
 import com.example.ui.pcmode.SyntheticPointerDispatch
 import com.example.ui.pcmode.TouchPointSample
 import com.example.ui.pcmode.TouchpadGestureCallbacks
@@ -30,14 +30,19 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * Comprehensive JVM / Robolectric verification suite for the VEYRA Browser Four-Mode Input Control System:
+ * Comprehensive JVM / Robolectric verification suite for VEYRA Browser's Four-Mode Input Control
+ * System & Full-Screen Virtual Touchpad:
  * 1. Persisted Four-Mode model (`TOUCH_MOBILE`, `PC_TOUCHSCREEN`, `PC_VIRTUAL_TOUCHPAD`, `EXTERNAL_MOUSE`)
- *    and all 7 `TouchpadSettings` options.
- * 2. Unified `VeyraInputCoordinator` routing policies, panel minimize/restore/close transitions,
- *    strict non-auto-switching when mice connect/disconnect, duplicate-click prevention, and rotation clamping.
- * 3. Real `ExternalMouseDetector` hardware device & `MotionEvent` classification (excluding virtual devices).
- * 4. `TouchpadGestureRecognizer` live gesture behavior for all 7 settings + 2-finger pinch-to-zoom + `ACTION_CANCEL`.
- * 5. `CursorEngineController` pointer speed & sensitivity scaling, virtual touchpad exclusion bounds, and resize clamping.
+ *    and all persisted `TouchpadSettings` (speed, sensitivity, tap-to-click, natural scrolling,
+ *    two-finger scrolling, right-click gesture, drag & drop, optional Left/Right click buttons).
+ * 2. Unified `VeyraInputCoordinator` Full-Screen Virtual Touchpad activation/exit (hiding browser
+ *    UI while keeping webpage live, zero floating touchpad anywhere, exact restoration on exit),
+ *    strict non-auto-switching when hardware mice connect/disconnect, and duplicate-click prevention.
+ * 3. Normalized Full-Screen Virtual Touchpad -> GeckoView coordinate mapping across both portrait
+ *    and landscape orientations.
+ * 4. Real `ExternalMouseDetector` hardware device & `MotionEvent` classification (excluding virtual devices).
+ * 5. `TouchpadGestureRecognizer` live gesture behavior for all gestures + 2-finger pinch zoom + `ACTION_CANCEL`.
+ * 6. `CursorEngineController` pointer speed & sensitivity scaling and orientation resize clamping.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -60,52 +65,47 @@ class VeyraFourModeInputSystemTest {
 
     @Test
     fun pcModeStore_persistsAllFourInputModesAndSynchronizesPcFlag() {
-        // Default: Touch Mode (mobile)
         assertEquals(BrowserInputMode.TOUCH_MOBILE, PcModeStore.getInputMode(context))
         assertFalse(PcModeStore.isPcModeEnabled(context))
 
-        // Mode 2: PC Mode – Touchscreen
         PcModeStore.setInputMode(context, BrowserInputMode.PC_TOUCHSCREEN)
         assertEquals(BrowserInputMode.PC_TOUCHSCREEN, PcModeStore.getInputMode(context))
         assertTrue(PcModeStore.isPcModeEnabled(context))
         assertEquals(BrowserInputMode.PC_TOUCHSCREEN, PcModeStore.getLastPcInputMode(context))
         assertFalse(BrowserInputMode.PC_TOUCHSCREEN.usesSimulatedBrowserCursor)
 
-        // Mode 3: PC Mode – Virtual Touchpad
         PcModeStore.setInputMode(context, BrowserInputMode.PC_VIRTUAL_TOUCHPAD)
         assertEquals(BrowserInputMode.PC_VIRTUAL_TOUCHPAD, PcModeStore.getInputMode(context))
         assertTrue(PcModeStore.isPcModeEnabled(context))
         assertTrue(BrowserInputMode.PC_VIRTUAL_TOUCHPAD.usesSimulatedBrowserCursor)
         assertFalse(BrowserInputMode.PC_VIRTUAL_TOUCHPAD.usesNativeOsPointer)
 
-        // Mode 4: External Mouse (Bluetooth / USB)
         PcModeStore.setInputMode(context, BrowserInputMode.EXTERNAL_MOUSE)
         assertEquals(BrowserInputMode.EXTERNAL_MOUSE, PcModeStore.getInputMode(context))
         assertTrue(PcModeStore.isPcModeEnabled(context))
         assertFalse(BrowserInputMode.EXTERNAL_MOUSE.usesSimulatedBrowserCursor)
         assertTrue(BrowserInputMode.EXTERNAL_MOUSE.usesNativeOsPointer)
 
-        // Switching back to Touch Mode disables PC Mode, yet remembers last PC input mode
         PcModeStore.setInputMode(context, BrowserInputMode.TOUCH_MOBILE)
         assertEquals(BrowserInputMode.TOUCH_MOBILE, PcModeStore.getInputMode(context))
         assertFalse(PcModeStore.isPcModeEnabled(context))
         assertEquals(BrowserInputMode.EXTERNAL_MOUSE, PcModeStore.getLastPcInputMode(context))
 
-        // Re-enabling PC Mode restores last PC input mode
         PcModeStore.setPcModeEnabled(context, true)
         assertEquals(BrowserInputMode.EXTERNAL_MOUSE, PcModeStore.getInputMode(context))
     }
 
     @Test
-    fun pcModeStore_persistsAndClampsAllSevenTouchpadSettings() {
+    fun pcModeStore_persistsAndClampsAllTouchpadSettingsIncludingClickButtons() {
         val custom = TouchpadSettings(
-            pointerSpeed = 9.9f,          // above max -> clamped to MAX_POINTER_SPEED (2.5f)
-            pointerSensitivity = 0.1f,    // below min -> clamped to MIN_SENSITIVITY (0.8f)
+            pointerSpeed = 9.9f,          // clamped to MAX_POINTER_SPEED (2.5f)
+            pointerSensitivity = 0.1f,    // clamped to MIN_SENSITIVITY (0.8f)
             tapToClick = false,
             naturalScrolling = false,
             twoFingerScrolling = false,
             rightClickGesture = false,
-            dragAndDrop = false
+            dragAndDrop = false,
+            showClickButtons = false
         )
         PcModeStore.setTouchpadSettings(context, custom)
 
@@ -117,6 +117,7 @@ class VeyraFourModeInputSystemTest {
         assertFalse(restored.twoFingerScrolling)
         assertFalse(restored.rightClickGesture)
         assertFalse(restored.dragAndDrop)
+        assertFalse(restored.showClickButtons)
     }
 
     @Test
@@ -144,26 +145,27 @@ class VeyraFourModeInputSystemTest {
     }
 
     // -------------------------------------------------------------------------
-    // 2. Unified Input Coordinator Policies & Non-Auto-Switching Guarantee
+    // 2. Unified Coordinator: Full-Screen Virtual Touchpad & Zero Floating Panel
     // -------------------------------------------------------------------------
 
     @Test
-    fun coordinator_producesExactRoutingPolicyForAllFourModes() {
+    fun coordinator_producesExactRoutingPolicyAndFullScreenTouchpadLifecycle() {
         val coordinator = VeyraInputCoordinator(
             initialInputMode = BrowserInputMode.TOUCH_MOBILE,
             initialPointerMode = PcPointerMode.NORMAL
         )
 
-        // Mode 1: Touch Mode
+        // Mode 1: Touch Mode (cannot open PC full-screen touchpad in mobile mode)
+        coordinator.activateFullScreenTouchpad()
         val touchPolicy = coordinator.currentPolicy()
         assertFalse(touchPolicy.usesDesktopRendering)
+        assertFalse(touchPolicy.showFullScreenVirtualTouchpad)
+        assertFalse(touchPolicy.hideBrowserChromeForTouchpad)
         assertFalse(touchPolicy.showSimulatedVirtualCursor)
-        assertFalse(touchPolicy.showFloatingTouchpadPanel)
         assertTrue(touchPolicy.allowDirectTouchOnWebpage)
-        assertTrue(touchPolicy.allowNativePinchZoomOnWebpage)
         assertFalse(touchPolicy.suppressSystemIme)
 
-        // Mode 2: PC Mode – Touchscreen (MUST hide simulated cursor & allow native touch/pinch)
+        // Mode 2: PC Mode – Touchscreen (no simulated cursor, native touch & pinch zoom)
         coordinator.syncFromPreferences(
             newInputMode = BrowserInputMode.PC_TOUCHSCREEN,
             newPointerMode = PcPointerMode.NORMAL,
@@ -171,43 +173,44 @@ class VeyraFourModeInputSystemTest {
         )
         val pcTouchPolicy = coordinator.currentPolicy()
         assertTrue(pcTouchPolicy.usesDesktopRendering)
+        assertFalse(pcTouchPolicy.showFullScreenVirtualTouchpad)
+        assertFalse(pcTouchPolicy.hideBrowserChromeForTouchpad)
         assertFalse(pcTouchPolicy.showSimulatedVirtualCursor)
-        assertFalse(pcTouchPolicy.showFloatingTouchpadPanel)
-        assertFalse(pcTouchPolicy.interceptFullscreenTouchAsTouchpad)
         assertTrue(pcTouchPolicy.allowDirectTouchOnWebpage)
         assertTrue(pcTouchPolicy.allowNativePinchZoomOnWebpage)
 
-        // Mode 3: PC Mode – Virtual Touchpad (shows floating touchpad & simulated cursor)
+        // Mode 3: PC Mode – Full-Screen Virtual Touchpad activated from toolbar icon
         coordinator.syncFromPreferences(
             newInputMode = BrowserInputMode.PC_VIRTUAL_TOUCHPAD,
             newPointerMode = PcPointerMode.CLASSIC,
             newTouchpadSettings = TouchpadSettings()
         )
-        val touchpadPolicy = coordinator.currentPolicy()
-        assertTrue(touchpadPolicy.usesDesktopRendering)
-        assertTrue(touchpadPolicy.showSimulatedVirtualCursor)
-        assertTrue(touchpadPolicy.showFloatingTouchpadPanel)
-        assertFalse(touchpadPolicy.interceptFullscreenTouchAsTouchpad)
-        assertTrue(touchpadPolicy.passPhysicalMouseNatively)
-
-        // Minimize -> keeps simulated cursor active with compact restore pill
-        coordinator.minimizeTouchpadPanel()
-        assertFalse(coordinator.isTouchpadPanelOpen)
-        assertTrue(coordinator.isTouchpadPanelMinimized)
-        assertTrue(coordinator.currentPolicy().showSimulatedVirtualCursor)
-
-        // Toolbar tap from minimized -> restores floating touchpad panel
-        coordinator.toggleTouchpadPanelFromToolbar()
-        assertTrue(coordinator.isTouchpadPanelOpen)
-        assertFalse(coordinator.isTouchpadPanelMinimized)
-
-        // Close panel completely -> hides both panel and simulated cursor
-        coordinator.closeTouchpadPanel()
-        assertFalse(coordinator.isTouchpadPanelOpen)
-        assertFalse(coordinator.isTouchpadPanelMinimized)
+        // Before activating full-screen touchpad, NO floating panel or floating cursor appears
+        assertFalse(coordinator.currentPolicy().showFullScreenVirtualTouchpad)
         assertFalse(coordinator.currentPolicy().showSimulatedVirtualCursor)
 
-        // Mode 4: External Mouse (MUST hide simulated virtual cursor so no double cursor!)
+        // Tap toolbar Touchpad icon -> activates Full-Screen Virtual Touchpad
+        coordinator.activateFullScreenTouchpad()
+        val activeFullScreenPolicy = coordinator.currentPolicy()
+        assertTrue(activeFullScreenPolicy.usesDesktopRendering)
+        assertTrue(activeFullScreenPolicy.showFullScreenVirtualTouchpad)
+        assertTrue(activeFullScreenPolicy.hideBrowserChromeForTouchpad)
+        assertTrue(activeFullScreenPolicy.showSimulatedVirtualCursor)
+        assertTrue(activeFullScreenPolicy.useDirectGeckoNormalizedMapping)
+        assertFalse(activeFullScreenPolicy.allowDirectTouchOnWebpage)
+        assertTrue(activeFullScreenPolicy.passPhysicalMouseNatively)
+
+        // Tap Exit Touchpad -> immediately restores browser UI without closing/reloading page
+        coordinator.exitFullScreenTouchpad()
+        val restoredPolicy = coordinator.currentPolicy()
+        assertTrue(restoredPolicy.usesDesktopRendering)
+        assertFalse(restoredPolicy.showFullScreenVirtualTouchpad)
+        assertFalse(restoredPolicy.hideBrowserChromeForTouchpad)
+        assertFalse(restoredPolicy.showSimulatedVirtualCursor)
+        assertFalse(restoredPolicy.useDirectGeckoNormalizedMapping)
+        assertTrue(restoredPolicy.allowDirectTouchOnWebpage)
+
+        // Mode 4: External Mouse (MUST hide simulated virtual cursor so no double cursor with OS pointer!)
         coordinator.syncFromPreferences(
             newInputMode = BrowserInputMode.EXTERNAL_MOUSE,
             newPointerMode = PcPointerMode.NORMAL,
@@ -215,9 +218,8 @@ class VeyraFourModeInputSystemTest {
         )
         val externalMousePolicy = coordinator.currentPolicy()
         assertTrue(externalMousePolicy.usesDesktopRendering)
+        assertFalse(externalMousePolicy.showFullScreenVirtualTouchpad)
         assertFalse(externalMousePolicy.showSimulatedVirtualCursor)
-        assertFalse(externalMousePolicy.showFloatingTouchpadPanel)
-        assertFalse(externalMousePolicy.interceptFullscreenTouchAsTouchpad)
         assertTrue(externalMousePolicy.passPhysicalMouseNatively)
     }
 
@@ -236,13 +238,11 @@ class VeyraFourModeInputSystemTest {
             supportsRelativePointer = true
         )
 
-        // Connect Bluetooth mouse -> status updates, mode stays PC_TOUCHSCREEN!
         coordinator.syncConnectedMice(listOf(logitechMouse))
         assertTrue(coordinator.hasConnectedExternalMouse)
         assertEquals(1, coordinator.connectedExternalMice.size)
         assertEquals(BrowserInputMode.PC_TOUCHSCREEN, coordinator.inputMode)
 
-        // User manually selects EXTERNAL_MOUSE -> disconnect mouse -> mode stays EXTERNAL_MOUSE!
         coordinator.syncFromPreferences(
             newInputMode = BrowserInputMode.EXTERNAL_MOUSE,
             newPointerMode = PcPointerMode.NORMAL,
@@ -260,54 +260,56 @@ class VeyraFourModeInputSystemTest {
             initialPointerMode = PcPointerMode.CLASSIC
         )
 
-        // First virtual touchpad click succeeds
         assertTrue(coordinator.shouldAcceptClick(InputClickSource.VIRTUAL_TOUCHPAD, nowMs = 1_000L))
-        // Cross-source duplicate within 60ms is rejected
         assertFalse(coordinator.shouldAcceptClick(InputClickSource.DIRECT_TOUCH, nowMs = 1_030L))
-        // After 60ms window, direct touch is accepted
         assertTrue(coordinator.shouldAcceptClick(InputClickSource.DIRECT_TOUCH, nowMs = 1_080L))
 
-        // Real physical mouse event observed at t=2000 -> virtual click within 120ms is suppressed
         coordinator.onPhysicalMouseEventObserved(nowMs = 2_000L)
         assertFalse(coordinator.shouldAcceptClick(InputClickSource.VIRTUAL_TOUCHPAD, nowMs = 2_090L))
-        // After 120ms priority window, virtual click is allowed again
         assertTrue(coordinator.shouldAcceptClick(InputClickSource.VIRTUAL_TOUCHPAD, nowMs = 2_150L))
     }
 
+    // -------------------------------------------------------------------------
+    // 3. Full-Screen Virtual Touchpad Normalized Coordinate Mapping (Portrait & Landscape)
+    // -------------------------------------------------------------------------
+
     @Test
-    fun coordinator_clampsFloatingPanelOffsetSafelyOnRotationAndResize() {
-        val coordinator = VeyraInputCoordinator()
-        // Panel dragged far to top-left in landscape (1920x1080)
-        val landscapeOffset = Offset(x = -1400f, y = -700f)
-
-        // Screen rotates to smaller viewport (720x1280) with panel 260x200 and margin 16
-        val clamped = coordinator.clampPanelOffsetForViewport(
-            currentOffset = landscapeOffset,
-            panelWidthPx = 260f,
-            panelHeightPx = 200f,
-            viewportWidthPx = 720f,
-            viewportHeightPx = 1280f,
-            marginPx = 16f
+    fun normalizedTouchpadMapping_mapsAccuratelyAcrossLandscapeAndPortraitOrientations() {
+        // Landscape full-screen touchpad (1920x1080) -> GeckoView content pane (1920x920)
+        val landscapeCenter = PcModeInputEngine.mapNormalizedTouchpadCoords(
+            cursorPx = Offset(960f, 540f),
+            touchpadWidthPx = 1920f,
+            touchpadHeightPx = 1080f,
+            targetWidthPx = 1920f,
+            targetHeightPx = 920f
         )
-        // maxLeft = -(720 - 260 - 32) = -428f; maxUp = -(1280 - 200 - 32) = -1048f
-        assertEquals(-428f, clamped.x, 0.01f)
-        assertEquals(-700f, clamped.y, 0.01f)
+        assertEquals(960f, landscapeCenter.x, 0.5f)
+        assertEquals(460f, landscapeCenter.y, 0.5f)
 
-        // Positive overshoot is clamped to 0f (bottom-right anchor)
-        val clampedPositive = coordinator.clampPanelOffsetForViewport(
-            currentOffset = Offset(120f, 95f),
-            panelWidthPx = 260f,
-            panelHeightPx = 200f,
-            viewportWidthPx = 720f,
-            viewportHeightPx = 1280f,
-            marginPx = 16f
+        // Portrait full-screen touchpad (1080x2340) -> GeckoView content pane (1080x2180)
+        val portraitTopLeft = PcModeInputEngine.mapNormalizedTouchpadCoords(
+            cursorPx = Offset(0f, 0f),
+            touchpadWidthPx = 1080f,
+            touchpadHeightPx = 2340f,
+            targetWidthPx = 1080f,
+            targetHeightPx = 2180f
         )
-        assertEquals(0f, clampedPositive.x, 0.01f)
-        assertEquals(0f, clampedPositive.y, 0.01f)
+        assertEquals(0f, portraitTopLeft.x, 0.01f)
+        assertEquals(0f, portraitTopLeft.y, 0.01f)
+
+        val portraitBottomRight = PcModeInputEngine.mapNormalizedTouchpadCoords(
+            cursorPx = Offset(1080f, 2340f),
+            touchpadWidthPx = 1080f,
+            touchpadHeightPx = 2340f,
+            targetWidthPx = 1080f,
+            targetHeightPx = 2180f
+        )
+        assertEquals(1079f, portraitBottomRight.x, 0.5f)
+        assertEquals(2179f, portraitBottomRight.y, 0.5f)
     }
 
     // -------------------------------------------------------------------------
-    // 3. External Mouse Hardware Classification
+    // 4. External Mouse Hardware Classification
     // -------------------------------------------------------------------------
 
     @Test
@@ -326,7 +328,6 @@ class VeyraFourModeInputSystemTest {
                 name = "Bluetooth Mouse"
             )
         )
-        // Virtual Android input devices must be excluded
         assertFalse(
             ExternalMouseDetector.isPhysicalMouseDescriptor(
                 sources = InputDevice.SOURCE_MOUSE,
@@ -334,7 +335,6 @@ class VeyraFourModeInputSystemTest {
                 name = "Virtual"
             )
         )
-        // Standard touchscreens must be excluded
         assertFalse(
             ExternalMouseDetector.isPhysicalMouseDescriptor(
                 sources = InputDevice.SOURCE_TOUCHSCREEN,
@@ -342,7 +342,6 @@ class VeyraFourModeInputSystemTest {
                 name = "fts_ts"
             )
         )
-        // Synthetic virtual-touch stub names must be excluded
         assertFalse(
             ExternalMouseDetector.isPhysicalMouseDescriptor(
                 sources = InputDevice.SOURCE_MOUSE,
@@ -370,7 +369,6 @@ class VeyraFourModeInputSystemTest {
         try {
             assertTrue(ExternalMouseDetector.isPhysicalMouseMotionEvent(realMouseEvent))
 
-            // During VEYRA's own synthetic cursor injection, MUST return false
             val detectedDuringSynthetic = try {
                 SyntheticPointerDispatch.isActive = true
                 ExternalMouseDetector.isPhysicalMouseMotionEvent(realMouseEvent)
@@ -394,7 +392,7 @@ class VeyraFourModeInputSystemTest {
     }
 
     // -------------------------------------------------------------------------
-    // 4. Touchpad Gesture Recognizer & All 7 Touchpad Settings
+    // 5. Touchpad Gesture Recognizer & All Settings
     // -------------------------------------------------------------------------
 
     private class FakeGestureScheduler : GestureScheduler {
@@ -456,7 +454,6 @@ class VeyraFourModeInputSystemTest {
             initialSettings = TouchpadSettings(tapToClick = true)
         )
 
-        // Single quick tap -> fires Left-Click after disambiguation window
         scheduler.nowMs = 100L
         recognizer.onFrame(listOf(TouchPointSample(1L, Offset(50f, 50f))), 100L)
         scheduler.nowMs = 160L
@@ -464,7 +461,6 @@ class VeyraFourModeInputSystemTest {
         scheduler.advanceTo(450L)
         assertEquals(1, cb.leftClicks)
 
-        // Disable tapToClick -> tap MUST NOT fire Left-Click
         recognizer.updateSettings(TouchpadSettings(tapToClick = false))
         scheduler.nowMs = 1000L
         recognizer.onFrame(listOf(TouchPointSample(1L, Offset(50f, 50f))), 1000L)
@@ -484,7 +480,6 @@ class VeyraFourModeInputSystemTest {
             initialSettings = TouchpadSettings(twoFingerScrolling = true, naturalScrolling = true)
         )
 
-        // 2 fingers drag downward (+30px) & right (+10px) with naturalScrolling = true
         recognizer.onFrame(
             listOf(TouchPointSample(1L, Offset(40f, 40f)), TouchPointSample(2L, Offset(90f, 40f))),
             100L
@@ -496,11 +491,10 @@ class VeyraFourModeInputSystemTest {
         recognizer.onFrame(emptyList(), 140L)
 
         assertEquals(1, cb.scrolls.size)
-        assertTrue("Natural scrolling should keep positive dy", cb.scrolls.last().y > 0f)
-        assertTrue("Natural scrolling should keep positive dx", cb.scrolls.last().x > 0f)
+        assertTrue(cb.scrolls.last().y > 0f)
+        assertTrue(cb.scrolls.last().x > 0f)
         assertEquals(1, cb.scrollEnds)
 
-        // Flip naturalScrolling = false (reverse/traditional scroll direction)
         cb.scrolls.clear()
         recognizer.updateSettings(TouchpadSettings(twoFingerScrolling = true, naturalScrolling = false))
         recognizer.onFrame(
@@ -514,10 +508,9 @@ class VeyraFourModeInputSystemTest {
         recognizer.onFrame(emptyList(), 340L)
 
         assertEquals(1, cb.scrolls.size)
-        assertTrue("Non-natural scrolling must invert dy", cb.scrolls.last().y < 0f)
-        assertTrue("Non-natural scrolling must invert dx", cb.scrolls.last().x < 0f)
+        assertTrue(cb.scrolls.last().y < 0f)
+        assertTrue(cb.scrolls.last().x < 0f)
 
-        // Disable twoFingerScrolling -> NO scroll emitted
         cb.scrolls.clear()
         recognizer.updateSettings(TouchpadSettings(twoFingerScrolling = false, naturalScrolling = true))
         recognizer.onFrame(
@@ -542,7 +535,6 @@ class VeyraFourModeInputSystemTest {
             initialSettings = TouchpadSettings(rightClickGesture = true, dragAndDrop = true)
         )
 
-        // 2-finger quick tap -> Right-Click
         recognizer.onFrame(
             listOf(TouchPointSample(1L, Offset(30f, 30f)), TouchPointSample(2L, Offset(80f, 30f))),
             100L
@@ -550,14 +542,12 @@ class VeyraFourModeInputSystemTest {
         recognizer.onFrame(emptyList(), 180L)
         assertEquals(1, cb.rightClicks)
 
-        // 1-finger long press (>= 550ms) -> Right-Click
         scheduler.nowMs = 500L
         recognizer.onFrame(listOf(TouchPointSample(1L, Offset(40f, 40f))), 500L)
         scheduler.advanceTo(1100L)
         recognizer.onFrame(emptyList(), 1120L)
         assertEquals(2, cb.rightClicks)
 
-        // Disable rightClickGesture -> neither 2-finger tap nor long press triggers Right-Click
         recognizer.updateSettings(TouchpadSettings(rightClickGesture = false, dragAndDrop = true))
         recognizer.onFrame(
             listOf(TouchPointSample(1L, Offset(30f, 30f)), TouchPointSample(2L, Offset(80f, 30f))),
@@ -570,7 +560,6 @@ class VeyraFourModeInputSystemTest {
         recognizer.onFrame(emptyList(), 2420L)
         assertEquals(2, cb.rightClicks)
 
-        // Double-tap-and-hold drag when dragAndDrop = true -> fires onDragStart + onDragEnd
         scheduler.nowMs = 3000L
         recognizer.onFrame(listOf(TouchPointSample(1L, Offset(50f, 50f))), 3000L)
         scheduler.nowMs = 3060L
@@ -584,7 +573,6 @@ class VeyraFourModeInputSystemTest {
         assertEquals(1, cb.dragStarts)
         assertEquals(1, cb.dragEnds)
 
-        // Disable dragAndDrop -> double-tap-and-hold MUST NOT start drag
         recognizer.updateSettings(TouchpadSettings(rightClickGesture = false, dragAndDrop = false))
         scheduler.nowMs = 4000L
         recognizer.onFrame(listOf(TouchPointSample(1L, Offset(50f, 50f))), 4000L)
@@ -609,7 +597,6 @@ class VeyraFourModeInputSystemTest {
             initialSettings = TouchpadSettings(twoFingerScrolling = true, rightClickGesture = true)
         )
 
-        // Two fingers start 40px apart centered at x=100, then spread outward symmetrically to 120px apart
         recognizer.onFrame(
             listOf(TouchPointSample(1L, Offset(80f, 100f)), TouchPointSample(2L, Offset(120f, 100f))),
             100L
@@ -624,9 +611,9 @@ class VeyraFourModeInputSystemTest {
         )
         recognizer.onFrame(emptyList(), 160L)
 
-        assertTrue("Pinch-out should emit zoom scale > 1.0f", cb.pinchScales.any { it > 1.0f })
-        assertTrue("Pinch should NOT trigger 2-finger scroll", cb.scrolls.isEmpty())
-        assertEquals("Pinch should NOT trigger right-click", 0, cb.rightClicks)
+        assertTrue(cb.pinchScales.any { it > 1.0f })
+        assertTrue(cb.scrolls.isEmpty())
+        assertEquals(0, cb.rightClicks)
     }
 
     @Test
@@ -641,7 +628,6 @@ class VeyraFourModeInputSystemTest {
         val cursorEngine = CursorEngineController()
         val coordinator = VeyraInputCoordinator()
 
-        // Start a drag via double-tap-and-hold
         scheduler.nowMs = 100L
         recognizer.onFrame(listOf(TouchPointSample(1L, Offset(50f, 50f))), 100L)
         scheduler.nowMs = 150L
@@ -653,7 +639,6 @@ class VeyraFourModeInputSystemTest {
         assertEquals(1, cb.dragStarts)
         assertEquals(0, cb.dragEnds)
 
-        // System interrupts gesture with ACTION_CANCEL -> handlePointerCancel ends drag cleanly
         coordinator.handlePointerCancel(cursorEngine, listOf(recognizer))
         assertEquals(1, cb.dragEnds)
         assertFalse(cursorEngine.isDragging)
@@ -661,11 +646,11 @@ class VeyraFourModeInputSystemTest {
     }
 
     // -------------------------------------------------------------------------
-    // 5. Cursor Engine Speed/Sensitivity Scaling, Touchpad Bounds & Resize Clamping
+    // 6. Cursor Engine Speed/Sensitivity Scaling & Orientation Resize Clamping
     // -------------------------------------------------------------------------
 
     @Test
-    fun cursorEngine_scalesWithPointerSpeedAndSensitivity_andClampsOnResize() {
+    fun cursorEngine_scalesWithPointerSpeedAndSensitivity_andClampsOnOrientationSwitch() {
         val slow = CursorEngineController.computeAcceleratedDelta(
             rawDelta = Offset(10f, 0f),
             dtMs = 16L,
@@ -695,14 +680,9 @@ class VeyraFourModeInputSystemTest {
         )
         engine.updateViewportBounds(1920f, 1080f)
         engine.moveByRawDelta(Offset(900f, 600f), dtMs = 16L)
-        // Simulate rotation to smaller portrait viewport -> cursor clamps inside [0..w-4, 0..h-4]
+        // Rotate to portrait viewport -> cursor clamps cleanly inside [0..w-4, 0..h-4]
         engine.updateViewportBounds(720f, 1280f)
         assertTrue(engine.pos.x in 0f..716f)
         assertTrue(engine.pos.y in 0f..1276f)
-
-        // Touchpad overlay rect is properly excluded from background full-screen touch handlers
-        engine.updateVirtualTouchpadBounds(Rect(400f, 500f, 700f, 800f))
-        assertTrue(engine.isPointOverDirectTouchOverlay(Offset(550f, 650f)))
-        assertFalse(engine.isPointOverDirectTouchOverlay(Offset(100f, 100f)))
     }
 }

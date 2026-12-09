@@ -254,8 +254,8 @@ fun DesktopSettingsModalContent(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             MouseModeOptionCard(
-                                title = "PC Mode – Virtual Touchpad",
-                                subtitle = "Floating laptop touchpad + simulated in-browser pointer",
+                                title = "PC Mode – Full-Screen Virtual Touchpad",
+                                subtitle = "Full-screen laptop touchpad + simulated webpage pointer",
                                 icon = Icons.Default.Computer,
                                 selected = activeInputMode == BrowserInputMode.PC_VIRTUAL_TOUCHPAD,
                                 onClick = { onSelectInputMode(BrowserInputMode.PC_VIRTUAL_TOUCHPAD) },
@@ -497,6 +497,13 @@ fun DesktopSettingsModalContent(
                         checked = tpSettings.dragAndDrop,
                         onCheckedChange = { onTouchpadSettingsChanged(tpSettings.copy(dragAndDrop = it)) },
                         testTag = "pc_settings_tp_drag_and_drop"
+                    )
+                    SettingsToggleCard(
+                        title = "Left & Right Click Buttons",
+                        subtitle = "Show optional laptop-style Left Click and Right Click buttons at the bottom of the full-screen touchpad",
+                        checked = tpSettings.showClickButtons,
+                        onCheckedChange = { onTouchpadSettingsChanged(tpSettings.copy(showClickButtons = it)) },
+                        testTag = "pc_settings_tp_show_click_buttons"
                     )
 
                     // Simulated Browser Pointer Arrow Size Slider (16px - 48px, default 24px) with Real-Time Vector Preview

@@ -69,9 +69,9 @@ enum class BrowserInputMode(
     ),
     PC_VIRTUAL_TOUCHPAD(
         storageKey = "pc_virtual_touchpad",
-        label = "PC Mode – Virtual Touchpad",
+        label = "PC Mode – Full-Screen Virtual Touchpad",
         shortLabel = "Touchpad",
-        shortDescription = "Floating laptop-style virtual touchpad with simulated desktop pointer & gestures"
+        shortDescription = "Full-screen laptop-style virtual touchpad with simulated pointer & gestures"
     ),
     EXTERNAL_MOUSE(
         storageKey = "external_mouse",
@@ -141,7 +141,8 @@ data class TouchpadSettings(
     val naturalScrolling: Boolean = true,
     val twoFingerScrolling: Boolean = true,
     val rightClickGesture: Boolean = true,
-    val dragAndDrop: Boolean = true
+    val dragAndDrop: Boolean = true,
+    val showClickButtons: Boolean = true
 ) {
     fun sanitized(): TouchpadSettings = copy(
         pointerSpeed = pointerSpeed.coerceIn(PcModeStore.MIN_POINTER_SPEED, PcModeStore.MAX_POINTER_SPEED),
@@ -169,6 +170,7 @@ object PcModeStore {
     private const val KEY_TWO_FINGER_SCROLLING = "tpTwoFingerScrolling"
     private const val KEY_RIGHT_CLICK_GESTURE = "tpRightClickGesture"
     private const val KEY_DRAG_AND_DROP = "tpDragAndDrop"
+    private const val KEY_SHOW_CLICK_BUTTONS = "tpShowClickButtons"
     private const val KEY_CURSOR_SIZE_PERCENT = "pcCursorSizePercent"
     private const val KEY_CURSOR_SIZE_PX = "pcCursorSizePx"
     private const val KEY_PENDING_BOOT_SPLASH = "pc_mode_pending_boot_splash"
@@ -282,7 +284,8 @@ object PcModeStore {
             naturalScrolling = prefs.getBoolean(KEY_NATURAL_SCROLLING, true),
             twoFingerScrolling = prefs.getBoolean(KEY_TWO_FINGER_SCROLLING, true),
             rightClickGesture = prefs.getBoolean(KEY_RIGHT_CLICK_GESTURE, true),
-            dragAndDrop = prefs.getBoolean(KEY_DRAG_AND_DROP, true)
+            dragAndDrop = prefs.getBoolean(KEY_DRAG_AND_DROP, true),
+            showClickButtons = prefs.getBoolean(KEY_SHOW_CLICK_BUTTONS, true)
         ).sanitized()
     }
 
@@ -298,6 +301,7 @@ object PcModeStore {
             .putBoolean(KEY_TWO_FINGER_SCROLLING, clean.twoFingerScrolling)
             .putBoolean(KEY_RIGHT_CLICK_GESTURE, clean.rightClickGesture)
             .putBoolean(KEY_DRAG_AND_DROP, clean.dragAndDrop)
+            .putBoolean(KEY_SHOW_CLICK_BUTTONS, clean.showClickButtons)
             .apply()
     }
 

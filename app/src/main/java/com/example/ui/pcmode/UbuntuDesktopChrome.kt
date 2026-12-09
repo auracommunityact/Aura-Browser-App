@@ -794,16 +794,16 @@ fun DesktopBrowserTopChrome(
                 }
             }
 
-            // Dedicated Virtual Touchpad Icon Button in PC Mode Toolbar
+            // Dedicated Full-Screen Virtual Touchpad Icon Button in PC Mode Toolbar
             DesktopToolbarIconButton(
                 icon = Icons.Default.TouchApp,
                 contentDescription = if (isTouchpadPanelActive) {
-                    "Minimize Virtual Touchpad"
+                    "Exit Full-Screen Virtual Touchpad"
                 } else {
-                    "Open Virtual Touchpad"
+                    "Open Full-Screen Virtual Touchpad"
                 },
                 enabled = true,
-                active = inputMode == BrowserInputMode.PC_VIRTUAL_TOUCHPAD && isTouchpadPanelActive,
+                active = isTouchpadPanelActive,
                 onClick = onToggleTouchpadPanel,
                 testTag = "pc_mode_toolbar_touchpad_button"
             )

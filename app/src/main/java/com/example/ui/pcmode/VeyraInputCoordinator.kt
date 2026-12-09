@@ -5,14 +5,13 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.geometry.Offset
 import com.example.settings.BrowserInputMode
 import com.example.settings.PcPointerMode
 import com.example.settings.TouchpadSettings
 
 /**
  * Origin tag used by [VeyraInputCoordinator] to prevent duplicate clicks and resolve conflicts
- * between real physical mice, touchscreen events, and the simulated virtual touchpad cursor.
+ * between real physical mice, touchscreen events, and the simulated full-screen virtual touchpad.
  */
 enum class InputClickSource {
     PHYSICAL_MOUSE,
@@ -22,14 +21,18 @@ enum class InputClickSource {
 
 /**
  * Snapshot of active routing rules derived deterministically from the user's selected
- * [BrowserInputMode], optional legacy [PcPointerMode], and floating touchpad panel state.
+ * [BrowserInputMode] and Full-Screen Virtual Touchpad activation state.
+ *
+ * NOTE: VEYRA intentionally implements ZERO floating touchpad panels. Virtual touchpad input
+ * operates exclusively through the Full-Screen Virtual Touchpad interface.
  */
 data class InputRoutingPolicy(
     val inputMode: BrowserInputMode,
     val usesDesktopRendering: Boolean,
+    val showFullScreenVirtualTouchpad: Boolean,
+    val hideBrowserChromeForTouchpad: Boolean,
     val showSimulatedVirtualCursor: Boolean,
-    val showFloatingTouchpadPanel: Boolean,
-    val interceptFullscreenTouchAsTouchpad: Boolean,
+    val useDirectGeckoNormalizedMapping: Boolean,
     val allowDirectTouchOnWebpage: Boolean,
     val allowNativePinchZoomOnWebpage: Boolean,
     val passPhysicalMouseNatively: Boolean,
@@ -40,22 +43,24 @@ data class InputRoutingPolicy(
  * Unified Four-Mode Input Coordination Controller for VEYRA Browser.
  *
  * Responsibilities:
- * 1. Arbitrates all four modes cleanly without ever unexpectedly auto-switching the user's mode
+ * 1. Arbitrates all four modes cleanly without ever auto-switching the user's mode
  *    when a Bluetooth/USB mouse connects or disconnects.
- * 2. Guarantees that the **simulated browser virtual cursor** is NEVER shown alongside Android's
- *    **native OS mouse pointer** in [BrowserInputMode.EXTERNAL_MOUSE] or [BrowserInputMode.PC_TOUCHSCREEN]
- *    or [BrowserInputMode.TOUCH_MOBILE].
- * 3. Prevents duplicate click events within a tight dedup window (`60ms`) across physical mouse
- *    and virtual touchpad dispatches.
- * 4. Ensures floating virtual touchpad interactions consume touches cleanly without scrolling the
- *    webpage underneath, while direct webpage touch in [BrowserInputMode.PC_TOUCHSCREEN] and
- *    [BrowserInputMode.TOUCH_MOBILE] remains 100% native (never converted into virtual mouse events).
- * 5. Handles pointer cancellation (`ACTION_CANCEL`) and display rotation / viewport resize cleanly.
+ * 2. Manages **PC Mode – Full-Screen Virtual Touchpad** activation and exit cleanly:
+ *    - Activating temporarily hides the browser UI and webpage behind an opaque full-screen
+ *      laptop-style touchpad surface without closing, refreshing, or unloading GeckoView.
+ *    - Exiting restores the exact previous browser interface and webpage state immediately.
+ *    - Zero floating or small touchpad panels exist anywhere in VEYRA.
+ * 3. Guarantees that the **simulated browser virtual cursor** is ONLY shown while the Full-Screen
+ *    Virtual Touchpad is active — NEVER alongside Android's **native OS mouse pointer** in
+ *    [BrowserInputMode.EXTERNAL_MOUSE], nor in [BrowserInputMode.PC_TOUCHSCREEN] or
+ *    [BrowserInputMode.TOUCH_MOBILE].
+ * 4. Prevents duplicate clicks across physical mouse and virtual touchpad paths (`60ms` cross-source
+ *    dedup + `120ms` physical mouse priority window) and cleanly handles `ACTION_CANCEL`.
  */
 @Stable
 class VeyraInputCoordinator(
-    initialInputMode: BrowserInputMode = BrowserInputMode.PC_VIRTUAL_TOUCHPAD,
-    initialPointerMode: PcPointerMode = PcPointerMode.CLASSIC,
+    initialInputMode: BrowserInputMode = BrowserInputMode.PC_TOUCHSCREEN,
+    initialPointerMode: PcPointerMode = PcPointerMode.NORMAL,
     initialTouchpadSettings: TouchpadSettings = TouchpadSettings()
 ) {
     var inputMode by mutableStateOf(initialInputMode)
@@ -74,13 +79,10 @@ class VeyraInputCoordinator(
         get() = connectedExternalMice.isNotEmpty()
 
     /**
-     * Floating Virtual Touchpad panel visibility & minimized pill state (Mode 3).
-     * When minimized, the user can restore the touchpad in 1 tap from the mini pill or toolbar icon.
+     * True while the Full-Screen Virtual Touchpad occupies 100% of the screen, temporarily hiding
+     * the browser chrome and webpage underneath while keeping GeckoView live and un-reloaded.
      */
-    var isTouchpadPanelOpen by mutableStateOf(initialInputMode == BrowserInputMode.PC_VIRTUAL_TOUCHPAD)
-        private set
-
-    var isTouchpadPanelMinimized by mutableStateOf(false)
+    var isFullScreenTouchpadActive by mutableStateOf(false)
         private set
 
     private var lastClickTimestampMs: Long = -10_000L
@@ -88,19 +90,34 @@ class VeyraInputCoordinator(
     private var lastPhysicalMouseEventMs: Long = -10_000L
 
     /**
-     * Computes the exact deterministic routing policy for the active input mode.
+     * Computes the exact deterministic routing policy for the active input mode and
+     * Full-Screen Virtual Touchpad activation state.
      */
     fun currentPolicy(): InputRoutingPolicy {
-        val isAdvanceFullscreen = inputMode == BrowserInputMode.PC_VIRTUAL_TOUCHPAD &&
-            legacyPointerMode == PcPointerMode.ADVANCE &&
-            !isTouchpadPanelOpen
+        val fullScreenTouchpadOn = isFullScreenTouchpadActive && inputMode != BrowserInputMode.TOUCH_MOBILE
+        if (fullScreenTouchpadOn) {
+            return InputRoutingPolicy(
+                inputMode = inputMode,
+                usesDesktopRendering = true,
+                showFullScreenVirtualTouchpad = true,
+                hideBrowserChromeForTouchpad = true,
+                showSimulatedVirtualCursor = true,
+                useDirectGeckoNormalizedMapping = true,
+                allowDirectTouchOnWebpage = false,
+                allowNativePinchZoomOnWebpage = false,
+                passPhysicalMouseNatively = true,
+                suppressSystemIme = true
+            )
+        }
+
         return when (inputMode) {
             BrowserInputMode.TOUCH_MOBILE -> InputRoutingPolicy(
                 inputMode = BrowserInputMode.TOUCH_MOBILE,
                 usesDesktopRendering = false,
+                showFullScreenVirtualTouchpad = false,
+                hideBrowserChromeForTouchpad = false,
                 showSimulatedVirtualCursor = false,
-                showFloatingTouchpadPanel = false,
-                interceptFullscreenTouchAsTouchpad = false,
+                useDirectGeckoNormalizedMapping = false,
                 allowDirectTouchOnWebpage = true,
                 allowNativePinchZoomOnWebpage = true,
                 passPhysicalMouseNatively = true,
@@ -110,9 +127,10 @@ class VeyraInputCoordinator(
             BrowserInputMode.PC_TOUCHSCREEN -> InputRoutingPolicy(
                 inputMode = BrowserInputMode.PC_TOUCHSCREEN,
                 usesDesktopRendering = true,
+                showFullScreenVirtualTouchpad = false,
+                hideBrowserChromeForTouchpad = false,
                 showSimulatedVirtualCursor = false,
-                showFloatingTouchpadPanel = false,
-                interceptFullscreenTouchAsTouchpad = false,
+                useDirectGeckoNormalizedMapping = false,
                 allowDirectTouchOnWebpage = true,
                 allowNativePinchZoomOnWebpage = true,
                 passPhysicalMouseNatively = true,
@@ -122,11 +140,12 @@ class VeyraInputCoordinator(
             BrowserInputMode.PC_VIRTUAL_TOUCHPAD -> InputRoutingPolicy(
                 inputMode = BrowserInputMode.PC_VIRTUAL_TOUCHPAD,
                 usesDesktopRendering = true,
-                showSimulatedVirtualCursor = isTouchpadPanelOpen || isAdvanceFullscreen || isTouchpadPanelMinimized,
-                showFloatingTouchpadPanel = isTouchpadPanelOpen,
-                interceptFullscreenTouchAsTouchpad = isAdvanceFullscreen,
-                allowDirectTouchOnWebpage = !isAdvanceFullscreen,
-                allowNativePinchZoomOnWebpage = !isAdvanceFullscreen,
+                showFullScreenVirtualTouchpad = false,
+                hideBrowserChromeForTouchpad = false,
+                showSimulatedVirtualCursor = false,
+                useDirectGeckoNormalizedMapping = false,
+                allowDirectTouchOnWebpage = true,
+                allowNativePinchZoomOnWebpage = true,
                 passPhysicalMouseNatively = true,
                 suppressSystemIme = true
             )
@@ -134,9 +153,10 @@ class VeyraInputCoordinator(
             BrowserInputMode.EXTERNAL_MOUSE -> InputRoutingPolicy(
                 inputMode = BrowserInputMode.EXTERNAL_MOUSE,
                 usesDesktopRendering = true,
+                showFullScreenVirtualTouchpad = false,
+                hideBrowserChromeForTouchpad = false,
                 showSimulatedVirtualCursor = false,
-                showFloatingTouchpadPanel = false,
-                interceptFullscreenTouchAsTouchpad = false,
+                useDirectGeckoNormalizedMapping = false,
                 allowDirectTouchOnWebpage = true,
                 allowNativePinchZoomOnWebpage = true,
                 passPhysicalMouseNatively = true,
@@ -146,8 +166,8 @@ class VeyraInputCoordinator(
     }
 
     /**
-     * Synchronizes persisted preferences into the coordinator without losing user-chosen minimize state
-     * unless the input mode actually changed.
+     * Synchronizes persisted preferences into the coordinator.
+     * Switching to a non-virtual-touchpad mode cleanly exits the Full-Screen Virtual Touchpad.
      */
     fun syncFromPreferences(
         newInputMode: BrowserInputMode,
@@ -159,22 +179,9 @@ class VeyraInputCoordinator(
         legacyPointerMode = newPointerMode
         touchpadSettings = newTouchpadSettings.sanitized()
         if (modeChanged) {
-            when (newInputMode) {
-                BrowserInputMode.PC_VIRTUAL_TOUCHPAD -> {
-                    isTouchpadPanelOpen = (newPointerMode != PcPointerMode.ADVANCE)
-                    isTouchpadPanelMinimized = false
-                }
-                else -> {
-                    isTouchpadPanelOpen = false
-                    isTouchpadPanelMinimized = false
-                }
+            if (newInputMode != BrowserInputMode.PC_VIRTUAL_TOUCHPAD) {
+                isFullScreenTouchpadActive = false
             }
-        } else if (newInputMode == BrowserInputMode.PC_VIRTUAL_TOUCHPAD &&
-            newPointerMode == PcPointerMode.CLASSIC &&
-            !isTouchpadPanelOpen &&
-            !isTouchpadPanelMinimized
-        ) {
-            isTouchpadPanelOpen = true
         }
     }
 
@@ -187,41 +194,31 @@ class VeyraInputCoordinator(
     }
 
     /**
-     * Toggles the floating Virtual Touchpad panel from the PC Mode toolbar icon:
-     * - If currently minimized -> restores full panel immediately.
-     * - If currently visible -> minimizes to compact restore pill so user keeps cursor & fast toggle.
-     * - If hidden -> opens full floating touchpad panel.
+     * Activates the Full-Screen Virtual Touchpad (hiding browser UI without reloading the page).
      */
-    fun toggleTouchpadPanelFromToolbar() {
-        when {
-            isTouchpadPanelMinimized -> {
-                isTouchpadPanelOpen = true
-                isTouchpadPanelMinimized = false
-            }
-            isTouchpadPanelOpen -> {
-                isTouchpadPanelOpen = false
-                isTouchpadPanelMinimized = true
-            }
-            else -> {
-                isTouchpadPanelOpen = true
-                isTouchpadPanelMinimized = false
-            }
+    fun activateFullScreenTouchpad() {
+        if (inputMode != BrowserInputMode.TOUCH_MOBILE) {
+            isFullScreenTouchpadActive = true
         }
     }
 
-    fun minimizeTouchpadPanel() {
-        isTouchpadPanelOpen = false
-        isTouchpadPanelMinimized = true
+    /**
+     * Exits the Full-Screen Virtual Touchpad, immediately restoring the exact previous browser
+     * interface, tabs, scroll position, and webpage state without reloading.
+     */
+    fun exitFullScreenTouchpad() {
+        isFullScreenTouchpadActive = false
     }
 
-    fun restoreTouchpadPanel() {
-        isTouchpadPanelOpen = true
-        isTouchpadPanelMinimized = false
-    }
-
-    fun closeTouchpadPanel() {
-        isTouchpadPanelOpen = false
-        isTouchpadPanelMinimized = false
+    /**
+     * Toggles the Full-Screen Virtual Touchpad from the PC Mode toolbar Touchpad icon.
+     */
+    fun toggleFullScreenTouchpad() {
+        if (isFullScreenTouchpadActive) {
+            exitFullScreenTouchpad()
+        } else {
+            activateFullScreenTouchpad()
+        }
     }
 
     /**
@@ -233,8 +230,9 @@ class VeyraInputCoordinator(
     }
 
     /**
-     * Returns `true` when [event] is a real physical hardware mouse event that MUST pass directly
-     * to Android & GeckoView natively without interception or synthetic cursor conversion.
+     * Returns `true` when [event] should pass natively to GeckoView (always `true` for real
+     * physical USB/Bluetooth mice and direct touch browsing; `false` only if raw touch would
+     * leak while an active full-screen touchpad owns the screen).
      */
     fun shouldPassMotionEventNativelyToGecko(event: MotionEvent, nowMs: Long): Boolean {
         if (SyntheticPointerDispatch.isActive) return true
@@ -242,15 +240,14 @@ class VeyraInputCoordinator(
             onPhysicalMouseEventObserved(nowMs)
             return true
         }
-        val policy = currentPolicy()
-        return !policy.interceptFullscreenTouchAsTouchpad
+        return !currentPolicy().showFullScreenVirtualTouchpad
     }
 
     /**
      * Duplicate-click & cross-source conflict guard:
      * - Prevents double firing if two different click paths emit within [CLICK_DEDUP_WINDOW_MS].
      * - Suppresses accidental virtual touchpad clicks immediately while a real physical mouse is
-     *   actively clicking (`< 120ms`).
+     *   actively emitting events (`< 120ms`).
      */
     fun shouldAcceptClick(source: InputClickSource, nowMs: Long): Boolean {
         if (source == InputClickSource.VIRTUAL_TOUCHPAD &&
@@ -268,7 +265,7 @@ class VeyraInputCoordinator(
     }
 
     /**
-     * Cleanly cancels active virtual touchpad drags/scrolls on `ACTION_CANCEL` or mode change so
+     * Cleanly cancels active virtual touchpad drags/scrolls on `ACTION_CANCEL` or mode exit so
      * buttons never remain stuck down.
      */
     fun handlePointerCancel(
@@ -278,26 +275,6 @@ class VeyraInputCoordinator(
         recognizers.forEach { it.reset() }
         cursorEngine.cancelDrag()
         cursorEngine.endContinuousScroll()
-    }
-
-    /**
-     * Re-clamps cursor position and returns a safely clamped floating touchpad panel offset on
-     * screen rotation or multi-window display size changes.
-     */
-    fun clampPanelOffsetForViewport(
-        currentOffset: Offset,
-        panelWidthPx: Float,
-        panelHeightPx: Float,
-        viewportWidthPx: Float,
-        viewportHeightPx: Float,
-        marginPx: Float
-    ): Offset {
-        val maxLeft = -(viewportWidthPx - panelWidthPx - marginPx * 2f).coerceAtLeast(0f)
-        val maxUp = -(viewportHeightPx - panelHeightPx - marginPx * 2f).coerceAtLeast(0f)
-        return Offset(
-            x = currentOffset.x.coerceIn(maxLeft, 0f),
-            y = currentOffset.y.coerceIn(maxUp, 0f)
-        )
     }
 
     companion object {

@@ -152,6 +152,7 @@ class BrowserPreferencesRepository(private val context: Context) {
         val TP_TWO_FINGER_SCROLLING = booleanPreferencesKey("tp_two_finger_scrolling")
         val TP_RIGHT_CLICK_GESTURE = booleanPreferencesKey("tp_right_click_gesture")
         val TP_DRAG_AND_DROP = booleanPreferencesKey("tp_drag_and_drop")
+        val TP_SHOW_CLICK_BUTTONS = booleanPreferencesKey("tp_show_click_buttons")
         val PC_CURSOR_SIZE_PERCENT = intPreferencesKey("pc_cursor_size_percent")
         val PC_CURSOR_SIZE_PX = intPreferencesKey("pc_cursor_size_px")
         val PAGE_ZOOM_PERCENT = intPreferencesKey("page_zoom_percent")
@@ -238,7 +239,8 @@ class BrowserPreferencesRepository(private val context: Context) {
                     naturalScrolling = prefs[Keys.TP_NATURAL_SCROLLING] ?: fallback.naturalScrolling,
                     twoFingerScrolling = prefs[Keys.TP_TWO_FINGER_SCROLLING] ?: fallback.twoFingerScrolling,
                     rightClickGesture = prefs[Keys.TP_RIGHT_CLICK_GESTURE] ?: fallback.rightClickGesture,
-                    dragAndDrop = prefs[Keys.TP_DRAG_AND_DROP] ?: fallback.dragAndDrop
+                    dragAndDrop = prefs[Keys.TP_DRAG_AND_DROP] ?: fallback.dragAndDrop,
+                    showClickButtons = prefs[Keys.TP_SHOW_CLICK_BUTTONS] ?: fallback.showClickButtons
                 ).sanitized()
             },
             pcCursorSensitivity = (prefs[Keys.PC_CURSOR_SENSITIVITY]
@@ -398,6 +400,7 @@ class BrowserPreferencesRepository(private val context: Context) {
             it[Keys.TP_TWO_FINGER_SCROLLING] = clean.twoFingerScrolling
             it[Keys.TP_RIGHT_CLICK_GESTURE] = clean.rightClickGesture
             it[Keys.TP_DRAG_AND_DROP] = clean.dragAndDrop
+            it[Keys.TP_SHOW_CLICK_BUTTONS] = clean.showClickButtons
         }
     }
 

@@ -529,22 +529,18 @@ fun VeyraFloatingActionBallOverlay(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.KeyboardCommandKey,
-                                contentDescription = if (isMouseRailOpen) "Hide Mouse Rail" else "Show Mouse Rail",
+                                contentDescription = "Open Full-Screen Virtual Touchpad",
                                 tint = if (isMouseRailOpen) DesktopAccentBlue else Color(0xFFB3C7FF),
                                 modifier = Modifier.size(18.dp)
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Mouse Rail",
+                                    text = "Full-Screen Touchpad",
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                     color = Color.White
                                 )
                                 Text(
-                                    text = if (isMouseRailOpen) {
-                                        "L/R/M Click, Drag-Lock & Scroll Strip"
-                                    } else {
-                                        "One-hand Drag-Lock & Scroll controls"
-                                    },
+                                    text = "Laptop-style full-screen virtual touchpad",
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
                                     color = Color.White.copy(alpha = 0.66f),
                                     maxLines = 1,
