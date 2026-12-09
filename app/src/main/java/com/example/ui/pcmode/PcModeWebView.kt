@@ -30,10 +30,13 @@ class PcModeGeckoView @JvmOverloads constructor(
     @Volatile
     var allowPinchZoom: Boolean = true
 
+    @Volatile
+    var allowDirectTouchLongPress: Boolean = true
+
     init {
         isFocusable = true
         isFocusableInTouchMode = true
-        isLongClickable = false
+        isLongClickable = true
     }
 
     override fun onCheckIsTextEditor(): Boolean {
@@ -45,16 +48,33 @@ class PcModeGeckoView @JvmOverloads constructor(
     }
 
     /**
-     * Ensures trusted synthetic `SOURCE_MOUSE` events bypass mobile touch interception
-     * while allowing smooth pinch-to-zoom when [allowPinchZoom] is enabled (Normal/Classic mode)
-     * and reserving multi-touch strictly for the virtual touchpad in Advance mode.
+     * Ensures:
+     * 1. Real physical Bluetooth/USB mouse events (`SOURCE_MOUSE` / `TOOL_TYPE_MOUSE`) ALWAYS pass
+     *    directly and natively to GeckoView (left/right/middle click, drag & drop, selection).
+     * 2. Trusted synthetic `SOURCE_MOUSE` events from the Virtual Touchpad pass directly to GeckoView.
+     * 3. Native touchscreen pinch-zoom, tap, scroll, drag & drop, and long-press work untouched in
+     *    Touch Mode and PC Mode – Touchscreen.
      */
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (ExternalMouseDetector.isPhysicalMouseMotionEvent(event)) {
+            return super.onTouchEvent(event)
+        }
         if (!SyntheticPointerDispatch.isActive && suppressSystemIme && !allowPinchZoom && event.pointerCount > 1) {
             return true
         }
         return super.onTouchEvent(event)
+    }
+
+    /**
+     * Preserves native hardware mouse hover (`ACTION_HOVER_MOVE`), scroll wheel (`ACTION_SCROLL`),
+     * and secondary/tertiary button actions cleanly inside GeckoView.
+     */
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        if (ExternalMouseDetector.isPhysicalMouseMotionEvent(event)) {
+            return super.onGenericMotionEvent(event)
+        }
+        return super.onGenericMotionEvent(event)
     }
 
     /**

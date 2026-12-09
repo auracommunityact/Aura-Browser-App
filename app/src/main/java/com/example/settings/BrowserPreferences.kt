@@ -88,7 +88,9 @@ data class BrowserPreferences(
     val askBeforeDownload: Boolean = false,
     val desktopModeDefault: Boolean = false,
     val pcModeEnabled: Boolean = false,
+    val inputMode: BrowserInputMode = BrowserInputMode.TOUCH_MOBILE,
     val pcPointerMode: PcPointerMode = PcPointerMode.CLASSIC,
+    val touchpadSettings: TouchpadSettings = TouchpadSettings(),
     val pcCursorSensitivity: Float = PcModeStore.DEFAULT_SENSITIVITY,
     val pcCursorSizePercent: Int = PcModeStore.DEFAULT_CURSOR_SIZE_PERCENT,
     val pcCursorSizePx: Int = PcModeStore.DEFAULT_CURSOR_SIZE_PX,
@@ -141,8 +143,15 @@ class BrowserPreferencesRepository(private val context: Context) {
         val ASK_BEFORE_DOWNLOAD = booleanPreferencesKey("ask_before_download")
         val DESKTOP_MODE_DEFAULT = booleanPreferencesKey("desktop_mode_default")
         val PC_MODE_ENABLED = booleanPreferencesKey("pc_mode_enabled")
+        val BROWSER_INPUT_MODE = stringPreferencesKey("browser_input_mode")
         val PC_POINTER_MODE = stringPreferencesKey("pc_pointer_mode")
         val PC_CURSOR_SENSITIVITY = floatPreferencesKey("pc_cursor_sensitivity")
+        val TP_POINTER_SPEED = floatPreferencesKey("tp_pointer_speed")
+        val TP_TAP_TO_CLICK = booleanPreferencesKey("tp_tap_to_click")
+        val TP_NATURAL_SCROLLING = booleanPreferencesKey("tp_natural_scrolling")
+        val TP_TWO_FINGER_SCROLLING = booleanPreferencesKey("tp_two_finger_scrolling")
+        val TP_RIGHT_CLICK_GESTURE = booleanPreferencesKey("tp_right_click_gesture")
+        val TP_DRAG_AND_DROP = booleanPreferencesKey("tp_drag_and_drop")
         val PC_CURSOR_SIZE_PERCENT = intPreferencesKey("pc_cursor_size_percent")
         val PC_CURSOR_SIZE_PX = intPreferencesKey("pc_cursor_size_px")
         val PAGE_ZOOM_PERCENT = intPreferencesKey("page_zoom_percent")
@@ -211,8 +220,27 @@ class BrowserPreferencesRepository(private val context: Context) {
             askBeforeDownload = prefs[Keys.ASK_BEFORE_DOWNLOAD] ?: false,
             desktopModeDefault = prefs[Keys.DESKTOP_MODE_DEFAULT] ?: false,
             pcModeEnabled = prefs[Keys.PC_MODE_ENABLED] ?: PcModeStore.isPcModeEnabled(context),
+            inputMode = run {
+                val pcEnabled = prefs[Keys.PC_MODE_ENABLED] ?: PcModeStore.isPcModeEnabled(context)
+                val ptrMode = prefs[Keys.PC_POINTER_MODE]?.let { PcPointerMode.fromRaw(it) }
+                    ?: PcModeStore.getPointerMode(context)
+                val raw = prefs[Keys.BROWSER_INPUT_MODE] ?: PcModeStore.getInputMode(context).storageKey
+                BrowserInputMode.resolve(raw, pcEnabled, ptrMode)
+            },
             pcPointerMode = prefs[Keys.PC_POINTER_MODE]?.let { PcPointerMode.fromRaw(it) }
                 ?: PcModeStore.getPointerMode(context),
+            touchpadSettings = run {
+                val fallback = PcModeStore.getTouchpadSettings(context)
+                TouchpadSettings(
+                    pointerSpeed = prefs[Keys.TP_POINTER_SPEED] ?: fallback.pointerSpeed,
+                    pointerSensitivity = prefs[Keys.PC_CURSOR_SENSITIVITY] ?: fallback.pointerSensitivity,
+                    tapToClick = prefs[Keys.TP_TAP_TO_CLICK] ?: fallback.tapToClick,
+                    naturalScrolling = prefs[Keys.TP_NATURAL_SCROLLING] ?: fallback.naturalScrolling,
+                    twoFingerScrolling = prefs[Keys.TP_TWO_FINGER_SCROLLING] ?: fallback.twoFingerScrolling,
+                    rightClickGesture = prefs[Keys.TP_RIGHT_CLICK_GESTURE] ?: fallback.rightClickGesture,
+                    dragAndDrop = prefs[Keys.TP_DRAG_AND_DROP] ?: fallback.dragAndDrop
+                ).sanitized()
+            },
             pcCursorSensitivity = (prefs[Keys.PC_CURSOR_SENSITIVITY]
                 ?: PcModeStore.getCursorSensitivity(context))
                 .coerceIn(PcModeStore.MIN_SENSITIVITY, PcModeStore.MAX_SENSITIVITY),
@@ -341,12 +369,45 @@ class BrowserPreferencesRepository(private val context: Context) {
 
     suspend fun setPcModeEnabled(enabled: Boolean) {
         PcModeStore.setPcModeEnabled(context, enabled)
-        context.veyraPrefsDataStore.edit { it[Keys.PC_MODE_ENABLED] = enabled }
+        val resolvedInputMode = PcModeStore.getInputMode(context)
+        context.veyraPrefsDataStore.edit {
+            it[Keys.PC_MODE_ENABLED] = enabled
+            it[Keys.BROWSER_INPUT_MODE] = resolvedInputMode.storageKey
+        }
+    }
+
+    suspend fun setInputMode(mode: BrowserInputMode) {
+        PcModeStore.setInputMode(context, mode)
+        context.veyraPrefsDataStore.edit {
+            it[Keys.BROWSER_INPUT_MODE] = mode.storageKey
+            it[Keys.PC_MODE_ENABLED] = mode.requiresPcMode
+            if (mode.requiresPcMode) {
+                it[Keys.PC_POINTER_MODE] = mode.toCompatiblePointerMode().storageKey
+            }
+        }
+    }
+
+    suspend fun setTouchpadSettings(settings: TouchpadSettings) {
+        val clean = settings.sanitized()
+        PcModeStore.setTouchpadSettings(context, clean)
+        context.veyraPrefsDataStore.edit {
+            it[Keys.TP_POINTER_SPEED] = clean.pointerSpeed
+            it[Keys.PC_CURSOR_SENSITIVITY] = clean.pointerSensitivity
+            it[Keys.TP_TAP_TO_CLICK] = clean.tapToClick
+            it[Keys.TP_NATURAL_SCROLLING] = clean.naturalScrolling
+            it[Keys.TP_TWO_FINGER_SCROLLING] = clean.twoFingerScrolling
+            it[Keys.TP_RIGHT_CLICK_GESTURE] = clean.rightClickGesture
+            it[Keys.TP_DRAG_AND_DROP] = clean.dragAndDrop
+        }
     }
 
     suspend fun setPcPointerMode(mode: PcPointerMode) {
         PcModeStore.setPointerMode(context, mode)
-        context.veyraPrefsDataStore.edit { it[Keys.PC_POINTER_MODE] = mode.storageKey }
+        val syncedInput = PcModeStore.getInputMode(context)
+        context.veyraPrefsDataStore.edit {
+            it[Keys.PC_POINTER_MODE] = mode.storageKey
+            it[Keys.BROWSER_INPUT_MODE] = syncedInput.storageKey
+        }
     }
 
     suspend fun setPcCursorSensitivity(sensitivity: Float) {

@@ -41,26 +41,29 @@ interface TouchpadGestureCallbacks {
     fun onDragEnd()
     fun onTwoFingerScroll(deltaX: Float, deltaY: Float)
     fun onTwoFingerScrollEnd()
+    fun onPinchZoom(scaleFactor: Float) {}
 }
 
 /**
- * Complete State-Machine Gesture Recognizer shared by Advance Mode (full-screen invisible touchpad)
- * and Classic Mode (floating glassmorphic trackpad surface).
+ * Complete State-Machine Gesture Recognizer shared by Floating Virtual Touchpad (Mode 3)
+ * and optional Full-Screen Direct Touchpad mode.
  *
- * Supported Gestures:
+ * Supported Gestures (all governed live by [TouchpadSettings]):
  * 1. **1-Finger Move**: Smooth `(dx, dy)` delta movement with frame timing for velocity acceleration.
- * 2. **1-Finger Quick Tap** (`< 200ms`, movement `< 8px`): Left-Click at exact arrow tip.
- * 3. **1-Finger Double Tap** (two quick taps within `300ms`): Double-Click (`dblclick` + word selection).
- * 4. **1-Finger Tap-and-Hold / Drag** (tap, then touch down again within `250ms` and drag/hold):
- *    Enters Drag Mode (`onDragStart`), streams cursor movement while dragging, and finishes with `onDragEnd`.
- * 5. **2-Finger Drag** (Up/Down/Left/Right): Smooth multi-directional scrolling under cursor.
- * 6. **2-Finger Tap** OR **1-Finger Long Press (`>= 550ms` without moving)**: Right-Click + Context Menu.
+ * 2. **1-Finger Quick Tap** (`< 200ms`, movement `< 8px`): Left-Click at exact pointer tip (when `tapToClick` enabled).
+ * 3. **1-Finger Double Tap** (two quick taps within `300ms`): Double-Click (when `tapToClick` enabled).
+ * 4. **1-Finger Double-Tap-and-Hold / Drag**: Enters Drag Mode (`onDragStart`), streams cursor movement,
+ *    and drops cleanly on release (`onDragEnd`) (when `dragAndDrop` enabled).
+ * 5. **2-Finger Drag** (Vertical & Horizontal): Smooth scrolling respecting `twoFingerScrolling` and `naturalScrolling`.
+ * 6. **2-Finger Tap** OR **1-Finger Long Press (`>= 550ms` without moving)**: Right-Click (when `rightClickGesture` enabled).
+ * 7. **2-Finger Pinch**: Smooth zoom (`onPinchZoom`) disambiguated cleanly from parallel 2-finger scrolling.
  */
 class TouchpadGestureRecognizer(
     private val callbacks: TouchpadGestureCallbacks,
     private val scheduler: GestureScheduler = MainLooperGestureScheduler(),
     private val tapMoveSlopPx: Float = DEFAULT_TAP_SLOP_PX,
-    private val twoFingerTapSlopPx: Float = DEFAULT_TWO_FINGER_TAP_SLOP_PX
+    private val twoFingerTapSlopPx: Float = DEFAULT_TWO_FINGER_TAP_SLOP_PX,
+    initialSettings: com.example.settings.TouchpadSettings = com.example.settings.TouchpadSettings()
 ) {
     private enum class Phase {
         IDLE,
@@ -71,11 +74,16 @@ class TouchpadGestureRecognizer(
         LONG_PRESS_FIRED
     }
 
+    @Volatile
+    private var settings: com.example.settings.TouchpadSettings = initialSettings.sanitized()
+
     private var phase: Phase = Phase.IDLE
     private var gestureStartTimeMs: Long = 0L
     private var lastFrameTimeMs: Long = 0L
     private var singleMoveTotalPx: Float = 0f
     private var twoFingerMoveTotalPx: Float = 0f
+    private var twoFingerSpanDeltaTotalPx: Float = 0f
+    private var lastTwoFingerSpanPx: Float = 0f
     private var maxPointerCountInGesture: Int = 0
     private var previousPoints: Map<Long, Offset> = emptyMap()
 
@@ -85,6 +93,27 @@ class TouchpadGestureRecognizer(
     private var longPressToken: Any? = null
     private var tapHoldPromoteToken: Any? = null
     private var isTwoFingerScrolling: Boolean = false
+    private var isTwoFingerPinching: Boolean = false
+
+    fun updateSettings(newSettings: com.example.settings.TouchpadSettings) {
+        settings = newSettings.sanitized()
+        if (!settings.rightClickGesture) {
+            cancelLongPressTimer()
+        }
+        if (!settings.dragAndDrop) {
+            cancelTapHoldPromoteTimer()
+            if (phase == Phase.DRAGGING) {
+                callbacks.onDragEnd()
+                phase = Phase.IDLE
+            }
+        }
+        if (!settings.twoFingerScrolling && isTwoFingerScrolling) {
+            isTwoFingerScrolling = false
+            callbacks.onTwoFingerScrollEnd()
+        }
+    }
+
+    fun currentSettings(): com.example.settings.TouchpadSettings = settings
 
     fun reset() {
         cancelAllTimers()
@@ -95,15 +124,18 @@ class TouchpadGestureRecognizer(
             isTwoFingerScrolling = false
             callbacks.onTwoFingerScrollEnd()
         }
+        isTwoFingerPinching = false
         phase = Phase.IDLE
         previousPoints = emptyMap()
         singleMoveTotalPx = 0f
         twoFingerMoveTotalPx = 0f
+        twoFingerSpanDeltaTotalPx = 0f
+        lastTwoFingerSpanPx = 0f
         maxPointerCountInGesture = 0
     }
 
     /**
-     * Feeds a native Android [MotionEvent] (used by [GeckoView]'s `OnTouchListener` in Advance mode).
+     * Feeds a native Android [MotionEvent] (used by [GeckoView]'s `OnTouchListener`).
      */
     fun onAndroidMotionEvent(event: MotionEvent) {
         val action = event.actionMasked
@@ -178,6 +210,9 @@ class TouchpadGestureRecognizer(
             cancelPendingSingleClick()
             phase = Phase.TWO_FINGER_ACTIVE
             twoFingerMoveTotalPx = 0f
+            twoFingerSpanDeltaTotalPx = 0f
+            isTwoFingerPinching = false
+            lastTwoFingerSpanPx = computeSpan(pressedPointers[0].position, pressedPointers[1].position)
             previousPoints = pressedPointers.associate { it.id to it.position }
             return
         }
@@ -208,12 +243,17 @@ class TouchpadGestureRecognizer(
                     if (dist > 0f) {
                         singleMoveTotalPx += dist
                         if (singleMoveTotalPx >= DRAG_ACTIVATE_SLOP_PX) {
-                            // Tap-and-Hold Drag triggered!
                             cancelTapHoldPromoteTimer()
                             cancelPendingSingleClick()
-                            phase = Phase.DRAGGING
-                            callbacks.onDragStart()
-                            callbacks.onMoveCursor(delta, dtMs)
+                            if (settings.dragAndDrop) {
+                                // Double-tap-and-hold Drag triggered!
+                                phase = Phase.DRAGGING
+                                callbacks.onDragStart()
+                                callbacks.onMoveCursor(delta, dtMs)
+                            } else {
+                                phase = Phase.ONE_FINGER_DOWN
+                                callbacks.onMoveCursor(delta, dtMs)
+                            }
                         }
                     }
                 }
@@ -232,6 +272,15 @@ class TouchpadGestureRecognizer(
 
             Phase.TWO_FINGER_ACTIVE -> {
                 if (count >= 2) {
+                    val p0 = pressedPointers[0]
+                    val p1 = pressedPointers[1]
+                    val currSpan = computeSpan(p0.position, p1.position)
+                    val prevSpan = lastTwoFingerSpanPx.takeIf { it > 0.5f } ?: currSpan
+                    val spanDiff = currSpan - prevSpan
+                    val absSpanDiff = kotlin.math.abs(spanDiff)
+                    twoFingerSpanDeltaTotalPx += absSpanDiff
+                    lastTwoFingerSpanPx = currSpan
+
                     var sumX = 0f
                     var sumY = 0f
                     var matched = 0
@@ -248,9 +297,29 @@ class TouchpadGestureRecognizer(
                         val avgDy = sumY / matched
                         val dist = hypot(avgDx, avgDy)
                         twoFingerMoveTotalPx += dist
-                        if (twoFingerMoveTotalPx >= 4f && dist > 0.25f) {
-                            isTwoFingerScrolling = true
-                            callbacks.onTwoFingerScroll(avgDx, avgDy)
+
+                        if (!isTwoFingerScrolling && !isTwoFingerPinching) {
+                            if (twoFingerSpanDeltaTotalPx >= PINCH_START_SPAN_DELTA_PX &&
+                                twoFingerSpanDeltaTotalPx > twoFingerMoveTotalPx * 1.15f &&
+                                prevSpan > 12f
+                            ) {
+                                isTwoFingerPinching = true
+                            } else if (settings.twoFingerScrolling &&
+                                twoFingerMoveTotalPx >= 4f &&
+                                dist > 0.25f
+                            ) {
+                                isTwoFingerScrolling = true
+                            }
+                        }
+
+                        if (isTwoFingerPinching) {
+                            if (prevSpan > 12f && absSpanDiff > 0.75f) {
+                                val rawScale = (currSpan / prevSpan).coerceIn(0.82f, 1.22f)
+                                callbacks.onPinchZoom(rawScale)
+                            }
+                        } else if (isTwoFingerScrolling && settings.twoFingerScrolling && dist > 0.25f) {
+                            val scrollSign = if (settings.naturalScrolling) 1f else -1f
+                            callbacks.onTwoFingerScroll(avgDx * scrollSign, avgDy * scrollSign)
                         }
                     }
                 }
@@ -267,24 +336,32 @@ class TouchpadGestureRecognizer(
         lastFrameTimeMs = timestampMs
         singleMoveTotalPx = 0f
         twoFingerMoveTotalPx = 0f
+        twoFingerSpanDeltaTotalPx = 0f
+        isTwoFingerPinching = false
         maxPointerCountInGesture = pressedPointers.size
         previousPoints = pressedPointers.associate { it.id to it.position }
 
         if (pressedPointers.size >= 2) {
             cancelPendingSingleClick()
+            lastTwoFingerSpanPx = computeSpan(pressedPointers[0].position, pressedPointers[1].position)
             phase = Phase.TWO_FINGER_ACTIVE
             return
         }
 
+        lastTwoFingerSpanPx = 0f
         val timeSinceLastTap = timestampMs - lastTapUpTimeMs
-        if (timeSinceLastTap in 0L..TAP_AND_DRAG_WINDOW_MS) {
-            // Second finger touch within 250ms of tap 1: could become Double-Tap OR Tap-and-Hold Drag!
+        if ((settings.tapToClick || settings.dragAndDrop) && timeSinceLastTap in 0L..TAP_AND_DRAG_WINDOW_MS) {
+            // Second finger touch within 250ms of tap 1: could become Double-Tap OR Double-Tap-and-Hold Drag
             cancelPendingSingleClick()
             phase = Phase.SECOND_TAP_CANDIDATE
-            scheduleTapHoldPromoteTimer()
+            if (settings.dragAndDrop) {
+                scheduleTapHoldPromoteTimer()
+            }
         } else {
             phase = Phase.ONE_FINGER_DOWN
-            scheduleLongPressTimer()
+            if (settings.rightClickGesture) {
+                scheduleLongPressTimer()
+            }
         }
     }
 
@@ -298,6 +375,8 @@ class TouchpadGestureRecognizer(
             isTwoFingerScrolling = false
             callbacks.onTwoFingerScrollEnd()
         }
+        val wasPinching = isTwoFingerPinching
+        isTwoFingerPinching = false
 
         when (currentPhase) {
             Phase.DRAGGING -> {
@@ -306,7 +385,12 @@ class TouchpadGestureRecognizer(
             }
 
             Phase.TWO_FINGER_ACTIVE -> {
-                if (twoFingerMoveTotalPx < twoFingerTapSlopPx && duration <= TWO_FINGER_TAP_MAX_MS) {
+                if (!wasPinching &&
+                    settings.rightClickGesture &&
+                    twoFingerMoveTotalPx < twoFingerTapSlopPx &&
+                    twoFingerSpanDeltaTotalPx < twoFingerTapSlopPx &&
+                    duration <= TWO_FINGER_TAP_MAX_MS
+                ) {
                     callbacks.onRightClick()
                 }
                 lastTapUpTimeMs = -10_000L
@@ -314,15 +398,19 @@ class TouchpadGestureRecognizer(
 
             Phase.SECOND_TAP_CANDIDATE -> {
                 val totalSinceTap1 = timestampMs - lastTapUpTimeMs
-                if (singleMoveTotalPx < tapMoveSlopPx &&
-                    duration <= QUICK_TAP_MAX_MS &&
-                    totalSinceTap1 <= DOUBLE_TAP_WINDOW_MS + QUICK_TAP_MAX_MS
-                ) {
-                    lastTapUpTimeMs = -10_000L
-                    callbacks.onDoubleClick()
+                if (settings.tapToClick) {
+                    if (singleMoveTotalPx < tapMoveSlopPx &&
+                        duration <= QUICK_TAP_MAX_MS &&
+                        totalSinceTap1 <= DOUBLE_TAP_WINDOW_MS + QUICK_TAP_MAX_MS
+                    ) {
+                        lastTapUpTimeMs = -10_000L
+                        callbacks.onDoubleClick()
+                    } else {
+                        lastTapUpTimeMs = -10_000L
+                        callbacks.onLeftClick()
+                    }
                 } else {
                     lastTapUpTimeMs = -10_000L
-                    callbacks.onLeftClick()
                 }
             }
 
@@ -331,8 +419,14 @@ class TouchpadGestureRecognizer(
                     singleMoveTotalPx < tapMoveSlopPx &&
                     duration <= QUICK_TAP_MAX_MS
                 ) {
-                    lastTapUpTimeMs = timestampMs
-                    schedulePendingSingleClick()
+                    if (settings.tapToClick || settings.dragAndDrop) {
+                        lastTapUpTimeMs = timestampMs
+                    } else {
+                        lastTapUpTimeMs = -10_000L
+                    }
+                    if (settings.tapToClick) {
+                        schedulePendingSingleClick()
+                    }
                 } else {
                     lastTapUpTimeMs = -10_000L
                 }
@@ -347,14 +441,18 @@ class TouchpadGestureRecognizer(
         previousPoints = emptyMap()
         singleMoveTotalPx = 0f
         twoFingerMoveTotalPx = 0f
+        twoFingerSpanDeltaTotalPx = 0f
+        lastTwoFingerSpanPx = 0f
         maxPointerCountInGesture = 0
     }
+
+    private fun computeSpan(a: Offset, b: Offset): Float = hypot(a.x - b.x, a.y - b.y)
 
     private fun schedulePendingSingleClick() {
         cancelPendingSingleClick()
         pendingSingleClickToken = scheduler.schedule(TAP_AND_DRAG_WINDOW_MS) {
             pendingSingleClickToken = null
-            if (phase == Phase.IDLE) {
+            if (phase == Phase.IDLE && settings.tapToClick) {
                 callbacks.onLeftClick()
             }
         }
@@ -369,7 +467,10 @@ class TouchpadGestureRecognizer(
         cancelLongPressTimer()
         longPressToken = scheduler.schedule(LONG_PRESS_RIGHT_CLICK_MS) {
             longPressToken = null
-            if (phase == Phase.ONE_FINGER_DOWN && singleMoveTotalPx < tapMoveSlopPx) {
+            if (phase == Phase.ONE_FINGER_DOWN &&
+                settings.rightClickGesture &&
+                singleMoveTotalPx < tapMoveSlopPx
+            ) {
                 phase = Phase.LONG_PRESS_FIRED
                 callbacks.onRightClick()
             }
@@ -385,7 +486,7 @@ class TouchpadGestureRecognizer(
         cancelTapHoldPromoteTimer()
         tapHoldPromoteToken = scheduler.schedule(TAP_HOLD_PROMOTE_MS) {
             tapHoldPromoteToken = null
-            if (phase == Phase.SECOND_TAP_CANDIDATE) {
+            if (phase == Phase.SECOND_TAP_CANDIDATE && settings.dragAndDrop) {
                 phase = Phase.DRAGGING
                 callbacks.onDragStart()
             }
@@ -413,5 +514,6 @@ class TouchpadGestureRecognizer(
         const val DEFAULT_TAP_SLOP_PX = 8f
         const val DRAG_ACTIVATE_SLOP_PX = 5f
         const val DEFAULT_TWO_FINGER_TAP_SLOP_PX = 18f
+        const val PINCH_START_SPAN_DELTA_PX = 18f
     }
 }

@@ -35,7 +35,9 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -69,9 +71,12 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -80,6 +85,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.example.settings.TouchpadSettings
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -429,13 +435,14 @@ internal fun DrawScope.drawDesktopDoubleArrow(
 }
 
 /**
- * Mode 2 (Classic): Draggable, glassmorphic Floating Virtual Mouse / Trackpad Widget.
- * - Draggable smoothly by its top header bar (clamped strictly inside viewport bounds).
- * - Large smooth glassmorphic touchpad area supporting all 6 state-machine gestures:
- *   1-finger move + velocity acceleration, quick tap Left-Click, double-tap Double-Click,
- *   tap-and-hold Drag Mode, 2-finger scroll, and 2-finger tap / 550ms long-press Right-Click.
- * - Vertical Scroll Strip on its right edge (drag up/down smoothly OR tap chevrons).
- * - Dedicated tactile Left Click (also supports press-and-hold drag!) & Right Click buttons.
+ * Mode 3 (PC Mode – Virtual Touchpad): Floating, Repositionable Laptop-Style Virtual Touchpad Panel.
+ * - Draggable smoothly by its top header bar (clamped strictly inside viewport bounds across rotation).
+ * - Dedicated **Minimize (`—`)** button collapsing to a compact movable restore chip AND **Close (`×`)** button.
+ * - Full multi-gesture touchpad surface governed live by [touchpadSettings]:
+ *   1-finger move, tap-to-click, double-tap, 2-finger tap right-click, 2-finger vertical & horizontal
+ *   scroll (respecting natural scrolling), double-tap-and-hold drag & drop, and 2-finger pinch zoom.
+ * - Strictly consumes all panel touches so the webpage never scrolls underneath while using the touchpad.
+ * - Dedicated Left-Click, Drag-Lock, Middle-Click & Right-Click controls + tactile scroll strip.
  */
 @Composable
 fun VirtualTrackpadWidget(
@@ -444,14 +451,23 @@ fun VirtualTrackpadWidget(
     containerHeightPx: Float,
     onOpenContextMenu: () -> Unit,
     onMinimizeToNormal: () -> Unit,
+    touchpadSettings: TouchpadSettings = TouchpadSettings(),
+    isMinimized: Boolean = false,
+    onMinimize: () -> Unit = {},
+    onRestore: () -> Unit = {},
+    onPinchZoom: (Float) -> Unit = { cursorEngine.triggerPinchZoom(it) },
+    onBeforeVirtualClick: () -> Boolean = { true },
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val latestOnOpenContextMenu by rememberUpdatedState(onOpenContextMenu)
+    val latestOnPinchZoom by rememberUpdatedState(onPinchZoom)
+    val latestOnBeforeVirtualClick by rememberUpdatedState(onBeforeVirtualClick)
+    val latestSettings by rememberUpdatedState(touchpadSettings)
 
-    val widgetWidthDp = 264.dp
-    val widgetHeightDp = 190.dp
+    val widgetWidthDp = 282.dp
+    val widgetHeightDp = 198.dp
     val widgetWidthPx = with(density) { widgetWidthDp.toPx() }
     val widgetHeightPx = with(density) { widgetHeightDp.toPx() }
     val marginPx = with(density) { 12.dp.toPx() }
@@ -464,6 +480,14 @@ fun VirtualTrackpadWidget(
         y = dragOffset.y.coerceIn(maxUpDrag, 0f)
     )
 
+    // Keep drag offset cleanly clamped after screen rotation / multi-window resize
+    LaunchedEffect(maxLeftDrag, maxUpDrag) {
+        dragOffset = Offset(
+            x = dragOffset.x.coerceIn(maxLeftDrag, 0f),
+            y = dragOffset.y.coerceIn(maxUpDrag, 0f)
+        )
+    }
+
     val classicRecognizer = remember(cursorEngine) {
         TouchpadGestureRecognizer(
             callbacks = object : TouchpadGestureCallbacks {
@@ -472,16 +496,19 @@ fun VirtualTrackpadWidget(
                 }
 
                 override fun onLeftClick() {
+                    if (!latestOnBeforeVirtualClick()) return
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     cursorEngine.triggerLeftClick()
                 }
 
                 override fun onDoubleClick() {
+                    if (!latestOnBeforeVirtualClick()) return
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     cursorEngine.triggerDoubleClick()
                 }
 
                 override fun onRightClick() {
+                    if (!latestOnBeforeVirtualClick()) return
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     cursorEngine.triggerRightClick(latestOnOpenContextMenu)
                 }
@@ -502,12 +529,75 @@ fun VirtualTrackpadWidget(
                 override fun onTwoFingerScrollEnd() {
                     cursorEngine.endContinuousScroll()
                 }
-            }
+
+                override fun onPinchZoom(scaleFactor: Float) {
+                    latestOnPinchZoom(scaleFactor)
+                }
+            },
+            initialSettings = touchpadSettings
         )
     }
 
-    DisposableEffect(classicRecognizer) {
-        onDispose { classicRecognizer.reset() }
+    LaunchedEffect(touchpadSettings) {
+        classicRecognizer.updateSettings(touchpadSettings)
+    }
+
+    DisposableEffect(classicRecognizer, cursorEngine) {
+        onDispose {
+            classicRecognizer.reset()
+            cursorEngine.updateVirtualTouchpadBounds(null)
+        }
+    }
+
+    // Compact Minimized Restore Pill (1-tap restore without leaving Virtual Touchpad mode)
+    if (isMinimized) {
+        CompositionLocalProvider(LocalCursorUiLayer provides CursorUiLayer.FLOATING_TOOL) {
+            Box(
+                modifier = modifier
+                    .fillMaxSize()
+                    .zIndex(99900f)
+                    .padding(end = 14.dp, bottom = 58.dp),
+                contentAlignment = Alignment.BottomEnd
+            ) {
+                Surface(
+                    onClick = onRestore,
+                    shape = RoundedCornerShape(18.dp),
+                    color = Color(0xEC161924),
+                    border = BorderStroke(1.dp, Win12AccentBlue.copy(alpha = 0.65f)),
+                    shadowElevation = 12.dp,
+                    modifier = Modifier
+                        .onGloballyPositioned { coords ->
+                            val p = coords.positionInRoot()
+                            cursorEngine.updateVirtualTouchpadBounds(
+                                Rect(p.x, p.y, p.x + coords.size.width, p.y + coords.size.height)
+                            )
+                        }
+                        .testTag("pc_mode_trackpad_minimized_pill")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.TouchApp,
+                            contentDescription = "Restore Virtual Touchpad",
+                            tint = Win12AccentBlue,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Touchpad",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 11.sp
+                            ),
+                            color = Color.White
+                        )
+                    }
+                }
+            }
+        }
+        return
     }
 
     CompositionLocalProvider(LocalCursorUiLayer provides CursorUiLayer.FLOATING_TOOL) {
@@ -526,6 +616,12 @@ fun VirtualTrackpadWidget(
             modifier = Modifier
                 .offset { IntOffset(clampedOffset.x.roundToInt(), clampedOffset.y.roundToInt()) }
                 .size(width = widgetWidthDp, height = widgetHeightDp)
+                .onGloballyPositioned { coords ->
+                    val p = coords.positionInRoot()
+                    cursorEngine.updateVirtualTouchpadBounds(
+                        Rect(p.x, p.y, p.x + coords.size.width, p.y + coords.size.height)
+                    )
+                }
                 .testTag("pc_mode_trackpad_widget")
         ) {
             Column(
@@ -534,19 +630,19 @@ fun VirtualTrackpadWidget(
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                Color(0xD6261425),
-                                Color(0xD417161F),
-                                Color(0xDC111018)
+                                Color(0xDE1B2030),
+                                Color(0xDC141722),
+                                Color(0xE20F121B)
                             )
                         )
                     )
             ) {
-                // Draggable Top Header Bar
+                // Draggable Top Header Bar with Minimize (—) and Close (×)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(26.dp)
-                        .background(Color(0xE82C001E))
+                        .height(28.dp)
+                        .background(Color(0xEB1F2638))
                         .pcCursorZone(PcCursorType.MOVE)
                         .pointerInput(maxLeftDrag, maxUpDrag) {
                             detectDragGestures { change, dragAmount ->
@@ -567,12 +663,12 @@ fun VirtualTrackpadWidget(
                     ) {
                         Icon(
                             imageVector = Icons.Default.DragIndicator,
-                            contentDescription = "Drag virtual mouse pad",
+                            contentDescription = "Drag virtual touchpad",
                             tint = Color.White.copy(alpha = 0.78f),
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            text = if (cursorEngine.isDragging) "Trackpad • DRAGGING" else "Classic Trackpad",
+                            text = if (cursorEngine.isDragging) "Touchpad • DRAGGING" else "Virtual Touchpad",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold
@@ -580,19 +676,42 @@ fun VirtualTrackpadWidget(
                             color = if (cursorEngine.isDragging) UbuntuOrange else Color.White.copy(alpha = 0.92f)
                         )
                     }
-                    Box(
-                        modifier = Modifier
-                            .size(18.dp)
-                            .clip(CircleShape)
-                            .clickable(onClick = onMinimizeToNormal),
-                        contentAlignment = Alignment.Center
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Switch to Normal touch mode",
-                            tint = Color.White.copy(alpha = 0.78f),
-                            modifier = Modifier.size(12.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .clickable(onClick = onMinimize)
+                                .testTag("pc_mode_trackpad_minimize_btn"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Remove,
+                                contentDescription = "Minimize virtual touchpad",
+                                tint = Color.White.copy(alpha = 0.84f),
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .clickable(onClick = onMinimizeToNormal)
+                                .testTag("pc_mode_trackpad_close_btn"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Close virtual touchpad",
+                                tint = Color.White.copy(alpha = 0.84f),
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
                     }
                 }
 
@@ -690,7 +809,8 @@ fun VirtualTrackpadWidget(
                                         if (abs(dy) > 0.2f) {
                                             totalMoved += abs(dy)
                                             didContinuousScroll = true
-                                            cursorEngine.scrollContinuous(0f, dy * 1.45f)
+                                            val scrollSign = if (latestSettings.naturalScrolling) 1f else -1f
+                                            cursorEngine.scrollContinuous(0f, dy * 1.45f * scrollSign)
                                         }
                                     }
 

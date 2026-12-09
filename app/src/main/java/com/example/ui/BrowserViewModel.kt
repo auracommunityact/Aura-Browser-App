@@ -1227,6 +1227,31 @@ class BrowserViewModel(
         )
         _currentDestination.value = AuraDestination.Browser
     }
+    fun selectInputMode(mode: com.example.settings.BrowserInputMode) {
+        val wasPcEnabled = com.example.settings.PcModeStore.isPcModeEnabled(appContext)
+        val willBePcEnabled = mode.requiresPcMode
+        com.example.settings.PcModeStore.setInputMode(appContext, mode)
+        if (wasPcEnabled != willBePcEnabled) {
+            tabManager.applyPcModeGlobally(enabled = willBePcEnabled, reloadActiveWebTab = true)
+            com.example.ui.pcmode.GeckoPcModeBridge.syncWithRuntime(
+                runtime = com.example.browser.GeckoRuntimeProvider.getRuntimeOrNull(),
+                enabled = willBePcEnabled
+            )
+        }
+        viewModelScope.launch {
+            settingsRepo.setInputMode(mode)
+        }
+        showMessage("Input Mode: ${mode.label}")
+    }
+
+    fun updateTouchpadSettings(settings: com.example.settings.TouchpadSettings) {
+        val clean = settings.sanitized()
+        com.example.settings.PcModeStore.setTouchpadSettings(appContext, clean)
+        viewModelScope.launch {
+            settingsRepo.setTouchpadSettings(clean)
+        }
+    }
+
     fun updatePcPointerMode(mode: com.example.settings.PcPointerMode) = viewModelScope.launch {
         settingsRepo.setPcPointerMode(mode)
     }

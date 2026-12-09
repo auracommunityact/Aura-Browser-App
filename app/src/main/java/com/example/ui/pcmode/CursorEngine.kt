@@ -66,7 +66,8 @@ val LocalCursorUiLayer = compositionLocalOf { CursorUiLayer.BASE_CONTENT }
 class CursorEngineController(
     initialMode: PcPointerMode = PcPointerMode.CLASSIC,
     initialSensitivity: Float = PcModeStore.DEFAULT_SENSITIVITY,
-    initialCursorSizePx: Int = PcModeStore.DEFAULT_CURSOR_SIZE_PX
+    initialCursorSizePx: Int = PcModeStore.DEFAULT_CURSOR_SIZE_PX,
+    initialPointerSpeed: Float = PcModeStore.DEFAULT_POINTER_SPEED
 ) {
     var mode by mutableStateOf(initialMode)
         private set
@@ -76,6 +77,11 @@ class CursorEngineController(
 
     var sensitivity by mutableFloatStateOf(
         initialSensitivity.coerceIn(PcModeStore.MIN_SENSITIVITY, PcModeStore.MAX_SENSITIVITY)
+    )
+        private set
+
+    var pointerSpeed by mutableFloatStateOf(
+        initialPointerSpeed.coerceIn(PcModeStore.MIN_POINTER_SPEED, PcModeStore.MAX_POINTER_SPEED)
     )
         private set
 
@@ -117,6 +123,9 @@ class CursorEngineController(
         private set
 
     var mouseRailRect by mutableStateOf<Rect?>(null)
+        private set
+
+    var virtualTouchpadRect by mutableStateOf<Rect?>(null)
         private set
 
     /**
@@ -207,6 +216,10 @@ class CursorEngineController(
         mouseRailRect = rect
     }
 
+    fun updateVirtualTouchpadBounds(rect: Rect?) {
+        virtualTouchpadRect = rect
+    }
+
     fun isPointOverFloatingBall(point: Offset): Boolean {
         val r = floatingBallRect ?: return false
         return point.x in r.left..r.right && point.y in r.top..r.bottom
@@ -221,8 +234,8 @@ class CursorEngineController(
 
     /**
      * Returns true when a real physical finger down is aimed at ANY direct-touch floating control
-     * (Floating Ball/Menu, Virtual PC Keyboard, or Floating Mouse Rail) so Advance Mode's full-screen
-     * touchpad never swallows taps on keyboard keys or mouse rail controls.
+     * (Floating Ball/Menu, Virtual PC Keyboard, Floating Mouse Rail, or Floating Virtual Touchpad)
+     * so full-screen gesture layers never swallow direct touches on tool surfaces.
      */
     fun isPointOverDirectTouchOverlay(point: Offset): Boolean {
         if (isPointOverFloatingBallOrMenu(point)) return true
@@ -230,6 +243,8 @@ class CursorEngineController(
         if (kb != null && point.x in kb.left..kb.right && point.y in kb.top..kb.bottom) return true
         val rail = mouseRailRect
         if (rail != null && point.x in rail.left..rail.right && point.y in rail.top..rail.bottom) return true
+        val tp = virtualTouchpadRect
+        if (tp != null && point.x in tp.left..tp.right && point.y in tp.top..tp.bottom) return true
         return false
     }
 
@@ -255,7 +270,8 @@ class CursorEngineController(
     fun syncConfig(
         newMode: PcPointerMode,
         newSensitivity: Float,
-        newCursorSizePx: Int = cursorSizePx
+        newCursorSizePx: Int = cursorSizePx,
+        newPointerSpeed: Float = pointerSpeed
     ) {
         if (mode != newMode) {
             if (isDragging || isDragLocked) {
@@ -265,6 +281,7 @@ class CursorEngineController(
             mode = newMode
         }
         sensitivity = newSensitivity.coerceIn(PcModeStore.MIN_SENSITIVITY, PcModeStore.MAX_SENSITIVITY)
+        pointerSpeed = newPointerSpeed.coerceIn(PcModeStore.MIN_POINTER_SPEED, PcModeStore.MAX_POINTER_SPEED)
         cursorSizePx = newCursorSizePx.coerceIn(
             PcModeStore.MIN_CURSOR_SIZE_PX,
             PcModeStore.MAX_CURSOR_SIZE_PX
@@ -319,7 +336,8 @@ class CursorEngineController(
         val scaled = computeAcceleratedDelta(
             rawDelta = rawDelta,
             dtMs = dtMs,
-            sensitivity = sensitivity
+            sensitivity = sensitivity,
+            pointerSpeed = pointerSpeed
         )
         val next = clampPosition(pos + scaled, viewportWidthPx, viewportHeightPx)
         pos = next
@@ -584,6 +602,26 @@ class CursorEngineController(
         )
     }
 
+    /**
+     * Dispatches a desktop Ctrl+Wheel zoom event at the current simulated cursor coordinates
+     * in response to a 2-finger pinch gesture on the floating Virtual Touchpad.
+     */
+    fun triggerPinchZoom(scaleFactor: Float) {
+        if (isFloatingBallMenuOpen) return
+        val zoomDelta = (scaleFactor - 1f) * 14f
+        if (kotlin.math.abs(zoomDelta) < 0.08f) return
+        PcModeInputEngine.dispatchWheelScrollAt(
+            rootView = rootViewRef,
+            geckoView = geckoViewRef,
+            isViewportOccluded = isViewportOccludedRef || activeTopLayer != CursorUiLayer.BASE_CONTENT,
+            rootWindowPos = rootWindowPosRef,
+            cursorRootPx = pos,
+            verticalScrollUnits = zoomDelta.coerceIn(-3.5f, 3.5f),
+            horizontalScrollUnits = 0f,
+            metaState = activeMetaState or android.view.KeyEvent.META_CTRL_ON or android.view.KeyEvent.META_CTRL_LEFT_ON
+        )
+    }
+
     companion object {
         fun clampPosition(candidate: Offset, widthPx: Float, heightPx: Float): Offset {
             val maxX = (widthPx - 4f).coerceAtLeast(0f)
@@ -597,14 +635,15 @@ class CursorEngineController(
         /**
          * Laptop-Trackpad Precision Acceleration Curve:
          * - Ultra-slow micro-movements (`< 0.12 px/ms`): damped (`0.60x`) for effortless 1px
-         *   precision on masks, layer checkboxes, and tiny Photopea tool icons.
-         * - Medium glides (`0.12..0.55 px/ms`): smooth linear transition (`0.75x..1.28x`).
+         *   precision on masks, layer checkboxes, and tiny desktop tool icons.
+         * - Medium glides (`0.12..0.55 px/ms`): smooth linear transition (`0.78x..1.30x`).
          * - Fast flicks (`> 0.55 px/ms`): ramps cleanly up to `2.65x` to cross a full 1280px desktop.
          */
         fun computeAcceleratedDelta(
             rawDelta: Offset,
             dtMs: Long,
-            sensitivity: Float
+            sensitivity: Float,
+            pointerSpeed: Float = PcModeStore.DEFAULT_POINTER_SPEED
         ): Offset {
             val dist = hypot(rawDelta.x, rawDelta.y)
             if (dist <= 0.0001f) return Offset.Zero
@@ -615,7 +654,9 @@ class CursorEngineController(
                 velocityPxPerMs < 0.55f -> 0.78f + ((velocityPxPerMs - 0.12f) / 0.43f) * 0.52f
                 else -> (1.30f + (velocityPxPerMs - 0.55f) * 0.85f).coerceAtMost(2.65f)
             }
-            val factor = sensitivity.coerceIn(PcModeStore.MIN_SENSITIVITY, PcModeStore.MAX_SENSITIVITY) * accelMultiplier
+            val safeSensitivity = sensitivity.coerceIn(PcModeStore.MIN_SENSITIVITY, PcModeStore.MAX_SENSITIVITY)
+            val safeSpeed = pointerSpeed.coerceIn(PcModeStore.MIN_POINTER_SPEED, PcModeStore.MAX_POINTER_SPEED)
+            val factor = safeSensitivity * safeSpeed * accelMultiplier
             return Offset(rawDelta.x * factor, rawDelta.y * factor)
         }
     }

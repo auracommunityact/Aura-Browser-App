@@ -61,6 +61,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.ViewSidebar
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiOff
@@ -100,6 +101,7 @@ import com.example.designsystem.VeyraFaviconIcon
 import com.example.designsystem.VeyraLogoMark
 import com.example.favicons.FaviconDomainKey
 import com.example.favicons.FaviconState
+import com.example.settings.BrowserInputMode
 import com.example.settings.PcPointerMode
 import com.example.tabs.BrowserTab
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -134,6 +136,9 @@ fun DesktopBrowserTopChrome(
     isHamburgerMenuOpen: Boolean,
     isVirtualKeyboardOpen: Boolean = false,
     pointerMode: PcPointerMode,
+    inputMode: BrowserInputMode = BrowserInputMode.PC_VIRTUAL_TOUCHPAD,
+    hasExternalMouseConnected: Boolean = false,
+    isTouchpadPanelActive: Boolean = false,
     isNetworkOnline: Boolean,
     batteryPercent: Int,
     timeLabel: String,
@@ -147,6 +152,7 @@ fun DesktopBrowserTopChrome(
     onToggleSplitView: () -> Unit = {},
     onToggleFullscreen: () -> Unit = {},
     onToggleTaskbarVisibility: () -> Unit = {},
+    onToggleTouchpadPanel: () -> Unit = {},
     onOmniboxValueChange: (TextFieldValue) -> Unit,
     onOmniboxFocusChanged: (Boolean) -> Unit,
     onOmniboxSubmit: (String) -> Unit,
@@ -343,23 +349,26 @@ fun DesktopBrowserTopChrome(
                     }
                 }
 
-                // Virtual Mouse Quick Pill -> opens Mouse & Cursor Settings Modal
-                val mouseBadgeLabel = when (pointerMode) {
-                    PcPointerMode.NORMAL -> "Touch"
-                    PcPointerMode.CLASSIC -> "Trackpad"
-                    PcPointerMode.ADVANCE -> "Cursor"
+                // Active Input Mode Quick Pill -> opens Four-Mode Input & Touchpad Settings Modal
+                val modeBadgeLabel = when (inputMode) {
+                    BrowserInputMode.TOUCH_MOBILE -> "Mobile"
+                    BrowserInputMode.PC_TOUCHSCREEN -> "PC Touch"
+                    BrowserInputMode.PC_VIRTUAL_TOUCHPAD -> "Touchpad"
+                    BrowserInputMode.EXTERNAL_MOUSE -> "USB/BT Mouse"
                 }
+                val isHighlightedMode = inputMode == BrowserInputMode.PC_VIRTUAL_TOUCHPAD ||
+                    inputMode == BrowserInputMode.EXTERNAL_MOUSE
                 Surface(
                     onClick = onOpenMouseSettings,
                     shape = RoundedCornerShape(7.dp),
-                    color = if (pointerMode != PcPointerMode.NORMAL) {
+                    color = if (isHighlightedMode) {
                         DesktopAccentBlue.copy(alpha = 0.18f)
                     } else {
                         Color.White.copy(alpha = 0.07f)
                     },
                     border = BorderStroke(
                         1.dp,
-                        if (pointerMode != PcPointerMode.NORMAL) {
+                        if (isHighlightedMode) {
                             DesktopAccentBlue.copy(alpha = 0.55f)
                         } else {
                             Win12GlassBorder
@@ -376,19 +385,32 @@ fun DesktopBrowserTopChrome(
                         horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Mouse,
-                            contentDescription = "Mouse & Cursor Settings",
-                            tint = if (pointerMode != PcPointerMode.NORMAL) DesktopAccentBlue else Color.White.copy(alpha = 0.72f),
+                            imageVector = if (inputMode == BrowserInputMode.PC_TOUCHSCREEN) {
+                                Icons.Default.TouchApp
+                            } else {
+                                Icons.Default.Mouse
+                            },
+                            contentDescription = "Input Mode & Mouse Settings",
+                            tint = if (isHighlightedMode) DesktopAccentBlue else Color.White.copy(alpha = 0.78f),
                             modifier = Modifier.size(12.dp)
                         )
                         Text(
-                            text = mouseBadgeLabel,
+                            text = modeBadgeLabel,
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold
                             ),
                             color = Color.White.copy(alpha = 0.92f)
                         )
+                        if (hasExternalMouseConnected) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(VeyraSuccessGreen)
+                                    .testTag("pc_mode_external_mouse_dot")
+                            )
+                        }
                     }
                 }
 
@@ -771,6 +793,20 @@ fun DesktopBrowserTopChrome(
                     )
                 }
             }
+
+            // Dedicated Virtual Touchpad Icon Button in PC Mode Toolbar
+            DesktopToolbarIconButton(
+                icon = Icons.Default.TouchApp,
+                contentDescription = if (isTouchpadPanelActive) {
+                    "Minimize Virtual Touchpad"
+                } else {
+                    "Open Virtual Touchpad"
+                },
+                enabled = true,
+                active = inputMode == BrowserInputMode.PC_VIRTUAL_TOUCHPAD && isTouchpadPanelActive,
+                onClick = onToggleTouchpadPanel,
+                testTag = "pc_mode_toolbar_touchpad_button"
+            )
 
             // Three-Line Hamburger Menu (`☰`) positioned immediately to the right of the URL address bar
             DesktopToolbarIconButton(

@@ -63,6 +63,7 @@ import com.example.notifications.WebsiteNotificationManager
 import com.example.permissions.OriginNormalizer
 import com.example.permissions.WebsitePermissionType
 import com.example.privacy.PrivacyManager
+import com.example.settings.BrowserInputMode
 import com.example.settings.PcModeStore
 import com.example.shortcuts.VeyraShortcutManager
 import com.example.tabs.PendingFileUploadRequest
@@ -567,6 +568,16 @@ private fun VeyraBrowserApp(
         viewModel.returnToMainView()
     }
 
+    fun selectBrowserInputMode(mode: BrowserInputMode) {
+        pendingPcModeRelaunchTarget = null
+        val targetPc = mode.requiresPcMode
+        viewModel.selectInputMode(mode)
+        if (isPcModeSession != targetPc) {
+            isPcModeSession = targetPc
+            viewModel.returnToMainView()
+        }
+    }
+
     fun requestPcModeToggle(targetEnabled: Boolean) {
         switchPcModeSeamlessly(targetEnabled)
     }
@@ -833,8 +844,12 @@ private fun VeyraBrowserApp(
                                     "Off"
                                 },
                                 pointerMode = preferences.pcPointerMode,
+                                inputMode = preferences.inputMode,
+                                touchpadSettings = preferences.touchpadSettings,
                                 cursorSensitivity = preferences.pcCursorSensitivity,
                                 cursorSizePx = preferences.pcCursorSizePx,
+                                onSelectInputMode = ::selectBrowserInputMode,
+                                onUpdateTouchpadSettings = { viewModel.updateTouchpadSettings(it) },
                                 onToggleVirtualMouse = { viewModel.setPcVirtualMouseEnabled(it) },
                                 onSelectPointerMode = { viewModel.updatePcPointerMode(it) },
                                 onCursorSensitivityChanged = { viewModel.updatePcCursorSensitivity(it) },
@@ -1078,6 +1093,7 @@ private fun VeyraBrowserApp(
                                     onBlockThirdPartyCookiesChanged = { viewModel.updateBlockThirdPartyCookies(it) },
                                     onDesktopModeDefaultChanged = { viewModel.updateDesktopModeDefault(it) },
                                     onPcModeToggled = ::requestPcModeToggle,
+                                    onInputModeSelected = ::selectBrowserInputMode,
                                     onPcPointerModeSelected = { viewModel.updatePcPointerMode(it) },
                                     onPcCursorSizePxChanged = { viewModel.updatePcCursorSizePx(it) },
                                     onPcCursorSensitivityChanged = { viewModel.updatePcCursorSensitivity(it) },

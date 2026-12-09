@@ -113,6 +113,7 @@ import com.example.designsystem.VeyraTopBar
 import com.example.privacy.ClearDataOptions
 import com.example.search.SearchEngineType
 import com.example.settings.AccentPreset
+import com.example.settings.BrowserInputMode
 import com.example.settings.BrowserPreferences
 import com.example.settings.HomeWallpaper
 import com.example.settings.PcModeStore
@@ -146,6 +147,7 @@ private enum class SettingsDialogType {
     MAX_SIMULTANEOUS_DOWNLOADS,
     LARGE_FILE_THRESHOLD,
     CLEAR_DATA,
+    BROWSER_INPUT_MODE,
     PC_POINTER_MODE,
     PC_CURSOR_SIZE,
     PC_CURSOR_SENSITIVITY,
@@ -182,6 +184,7 @@ fun SettingsScreen(
     onBlockThirdPartyCookiesChanged: (Boolean) -> Unit,
     onDesktopModeDefaultChanged: (Boolean) -> Unit,
     onPcModeToggled: (Boolean) -> Unit = {},
+    onInputModeSelected: (BrowserInputMode) -> Unit = {},
     onPcPointerModeSelected: (PcPointerMode) -> Unit = {},
     onPcCursorSizePxChanged: (Int) -> Unit = {},
     onPcCursorSensitivityChanged: (Float) -> Unit = {},
@@ -267,6 +270,26 @@ fun SettingsScreen(
                     checked = preferences.pcModeEnabled,
                     onCheckedChange = onPcModeToggled,
                     modifier = Modifier.testTag("settings_pc_mode_toggle")
+                )
+            }
+        )
+        add(
+            SearchableSettingRow(
+                entry = SettingsSearchEntry(
+                    id = "browser_input_mode",
+                    section = "PC MODE",
+                    title = "Input Control Mode",
+                    subtitle = preferences.inputMode.shortDescription,
+                    keywords = "input mode touch pc touchscreen virtual touchpad external mouse bluetooth usb four mode"
+                )
+            ) {
+                VeyraSettingsItem(
+                    icon = Icons.Default.Mouse,
+                    title = "Input Control Mode",
+                    subtitle = preferences.inputMode.shortDescription,
+                    trailingText = preferences.inputMode.shortLabel,
+                    onClick = { activeDialog = SettingsDialogType.BROWSER_INPUT_MODE },
+                    modifier = Modifier.testTag("settings_browser_input_mode")
                 )
             }
         )
@@ -1619,6 +1642,20 @@ fun SettingsScreen(
                 dismissButton = {
                     TextButton(onClick = { activeDialog = SettingsDialogType.NONE }) { Text("Cancel") }
                 }
+            )
+        }
+
+        SettingsDialogType.BROWSER_INPUT_MODE -> {
+            SingleChoiceDialog(
+                title = "Input Control Mode",
+                options = BrowserInputMode.entries,
+                selected = preferences.inputMode,
+                labelOf = { "${it.label} — ${it.shortDescription}" },
+                onSelect = {
+                    onInputModeSelected(it)
+                    activeDialog = SettingsDialogType.NONE
+                },
+                onDismiss = { activeDialog = SettingsDialogType.NONE }
             )
         }
 

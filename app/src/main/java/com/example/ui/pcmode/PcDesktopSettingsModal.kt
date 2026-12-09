@@ -21,11 +21,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
@@ -51,22 +54,26 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.search.SearchEngineType
+import com.example.settings.BrowserInputMode
 import com.example.settings.BrowserPreferences
 import com.example.settings.PcModeStore
 import com.example.settings.PcPointerMode
 import com.example.settings.ThemeMode
+import com.example.settings.TouchpadSettings
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.VeyraSuccessGreen
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 enum class DesktopSettingsSection(val label: String, val icon: ImageVector) {
-    MOUSE_CURSOR("Mouse & Cursor", Icons.Default.Mouse),
+    MOUSE_CURSOR("Input & Mouse", Icons.Default.Mouse),
     GENERAL("General", Icons.Default.Search),
     PRIVACY("Privacy & DNS", Icons.Default.Security),
     APPEARANCE("Appearance", Icons.Default.Palette)
@@ -74,17 +81,17 @@ enum class DesktopSettingsSection(val label: String, val icon: ImageVector) {
 
 /**
  * Desktop Chrome / Edge style two-column floating Settings window for PC Mode.
- * Includes the dedicated "Mouse & Cursor Settings" section:
- * 1. Virtual Mouse ON/OFF toggle
- * 2. Mouse Mode Switcher: Trackpad Mode (Classic) vs Direct Touch Cursor Mode (Advance)
- * 3. Cursor Arrow Size slider (1% - 100%) with live percentage label and real-time vector preview
- * 4. Cursor Speed / Sensitivity slider (0.8x - 3.0x)
+ * Features the unified Four-Mode Input Control System selector, real hardware mouse status
+ * via Android InputManager, and full Virtual Touchpad Settings (all persisted).
  */
 @Composable
 fun DesktopSettingsModalContent(
     initialSection: DesktopSettingsSection,
     preferences: BrowserPreferences,
     adBlockerSummary: String,
+    connectedExternalMice: List<ConnectedExternalMouse> = emptyList(),
+    onSelectInputMode: (BrowserInputMode) -> Unit = {},
+    onTouchpadSettingsChanged: (TouchpadSettings) -> Unit = {},
     onToggleVirtualMouse: (Boolean) -> Unit,
     onSelectPointerMode: (PcPointerMode) -> Unit,
     onSensitivityChanged: (Float) -> Unit,
@@ -97,6 +104,7 @@ fun DesktopSettingsModalContent(
     onClearCacheOnly: () -> Unit,
     onRequestExitPcMode: () -> Unit
 ) {
+    val context = LocalContext.current
     var activeSection by remember(initialSection) { mutableStateOf(initialSection) }
 
     Row(modifier = Modifier.fillMaxSize()) {
@@ -168,27 +176,16 @@ fun DesktopSettingsModalContent(
         ) {
             when (activeSection) {
                 DesktopSettingsSection.MOUSE_CURSOR -> {
-                    val isVirtualMouseOn = preferences.pcPointerMode != PcPointerMode.NORMAL
+                    val activeInputMode = preferences.inputMode
+                    val tpSettings = preferences.touchpadSettings
+
                     Text(
-                        text = "Mouse & Cursor Settings",
+                        text = "Input Control Mode",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                         color = Color.White
                     )
 
-                    // 1. Virtual Mouse ON/OFF Toggle
-                    SettingsToggleCard(
-                        title = "Enable Virtual Mouse in PC Mode",
-                        subtitle = if (isVirtualMouseOn) {
-                            "Virtual arrow pointer active across menus, modals, and webpages"
-                        } else {
-                            "Virtual cursor hidden • Using direct native mobile touch"
-                        },
-                        checked = isVirtualMouseOn,
-                        onCheckedChange = onToggleVirtualMouse,
-                        testTag = "pc_settings_virtual_mouse_toggle"
-                    )
-
-                    // 2. Mouse Mode Switcher: Trackpad Mode vs Direct Touch Cursor Mode
+                    // 1. Professional Four-Mode Input Selector
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -198,37 +195,311 @@ fun DesktopSettingsModalContent(
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "Mouse Control Mode",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color.White
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Select Browsing Input Mode",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color.White
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = DesktopAccentBlue.copy(alpha = 0.18f),
+                                border = BorderStroke(1.dp, DesktopAccentBlue.copy(alpha = 0.50f))
+                            ) {
+                                Text(
+                                    text = activeInputMode.shortLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = JetBrainsMonoFamily
+                                    ),
+                                    color = DesktopAccentBlue,
+                                    modifier = Modifier
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                        .testTag("pc_settings_active_input_mode_badge")
+                                )
+                            }
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             MouseModeOptionCard(
-                                title = "Trackpad Mode",
-                                subtitle = "Floating glassmorphic trackpad widget + scroll strip",
-                                icon = Icons.Default.Mouse,
-                                selected = preferences.pcPointerMode == PcPointerMode.CLASSIC,
-                                onClick = { onSelectPointerMode(PcPointerMode.CLASSIC) },
+                                title = "Touch Mode",
+                                subtitle = "Normal mobile browsing with direct touch",
+                                icon = Icons.Default.PhoneAndroid,
+                                selected = activeInputMode == BrowserInputMode.TOUCH_MOBILE,
+                                onClick = { onSelectInputMode(BrowserInputMode.TOUCH_MOBILE) },
                                 modifier = Modifier.weight(1f),
-                                testTag = "pc_settings_mode_trackpad"
+                                testTag = "pc_settings_input_mode_touch_mobile"
                             )
                             MouseModeOptionCard(
-                                title = "Direct Touch Cursor",
-                                subtitle = "Full-screen invisible touchpad: 1F move/tap, 2F scroll",
+                                title = "PC Mode – Touchscreen",
+                                subtitle = "Desktop sites with native touch, long press & pinch zoom",
                                 icon = Icons.Default.TouchApp,
-                                selected = preferences.pcPointerMode == PcPointerMode.ADVANCE,
-                                onClick = { onSelectPointerMode(PcPointerMode.ADVANCE) },
+                                selected = activeInputMode == BrowserInputMode.PC_TOUCHSCREEN,
+                                onClick = { onSelectInputMode(BrowserInputMode.PC_TOUCHSCREEN) },
                                 modifier = Modifier.weight(1f),
-                                testTag = "pc_settings_mode_direct_cursor"
+                                testTag = "pc_settings_input_mode_pc_touchscreen"
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            MouseModeOptionCard(
+                                title = "PC Mode – Virtual Touchpad",
+                                subtitle = "Floating laptop touchpad + simulated in-browser pointer",
+                                icon = Icons.Default.Computer,
+                                selected = activeInputMode == BrowserInputMode.PC_VIRTUAL_TOUCHPAD,
+                                onClick = { onSelectInputMode(BrowserInputMode.PC_VIRTUAL_TOUCHPAD) },
+                                modifier = Modifier.weight(1f),
+                                testTag = "pc_settings_input_mode_virtual_touchpad"
+                            )
+                            MouseModeOptionCard(
+                                title = "External Mouse",
+                                subtitle = if (connectedExternalMice.isNotEmpty()) {
+                                    "Connected: ${connectedExternalMice.first().name} (OS pointer)"
+                                } else {
+                                    "Bluetooth / USB mouse using Android OS pointer"
+                                },
+                                icon = Icons.Default.Mouse,
+                                selected = activeInputMode == BrowserInputMode.EXTERNAL_MOUSE,
+                                onClick = { onSelectInputMode(BrowserInputMode.EXTERNAL_MOUSE) },
+                                modifier = Modifier.weight(1f),
+                                testTag = "pc_settings_input_mode_external_mouse"
                             )
                         }
                     }
 
-                    // 3. PC Arrow Size Slider (16px - 48px, default 24px) with Real-Time Vector Preview
+                    // 2. Live External Mouse Hardware Detection Card (Android InputManager — never auto-switches mode)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(DesktopModalCardBg)
+                            .border(
+                                width = 1.dp,
+                                color = if (connectedExternalMice.isNotEmpty()) {
+                                    VeyraSuccessGreen.copy(alpha = 0.50f)
+                                } else {
+                                    Color.White.copy(alpha = 0.10f)
+                                },
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (connectedExternalMice.isNotEmpty()) Icons.Default.CheckCircle else Icons.Default.Bluetooth,
+                            contentDescription = "External Mouse Status",
+                            tint = if (connectedExternalMice.isNotEmpty()) VeyraSuccessGreen else DesktopAccentBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (connectedExternalMice.isNotEmpty()) {
+                                    "External Mouse Detected (${connectedExternalMice.size})"
+                                } else {
+                                    "No External USB / Bluetooth Mouse Detected"
+                                },
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color.White,
+                                modifier = Modifier.testTag("pc_settings_external_mouse_status")
+                            )
+                            Text(
+                                text = if (connectedExternalMice.isNotEmpty()) {
+                                    "${connectedExternalMice.joinToString(", ") { it.name }} • Uses native Android OS pointer in External Mouse mode (simulated browser cursor hidden)."
+                                } else {
+                                    "Connect a USB or Bluetooth mouse via Android Settings. Connecting a mouse never overrides your chosen mode automatically."
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = Color.White.copy(alpha = 0.62f)
+                            )
+                        }
+                        ModalActionPill(
+                            label = "Bluetooth",
+                            icon = Icons.Default.Bluetooth,
+                            onClick = { ExternalMouseDetector.openSystemBluetoothSettings(context) },
+                            testTag = "pc_settings_open_bluetooth_settings"
+                        )
+                    }
+
+                    // 3. Virtual Touchpad Settings (All 7 Persisted Controls)
+                    Text(
+                        text = "Virtual Touchpad Settings",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White
+                    )
+
+                    // Pointer Speed Slider (0.5x – 2.5x)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(DesktopModalCardBg)
+                            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Pointer Speed",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color.White
+                            )
+                            Text(
+                                text = String.format(Locale.US, "%.2fx", tpSettings.pointerSpeed),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = DesktopAccentBlue,
+                                modifier = Modifier.testTag("pc_settings_pointer_speed_label")
+                            )
+                        }
+                        Slider(
+                            value = tpSettings.pointerSpeed,
+                            onValueChange = { raw ->
+                                val rounded = (raw * 20f).roundToInt() / 20f
+                                onTouchpadSettingsChanged(tpSettings.copy(pointerSpeed = rounded))
+                            },
+                            valueRange = PcModeStore.MIN_POINTER_SPEED..PcModeStore.MAX_POINTER_SPEED,
+                            colors = SliderDefaults.colors(
+                                thumbColor = DesktopAccentBlue,
+                                activeTrackColor = DesktopAccentBlue
+                            ),
+                            modifier = Modifier.testTag("pc_settings_pointer_speed_slider")
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(0.6f to "Slow", 1.0f to "Normal", 1.5f to "Brisk", 2.0f to "Fast").forEach { (preset, label) ->
+                                PresetChip(
+                                    label = label,
+                                    selected = abs(tpSettings.pointerSpeed - preset) < 0.08f,
+                                    onClick = { onTouchpadSettingsChanged(tpSettings.copy(pointerSpeed = preset)) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+
+                    // Pointer Sensitivity Slider (0.8x – 3.0x)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(DesktopModalCardBg)
+                            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Pointer Sensitivity",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color.White
+                            )
+                            Text(
+                                text = String.format(Locale.US, "%.2fx", tpSettings.pointerSensitivity),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = DesktopAccentBlue
+                            )
+                        }
+                        Slider(
+                            value = tpSettings.pointerSensitivity,
+                            onValueChange = { raw ->
+                                val rounded = (raw * 20f).roundToInt() / 20f
+                                onSensitivityChanged(rounded)
+                                onTouchpadSettingsChanged(tpSettings.copy(pointerSensitivity = rounded))
+                            },
+                            valueRange = PcModeStore.MIN_SENSITIVITY..PcModeStore.MAX_SENSITIVITY,
+                            colors = SliderDefaults.colors(
+                                thumbColor = DesktopAccentBlue,
+                                activeTrackColor = DesktopAccentBlue
+                            ),
+                            modifier = Modifier.testTag("pc_settings_sensitivity_slider")
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(0.8f to "Low", 1.2f to "Steady", 1.6f to "Default", 2.2f to "High", 2.8f to "Max").forEach { (valPreset, label) ->
+                                PresetChip(
+                                    label = label,
+                                    selected = abs(tpSettings.pointerSensitivity - valPreset) < 0.08f,
+                                    onClick = {
+                                        onSensitivityChanged(valPreset)
+                                        onTouchpadSettingsChanged(tpSettings.copy(pointerSensitivity = valPreset))
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+
+                    // 5 Touchpad Gesture Toggles
+                    SettingsToggleCard(
+                        title = "Tap to Click",
+                        subtitle = "Single tap on touchpad performs Left Click; double tap performs Double Click",
+                        checked = tpSettings.tapToClick,
+                        onCheckedChange = { onTouchpadSettingsChanged(tpSettings.copy(tapToClick = it)) },
+                        testTag = "pc_settings_tp_tap_to_click"
+                    )
+                    SettingsToggleCard(
+                        title = "Natural Scrolling",
+                        subtitle = if (tpSettings.naturalScrolling) {
+                            "Content follows your fingers (laptop/touchpad style)"
+                        } else {
+                            "Traditional PC scroll wheel direction"
+                        },
+                        checked = tpSettings.naturalScrolling,
+                        onCheckedChange = { onTouchpadSettingsChanged(tpSettings.copy(naturalScrolling = it)) },
+                        testTag = "pc_settings_tp_natural_scrolling"
+                    )
+                    SettingsToggleCard(
+                        title = "Two-Finger Scrolling",
+                        subtitle = "Slide two fingers vertically or horizontally to scroll webpages",
+                        checked = tpSettings.twoFingerScrolling,
+                        onCheckedChange = { onTouchpadSettingsChanged(tpSettings.copy(twoFingerScrolling = it)) },
+                        testTag = "pc_settings_tp_two_finger_scrolling"
+                    )
+                    SettingsToggleCard(
+                        title = "Right-Click Gesture",
+                        subtitle = "Two-finger tap or press-and-hold on the virtual touchpad opens Right Click",
+                        checked = tpSettings.rightClickGesture,
+                        onCheckedChange = { onTouchpadSettingsChanged(tpSettings.copy(rightClickGesture = it)) },
+                        testTag = "pc_settings_tp_right_click_gesture"
+                    )
+                    SettingsToggleCard(
+                        title = "Drag and Drop",
+                        subtitle = "Double tap and hold on the touchpad to drag elements, sliders, or select text",
+                        checked = tpSettings.dragAndDrop,
+                        onCheckedChange = { onTouchpadSettingsChanged(tpSettings.copy(dragAndDrop = it)) },
+                        testTag = "pc_settings_tp_drag_and_drop"
+                    )
+
+                    // Simulated Browser Pointer Arrow Size Slider (16px - 48px, default 24px) with Real-Time Vector Preview
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -251,12 +522,12 @@ fun DesktopSettingsModalContent(
                         ) {
                             Column {
                                 Text(
-                                    text = "PC Arrow Size",
+                                    text = "Simulated Pointer Arrow Size",
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                     color = Color.White
                                 )
                                 Text(
-                                    text = "Cursor Scale (16px – 48px • Default 24px • Saved automatically)",
+                                    text = "Applies to Virtual Touchpad cursor (16px – 48px • Default 24px)",
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                     color = Color.White.copy(alpha = 0.56f)
                                 )
@@ -286,7 +557,6 @@ fun DesktopSettingsModalContent(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            // Live Vector Arrow Preview Stage
                             Box(
                                 modifier = Modifier
                                     .size(width = 96.dp, height = 74.dp)
@@ -301,7 +571,6 @@ fun DesktopSettingsModalContent(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Canvas(modifier = Modifier.fillMaxSize()) {
-                                    // Subtle desktop grid lines for crisp size reference
                                     val gridStep = 14.dp.toPx()
                                     val gridColor = Color.White.copy(alpha = 0.06f)
                                     var gx = gridStep
@@ -315,7 +584,6 @@ fun DesktopSettingsModalContent(
                                         gy += gridStep
                                     }
 
-                                    // Center the vector arrow cleanly inside the preview stage
                                     val unitPx = (24f / 21.5f).dp.toPx() * previewScale
                                     val arrowWidth = 13.5f * unitPx
                                     val arrowHeight = 21.5f * unitPx
@@ -399,60 +667,6 @@ fun DesktopSettingsModalContent(
                                     label = label,
                                     selected = abs(sizePx - pxVal) <= 1,
                                     onClick = { onCursorSizePxChanged(pxVal) },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
-                    }
-
-                    // 4. Cursor Speed / Sensitivity Slider
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(DesktopModalCardBg)
-                            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Cursor Speed / Sensitivity",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                color = Color.White
-                            )
-                            Text(
-                                text = String.format(Locale.US, "%.2fx", preferences.pcCursorSensitivity),
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = DesktopAccentBlue
-                            )
-                        }
-                        Slider(
-                            value = preferences.pcCursorSensitivity,
-                            onValueChange = { onSensitivityChanged((it * 20f).roundToInt() / 20f) },
-                            valueRange = PcModeStore.MIN_SENSITIVITY..PcModeStore.MAX_SENSITIVITY,
-                            colors = SliderDefaults.colors(
-                                thumbColor = DesktopAccentBlue,
-                                activeTrackColor = DesktopAccentBlue
-                            ),
-                            modifier = Modifier.testTag("pc_settings_sensitivity_slider")
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            listOf(0.8f to "Slow", 1.2f to "Steady", 1.6f to "Default", 2.2f to "Fast", 2.8f to "Turbo").forEach { (valPreset, label) ->
-                                PresetChip(
-                                    label = label,
-                                    selected = abs(preferences.pcCursorSensitivity - valPreset) < 0.08f,
-                                    onClick = { onSensitivityChanged(valPreset) },
                                     modifier = Modifier.weight(1f)
                                 )
                             }
