@@ -88,6 +88,7 @@ data class BrowserPreferences(
     val askBeforeDownload: Boolean = false,
     val desktopModeDefault: Boolean = false,
     val pcModeEnabled: Boolean = false,
+    val pcOnboardingCompleted: Boolean = true,
     val inputMode: BrowserInputMode = BrowserInputMode.TOUCH_MOBILE,
     val pcPointerMode: PcPointerMode = PcPointerMode.CLASSIC,
     val touchpadSettings: TouchpadSettings = TouchpadSettings(),
@@ -153,6 +154,8 @@ class BrowserPreferencesRepository(private val context: Context) {
         val TP_RIGHT_CLICK_GESTURE = booleanPreferencesKey("tp_right_click_gesture")
         val TP_DRAG_AND_DROP = booleanPreferencesKey("tp_drag_and_drop")
         val TP_SHOW_CLICK_BUTTONS = booleanPreferencesKey("tp_show_click_buttons")
+        val TP_THREE_FINGER_HOLD_EXIT = booleanPreferencesKey("tp_three_finger_hold_exit")
+        val PC_ONBOARDING_COMPLETED = booleanPreferencesKey("pc_onboarding_completed")
         val PC_CURSOR_SIZE_PERCENT = intPreferencesKey("pc_cursor_size_percent")
         val PC_CURSOR_SIZE_PX = intPreferencesKey("pc_cursor_size_px")
         val PAGE_ZOOM_PERCENT = intPreferencesKey("page_zoom_percent")
@@ -221,6 +224,7 @@ class BrowserPreferencesRepository(private val context: Context) {
             askBeforeDownload = prefs[Keys.ASK_BEFORE_DOWNLOAD] ?: false,
             desktopModeDefault = prefs[Keys.DESKTOP_MODE_DEFAULT] ?: false,
             pcModeEnabled = prefs[Keys.PC_MODE_ENABLED] ?: PcModeStore.isPcModeEnabled(context),
+            pcOnboardingCompleted = prefs[Keys.PC_ONBOARDING_COMPLETED] ?: PcModeStore.isPcOnboardingCompleted(context),
             inputMode = run {
                 val pcEnabled = prefs[Keys.PC_MODE_ENABLED] ?: PcModeStore.isPcModeEnabled(context)
                 val ptrMode = prefs[Keys.PC_POINTER_MODE]?.let { PcPointerMode.fromRaw(it) }
@@ -240,7 +244,8 @@ class BrowserPreferencesRepository(private val context: Context) {
                     twoFingerScrolling = prefs[Keys.TP_TWO_FINGER_SCROLLING] ?: fallback.twoFingerScrolling,
                     rightClickGesture = prefs[Keys.TP_RIGHT_CLICK_GESTURE] ?: fallback.rightClickGesture,
                     dragAndDrop = prefs[Keys.TP_DRAG_AND_DROP] ?: fallback.dragAndDrop,
-                    showClickButtons = prefs[Keys.TP_SHOW_CLICK_BUTTONS] ?: fallback.showClickButtons
+                    showClickButtons = prefs[Keys.TP_SHOW_CLICK_BUTTONS] ?: fallback.showClickButtons,
+                    threeFingerHoldExit = prefs[Keys.TP_THREE_FINGER_HOLD_EXIT] ?: fallback.threeFingerHoldExit
                 ).sanitized()
             },
             pcCursorSensitivity = (prefs[Keys.PC_CURSOR_SENSITIVITY]
@@ -401,6 +406,14 @@ class BrowserPreferencesRepository(private val context: Context) {
             it[Keys.TP_RIGHT_CLICK_GESTURE] = clean.rightClickGesture
             it[Keys.TP_DRAG_AND_DROP] = clean.dragAndDrop
             it[Keys.TP_SHOW_CLICK_BUTTONS] = clean.showClickButtons
+            it[Keys.TP_THREE_FINGER_HOLD_EXIT] = clean.threeFingerHoldExit
+        }
+    }
+
+    suspend fun setPcOnboardingCompleted(completed: Boolean) {
+        PcModeStore.setPcOnboardingCompleted(context, completed)
+        context.veyraPrefsDataStore.edit {
+            it[Keys.PC_ONBOARDING_COMPLETED] = completed
         }
     }
 

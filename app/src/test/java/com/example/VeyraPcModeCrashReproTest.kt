@@ -1,5 +1,7 @@
 package com.example
 
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.getValue
@@ -78,8 +80,10 @@ class VeyraPcModeCrashReproTest {
             )
         )
         var findVisible by mutableStateOf(false)
+        var backDispatcher: OnBackPressedDispatcher? = null
 
         composeRule.setContent {
+            backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
             VeyraBrowserTheme {
                 Box(modifier = Modifier.size(960.dp, 540.dp)) {
                     UbuntuDesktopShell(
@@ -211,16 +215,16 @@ class VeyraPcModeCrashReproTest {
         composeRule.onNodeWithTag("pc_modal_tabs_close").performClick()
         composeRule.waitForIdle()
 
-        // 3. Toggle Full-Screen Virtual Touchpad ON, click Left/Right buttons, and Exit
+        // 3. Toggle Transparent Full-Screen Smart Touchpad ON, verify zero visible buttons, and Exit via Back
         composeRule.onNodeWithTag("pc_mode_toolbar_touchpad_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("pc_mode_fullscreen_touchpad_root").assertExists()
-        composeRule.onNodeWithTag("pc_mode_fullscreen_touchpad_left_click").performClick()
+        composeRule.onNodeWithTag("pc_mode_fullscreen_touchpad_left_click").assertDoesNotExist()
+        composeRule.onNodeWithTag("pc_mode_fullscreen_touchpad_right_click").assertDoesNotExist()
+        composeRule.onNodeWithTag("pc_mode_fullscreen_touchpad_exit_btn").assertDoesNotExist()
+        composeRule.runOnUiThread { backDispatcher?.onBackPressed() }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("pc_mode_fullscreen_touchpad_right_click").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("pc_mode_fullscreen_touchpad_exit_btn").performClick()
-        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("pc_mode_fullscreen_touchpad_root").assertDoesNotExist()
 
         // 4. Toggle Virtual PC Keyboard ON -> close
         composeRule.onNodeWithTag("pc_mode_top_keyboard_pill").performClick()

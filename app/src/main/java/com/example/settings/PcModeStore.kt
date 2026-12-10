@@ -63,15 +63,15 @@ enum class BrowserInputMode(
     ),
     PC_TOUCHSCREEN(
         storageKey = "pc_touchscreen",
-        label = "PC Mode – Touchscreen",
-        shortLabel = "PC Touch",
-        shortDescription = "Desktop websites with direct touchscreen, long-press, text selection & pinch zoom"
+        label = "Direct Touch Mode",
+        shortLabel = "Direct Touch",
+        shortDescription = "Interact directly with desktop webpages without a mouse cursor"
     ),
     PC_VIRTUAL_TOUCHPAD(
         storageKey = "pc_virtual_touchpad",
-        label = "PC Mode – Full-Screen Virtual Touchpad",
+        label = "Precision Touchpad Mode",
         shortLabel = "Touchpad",
-        shortDescription = "Full-screen laptop-style virtual touchpad with simulated pointer & gestures"
+        shortDescription = "Transparent full-screen laptop touchpad with finger gestures and mouse cursor"
     ),
     EXTERNAL_MOUSE(
         storageKey = "external_mouse",
@@ -142,7 +142,8 @@ data class TouchpadSettings(
     val twoFingerScrolling: Boolean = true,
     val rightClickGesture: Boolean = true,
     val dragAndDrop: Boolean = true,
-    val showClickButtons: Boolean = true
+    val showClickButtons: Boolean = false,
+    val threeFingerHoldExit: Boolean = true
 ) {
     fun sanitized(): TouchpadSettings = copy(
         pointerSpeed = pointerSpeed.coerceIn(PcModeStore.MIN_POINTER_SPEED, PcModeStore.MAX_POINTER_SPEED),
@@ -171,6 +172,8 @@ object PcModeStore {
     private const val KEY_RIGHT_CLICK_GESTURE = "tpRightClickGesture"
     private const val KEY_DRAG_AND_DROP = "tpDragAndDrop"
     private const val KEY_SHOW_CLICK_BUTTONS = "tpShowClickButtons"
+    private const val KEY_THREE_FINGER_HOLD_EXIT = "tpThreeFingerHoldExit"
+    private const val KEY_PC_ONBOARDING_COMPLETED = "pcModeOnboardingCompleted"
     private const val KEY_CURSOR_SIZE_PERCENT = "pcCursorSizePercent"
     private const val KEY_CURSOR_SIZE_PX = "pcCursorSizePx"
     private const val KEY_PENDING_BOOT_SPLASH = "pc_mode_pending_boot_splash"
@@ -314,7 +317,8 @@ object PcModeStore {
             twoFingerScrolling = prefs.getBoolean(KEY_TWO_FINGER_SCROLLING, true),
             rightClickGesture = prefs.getBoolean(KEY_RIGHT_CLICK_GESTURE, true),
             dragAndDrop = prefs.getBoolean(KEY_DRAG_AND_DROP, true),
-            showClickButtons = prefs.getBoolean(KEY_SHOW_CLICK_BUTTONS, true)
+            showClickButtons = prefs.getBoolean(KEY_SHOW_CLICK_BUTTONS, false),
+            threeFingerHoldExit = prefs.getBoolean(KEY_THREE_FINGER_HOLD_EXIT, true)
         ).sanitized()
     }
 
@@ -331,7 +335,26 @@ object PcModeStore {
             .putBoolean(KEY_RIGHT_CLICK_GESTURE, clean.rightClickGesture)
             .putBoolean(KEY_DRAG_AND_DROP, clean.dragAndDrop)
             .putBoolean(KEY_SHOW_CLICK_BUTTONS, clean.showClickButtons)
+            .putBoolean(KEY_THREE_FINGER_HOLD_EXIT, clean.threeFingerHoldExit)
             .apply()
+    }
+
+    fun isPcOnboardingCompleted(context: Context): Boolean {
+        return context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_PC_ONBOARDING_COMPLETED, false)
+    }
+
+    fun setPcOnboardingCompleted(context: Context, completed: Boolean) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_PC_ONBOARDING_COMPLETED, completed)
+            .apply()
+    }
+
+    fun resetPcOnboarding(context: Context) {
+        setPcOnboardingCompleted(context, false)
     }
 
     fun getPointerMode(context: Context): PcPointerMode {

@@ -429,6 +429,22 @@ class TabManager(
                 geckoView.setSession(session)
             }
             sessionViewOwners[tabId] = WeakReference(geckoView)
+            // Bind Mozilla GeckoView's native Android SelectionActionDelegate so long-press text
+            // selection handles and native Copy / Cut / Paste / Select All menus work seamlessly
+            // in both Direct Touch Mode and Precision Touchpad Mode without custom clipboard buttons.
+            val hostActivity = com.example.ui.pcmode.PcModeActivationManager.findValidHostActivity(geckoView.context)
+            if (hostActivity != null) {
+                runCatching {
+                    val selectionDelegate = org.mozilla.geckoview.BasicSelectionActionDelegate(hostActivity, true)
+                    session.selectionActionDelegate = selectionDelegate
+                }.onFailure { err ->
+                    com.example.ui.pcmode.PcModeCrashLogger.logWarning(
+                        phase = "geckoview_selection_delegate",
+                        message = "Unable to bind BasicSelectionActionDelegate to GeckoSession",
+                        throwable = err
+                    )
+                }
+            }
             runCatching { session.setActive(true) }.onFailure { err ->
                 com.example.ui.pcmode.PcModeCrashLogger.logWarning(
                     phase = "geckoview_set_active",

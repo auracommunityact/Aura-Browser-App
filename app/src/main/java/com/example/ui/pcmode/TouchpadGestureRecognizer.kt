@@ -37,11 +37,13 @@ interface TouchpadGestureCallbacks {
     fun onLeftClick()
     fun onDoubleClick()
     fun onRightClick()
+    fun onLongPressSelect() { onRightClick() }
     fun onDragStart()
     fun onDragEnd()
     fun onTwoFingerScroll(deltaX: Float, deltaY: Float)
     fun onTwoFingerScrollEnd()
     fun onPinchZoom(scaleFactor: Float) {}
+    fun onThreeFingerHoldExit() {}
 }
 
 /**
@@ -71,7 +73,9 @@ class TouchpadGestureRecognizer(
         SECOND_TAP_CANDIDATE,
         DRAGGING,
         TWO_FINGER_ACTIVE,
-        LONG_PRESS_FIRED
+        THREE_FINGER_HOLD,
+        LONG_PRESS_FIRED,
+        THREE_FINGER_EXIT_FIRED
     }
 
     @Volatile
@@ -79,26 +83,33 @@ class TouchpadGestureRecognizer(
 
     private var phase: Phase = Phase.IDLE
     private var gestureStartTimeMs: Long = 0L
+    private var twoFingerStartTimeMs: Long = 0L
     private var lastFrameTimeMs: Long = 0L
     private var singleMoveTotalPx: Float = 0f
     private var twoFingerMoveTotalPx: Float = 0f
+    private var threeFingerMoveTotalPx: Float = 0f
     private var twoFingerSpanDeltaTotalPx: Float = 0f
     private var lastTwoFingerSpanPx: Float = 0f
     private var maxPointerCountInGesture: Int = 0
     private var previousPoints: Map<Long, Offset> = emptyMap()
 
-    // Tap / Double-Tap / Tap-and-Hold Drag state
+    // Tap / Double-Tap / Tap-and-Hold Drag / Three-Finger Exit state
     private var lastTapUpTimeMs: Long = -10_000L
     private var pendingSingleClickToken: Any? = null
     private var longPressToken: Any? = null
     private var tapHoldPromoteToken: Any? = null
+    private var threeFingerExitToken: Any? = null
     private var isTwoFingerScrolling: Boolean = false
+    private var isTwoFingerPrecisionScroll: Boolean = false
     private var isTwoFingerPinching: Boolean = false
 
     fun updateSettings(newSettings: com.example.settings.TouchpadSettings) {
         settings = newSettings.sanitized()
         if (!settings.rightClickGesture) {
             cancelLongPressTimer()
+        }
+        if (!settings.threeFingerHoldExit) {
+            cancelThreeFingerExitTimer()
         }
         if (!settings.dragAndDrop) {
             cancelTapHoldPromoteTimer()
@@ -109,6 +120,7 @@ class TouchpadGestureRecognizer(
         }
         if (!settings.twoFingerScrolling && isTwoFingerScrolling) {
             isTwoFingerScrolling = false
+            isTwoFingerPrecisionScroll = false
             callbacks.onTwoFingerScrollEnd()
         }
     }
@@ -122,6 +134,7 @@ class TouchpadGestureRecognizer(
         }
         if (isTwoFingerScrolling) {
             isTwoFingerScrolling = false
+            isTwoFingerPrecisionScroll = false
             callbacks.onTwoFingerScrollEnd()
         }
         isTwoFingerPinching = false
@@ -129,6 +142,7 @@ class TouchpadGestureRecognizer(
         previousPoints = emptyMap()
         singleMoveTotalPx = 0f
         twoFingerMoveTotalPx = 0f
+        threeFingerMoveTotalPx = 0f
         twoFingerSpanDeltaTotalPx = 0f
         lastTwoFingerSpanPx = 0f
         maxPointerCountInGesture = 0
@@ -203,15 +217,47 @@ class TouchpadGestureRecognizer(
         val dtMs = (timestampMs - lastFrameTimeMs).coerceIn(1L, 64L)
         lastFrameTimeMs = timestampMs
 
+        // Transition into 3-finger hold exit detection when 3+ fingers land cleanly
+        if (count >= 3 &&
+            phase != Phase.THREE_FINGER_HOLD &&
+            phase != Phase.THREE_FINGER_EXIT_FIRED &&
+            phase != Phase.DRAGGING
+        ) {
+            cancelLongPressTimer()
+            cancelTapHoldPromoteTimer()
+            cancelPendingSingleClick()
+            if (isTwoFingerScrolling) {
+                isTwoFingerScrolling = false
+                isTwoFingerPrecisionScroll = false
+                callbacks.onTwoFingerScrollEnd()
+            }
+            isTwoFingerPinching = false
+            phase = Phase.THREE_FINGER_HOLD
+            threeFingerMoveTotalPx = 0f
+            previousPoints = pressedPointers.associate { it.id to it.position }
+            if (settings.threeFingerHoldExit) {
+                scheduleThreeFingerExitTimer()
+            }
+            return
+        }
+
         // Transition into 2-finger mode if a 2nd finger lands before dragging/long-press
-        if (count >= 2 && phase != Phase.TWO_FINGER_ACTIVE && phase != Phase.DRAGGING && phase != Phase.LONG_PRESS_FIRED) {
+        if (count == 2 &&
+            phase != Phase.TWO_FINGER_ACTIVE &&
+            phase != Phase.THREE_FINGER_HOLD &&
+            phase != Phase.THREE_FINGER_EXIT_FIRED &&
+            phase != Phase.DRAGGING &&
+            phase != Phase.LONG_PRESS_FIRED
+        ) {
             cancelLongPressTimer()
             cancelTapHoldPromoteTimer()
             cancelPendingSingleClick()
             phase = Phase.TWO_FINGER_ACTIVE
+            twoFingerStartTimeMs = timestampMs
             twoFingerMoveTotalPx = 0f
             twoFingerSpanDeltaTotalPx = 0f
             isTwoFingerPinching = false
+            isTwoFingerPrecisionScroll = false
             lastTwoFingerSpanPx = computeSpan(pressedPointers[0].position, pressedPointers[1].position)
             previousPoints = pressedPointers.associate { it.id to it.position }
             return
@@ -309,6 +355,9 @@ class TouchpadGestureRecognizer(
                                 dist > 0.25f
                             ) {
                                 isTwoFingerScrolling = true
+                                // Two-finger hold before sliding activates fine-grained precision scrolling
+                                isTwoFingerPrecisionScroll =
+                                    (timestampMs - twoFingerStartTimeMs) >= TWO_FINGER_PRECISION_HOLD_MS
                             }
                         }
 
@@ -319,13 +368,36 @@ class TouchpadGestureRecognizer(
                             }
                         } else if (isTwoFingerScrolling && settings.twoFingerScrolling && dist > 0.25f) {
                             val scrollSign = if (settings.naturalScrolling) 1f else -1f
-                            callbacks.onTwoFingerScroll(avgDx * scrollSign, avgDy * scrollSign)
+                            val precisionScale = if (isTwoFingerPrecisionScroll) PRECISION_SCROLL_FACTOR else 1f
+                            callbacks.onTwoFingerScroll(
+                                avgDx * scrollSign * precisionScale,
+                                avgDy * scrollSign * precisionScale
+                            )
                         }
                     }
                 }
             }
 
-            Phase.LONG_PRESS_FIRED, Phase.IDLE -> Unit
+            Phase.THREE_FINGER_HOLD -> {
+                if (count < 3) {
+                    cancelThreeFingerExitTimer()
+                } else {
+                    var maxSingleDrift = 0f
+                    pressedPointers.forEach { pt ->
+                        val prev = previousPoints[pt.id]
+                        if (prev != null) {
+                            val d = hypot(pt.position.x - prev.x, pt.position.y - prev.y)
+                            if (d > maxSingleDrift) maxSingleDrift = d
+                        }
+                    }
+                    threeFingerMoveTotalPx += maxSingleDrift
+                    if (threeFingerMoveTotalPx > THREE_FINGER_HOLD_SLOP_PX) {
+                        cancelThreeFingerExitTimer()
+                    }
+                }
+            }
+
+            Phase.LONG_PRESS_FIRED, Phase.THREE_FINGER_EXIT_FIRED, Phase.IDLE -> Unit
         }
 
         previousPoints = pressedPointers.associate { it.id to it.position }
@@ -333,13 +405,25 @@ class TouchpadGestureRecognizer(
 
     private fun handleGestureStart(pressedPointers: List<TouchPointSample>, timestampMs: Long) {
         gestureStartTimeMs = timestampMs
+        twoFingerStartTimeMs = timestampMs
         lastFrameTimeMs = timestampMs
         singleMoveTotalPx = 0f
         twoFingerMoveTotalPx = 0f
+        threeFingerMoveTotalPx = 0f
         twoFingerSpanDeltaTotalPx = 0f
         isTwoFingerPinching = false
+        isTwoFingerPrecisionScroll = false
         maxPointerCountInGesture = pressedPointers.size
         previousPoints = pressedPointers.associate { it.id to it.position }
+
+        if (pressedPointers.size >= 3) {
+            cancelPendingSingleClick()
+            phase = Phase.THREE_FINGER_HOLD
+            if (settings.threeFingerHoldExit) {
+                scheduleThreeFingerExitTimer()
+            }
+            return
+        }
 
         if (pressedPointers.size >= 2) {
             cancelPendingSingleClick()
@@ -370,9 +454,11 @@ class TouchpadGestureRecognizer(
         val currentPhase = phase
         cancelLongPressTimer()
         cancelTapHoldPromoteTimer()
+        cancelThreeFingerExitTimer()
 
         if (isTwoFingerScrolling) {
             isTwoFingerScrolling = false
+            isTwoFingerPrecisionScroll = false
             callbacks.onTwoFingerScrollEnd()
         }
         val wasPinching = isTwoFingerPinching
@@ -432,7 +518,7 @@ class TouchpadGestureRecognizer(
                 }
             }
 
-            Phase.LONG_PRESS_FIRED, Phase.IDLE -> {
+            Phase.LONG_PRESS_FIRED, Phase.THREE_FINGER_HOLD, Phase.THREE_FINGER_EXIT_FIRED, Phase.IDLE -> {
                 lastTapUpTimeMs = -10_000L
             }
         }
@@ -441,6 +527,7 @@ class TouchpadGestureRecognizer(
         previousPoints = emptyMap()
         singleMoveTotalPx = 0f
         twoFingerMoveTotalPx = 0f
+        threeFingerMoveTotalPx = 0f
         twoFingerSpanDeltaTotalPx = 0f
         lastTwoFingerSpanPx = 0f
         maxPointerCountInGesture = 0
@@ -472,7 +559,7 @@ class TouchpadGestureRecognizer(
                 singleMoveTotalPx < tapMoveSlopPx
             ) {
                 phase = Phase.LONG_PRESS_FIRED
-                callbacks.onRightClick()
+                callbacks.onLongPressSelect()
             }
         }
     }
@@ -498,19 +585,43 @@ class TouchpadGestureRecognizer(
         tapHoldPromoteToken = null
     }
 
+    private fun scheduleThreeFingerExitTimer() {
+        cancelThreeFingerExitTimer()
+        threeFingerExitToken = scheduler.schedule(THREE_FINGER_HOLD_EXIT_MS) {
+            threeFingerExitToken = null
+            if (phase == Phase.THREE_FINGER_HOLD &&
+                settings.threeFingerHoldExit &&
+                threeFingerMoveTotalPx <= THREE_FINGER_HOLD_SLOP_PX
+            ) {
+                phase = Phase.THREE_FINGER_EXIT_FIRED
+                callbacks.onThreeFingerHoldExit()
+            }
+        }
+    }
+
+    private fun cancelThreeFingerExitTimer() {
+        threeFingerExitToken?.let { scheduler.cancel(it) }
+        threeFingerExitToken = null
+    }
+
     private fun cancelAllTimers() {
         cancelPendingSingleClick()
         cancelLongPressTimer()
         cancelTapHoldPromoteTimer()
+        cancelThreeFingerExitTimer()
     }
 
     companion object {
         const val QUICK_TAP_MAX_MS = 200L
         const val TAP_AND_DRAG_WINDOW_MS = 250L
         const val DOUBLE_TAP_WINDOW_MS = 300L
-        const val TAP_HOLD_PROMOTE_MS = 185L
+        const val TAP_HOLD_PROMOTE_MS = 170L
         const val LONG_PRESS_RIGHT_CLICK_MS = 550L
         const val TWO_FINGER_TAP_MAX_MS = 340L
+        const val TWO_FINGER_PRECISION_HOLD_MS = 180L
+        const val PRECISION_SCROLL_FACTOR = 0.55f
+        const val THREE_FINGER_HOLD_EXIT_MS = 650L
+        const val THREE_FINGER_HOLD_SLOP_PX = 28f
         const val DEFAULT_TAP_SLOP_PX = 8f
         const val DRAG_ACTIVATE_SLOP_PX = 5f
         const val DEFAULT_TWO_FINGER_TAP_SLOP_PX = 18f

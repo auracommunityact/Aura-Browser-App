@@ -415,6 +415,115 @@ object PcModeInputEngine {
     }
 
     /**
+     * Dispatches a real native touch long-press (`SOURCE_TOUCHSCREEN` / `TOOL_TYPE_FINGER`) at
+     * the exact cursor tip so Mozilla GeckoView activates native text selection handles, native
+     * Copy / Cut / Paste / Select All ActionMode menus, or native link/image context menus without
+     * requiring custom on-screen clipboard buttons.
+     */
+    fun dispatchNativeLongPressAt(
+        rootView: View?,
+        geckoView: GeckoView?,
+        isViewportOccluded: Boolean,
+        rootWindowPos: Offset,
+        cursorRootPx: Offset,
+        metaState: Int = 0
+    ): Boolean {
+        endContinuousScroll()
+        val resolved = resolveClickTarget(
+            rootView = rootView,
+            geckoView = geckoView,
+            isViewportOccluded = isViewportOccluded,
+            bypassFloatingBallToGecko = false,
+            rootWindowPos = rootWindowPos,
+            cursorRootPx = cursorRootPx
+        ) ?: return false
+
+        val holdDurationMs = (android.view.ViewConfiguration.getLongPressTimeout().toLong() + 55L)
+            .coerceIn(520L, 750L)
+        val downTime = SystemClock.uptimeMillis()
+        val props = arrayOf(
+            MotionEvent.PointerProperties().apply {
+                id = 0
+                toolType = MotionEvent.TOOL_TYPE_FINGER
+            }
+        )
+        val coords = arrayOf(
+            MotionEvent.PointerCoords().apply {
+                x = resolved.local.x
+                y = resolved.local.y
+                pressure = 1f
+                size = 0.25f
+            }
+        )
+        val downEvent = MotionEvent.obtain(
+            downTime,
+            downTime,
+            MotionEvent.ACTION_DOWN,
+            1,
+            props,
+            coords,
+            metaState,
+            0,
+            1f,
+            1f,
+            0,
+            0,
+            InputDevice.SOURCE_TOUCHSCREEN,
+            0
+        )
+        val dispatched = try {
+            SyntheticPointerDispatch.isActive = true
+            runCatching { resolved.view.dispatchTouchEvent(downEvent) }.getOrDefault(false)
+        } finally {
+            SyntheticPointerDispatch.isActive = false
+            downEvent.recycle()
+        }
+
+        mainHandler.postDelayed({
+            val upTime = SystemClock.uptimeMillis()
+            val upProps = arrayOf(
+                MotionEvent.PointerProperties().apply {
+                    id = 0
+                    toolType = MotionEvent.TOOL_TYPE_FINGER
+                }
+            )
+            val upCoords = arrayOf(
+                MotionEvent.PointerCoords().apply {
+                    x = resolved.local.x
+                    y = resolved.local.y
+                    pressure = 0f
+                    size = 0.25f
+                }
+            )
+            val upEvent = MotionEvent.obtain(
+                downTime,
+                upTime,
+                MotionEvent.ACTION_UP,
+                1,
+                upProps,
+                upCoords,
+                metaState,
+                0,
+                1f,
+                1f,
+                0,
+                0,
+                InputDevice.SOURCE_TOUCHSCREEN,
+                0
+            )
+            try {
+                SyntheticPointerDispatch.isActive = true
+                runCatching { resolved.view.dispatchTouchEvent(upEvent) }
+            } finally {
+                SyntheticPointerDispatch.isActive = false
+                upEvent.recycle()
+            }
+        }, holdDurationMs)
+
+        return dispatched
+    }
+
+    /**
      * Dispatches a trusted Middle-Click (`BUTTON_TERTIARY` / `SOURCE_MOUSE`) to [geckoView]
      * for background tab opening and middle-button canvas navigation in desktop apps.
      */

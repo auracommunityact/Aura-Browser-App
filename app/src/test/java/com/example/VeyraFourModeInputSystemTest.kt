@@ -105,7 +105,8 @@ class VeyraFourModeInputSystemTest {
             twoFingerScrolling = false,
             rightClickGesture = false,
             dragAndDrop = false,
-            showClickButtons = false
+            showClickButtons = false,
+            threeFingerHoldExit = false
         )
         PcModeStore.setTouchpadSettings(context, custom)
 
@@ -118,6 +119,14 @@ class VeyraFourModeInputSystemTest {
         assertFalse(restored.rightClickGesture)
         assertFalse(restored.dragAndDrop)
         assertFalse(restored.showClickButtons)
+        assertFalse(restored.threeFingerHoldExit)
+
+        // First-time PC Mode onboarding persistence & reset
+        assertFalse(PcModeStore.isPcOnboardingCompleted(context))
+        PcModeStore.setPcOnboardingCompleted(context, true)
+        assertTrue(PcModeStore.isPcOnboardingCompleted(context))
+        PcModeStore.resetPcOnboarding(context)
+        assertFalse(PcModeStore.isPcOnboardingCompleted(context))
     }
 
     @Test
@@ -189,18 +198,18 @@ class VeyraFourModeInputSystemTest {
         assertFalse(coordinator.currentPolicy().showFullScreenVirtualTouchpad)
         assertFalse(coordinator.currentPolicy().showSimulatedVirtualCursor)
 
-        // Tap toolbar Touchpad icon -> activates Full-Screen Virtual Touchpad
+        // Tap toolbar Touchpad icon -> activates Transparent Full-Screen Smart Touchpad 2.0
         coordinator.activateFullScreenTouchpad()
         val activeFullScreenPolicy = coordinator.currentPolicy()
         assertTrue(activeFullScreenPolicy.usesDesktopRendering)
         assertTrue(activeFullScreenPolicy.showFullScreenVirtualTouchpad)
-        assertTrue(activeFullScreenPolicy.hideBrowserChromeForTouchpad)
+        assertFalse(activeFullScreenPolicy.hideBrowserChromeForTouchpad)
         assertTrue(activeFullScreenPolicy.showSimulatedVirtualCursor)
-        assertTrue(activeFullScreenPolicy.useDirectGeckoNormalizedMapping)
+        assertFalse(activeFullScreenPolicy.useDirectGeckoNormalizedMapping)
         assertFalse(activeFullScreenPolicy.allowDirectTouchOnWebpage)
         assertTrue(activeFullScreenPolicy.passPhysicalMouseNatively)
 
-        // Tap Exit Touchpad -> immediately restores browser UI without closing/reloading page
+        // Exit touchpad (Back or 3-finger hold) -> immediately restores direct touch without reloading page
         coordinator.exitFullScreenTouchpad()
         val restoredPolicy = coordinator.currentPolicy()
         assertTrue(restoredPolicy.usesDesktopRendering)
@@ -422,11 +431,15 @@ class VeyraFourModeInputSystemTest {
         }
     }
 
-    private class RecordingCallbacks : TouchpadGestureCallbacks {
+    private class RecordingCallbacks(
+        private val separateLongPressSelect: Boolean = false
+    ) : TouchpadGestureCallbacks {
         val moves = mutableListOf<Offset>()
         var leftClicks = 0
         var doubleClicks = 0
         var rightClicks = 0
+        var longPressSelects = 0
+        var threeFingerHoldExits = 0
         var dragStarts = 0
         var dragEnds = 0
         val scrolls = mutableListOf<Offset>()
@@ -437,6 +450,14 @@ class VeyraFourModeInputSystemTest {
         override fun onLeftClick() { leftClicks++ }
         override fun onDoubleClick() { doubleClicks++ }
         override fun onRightClick() { rightClicks++ }
+        override fun onLongPressSelect() {
+            if (separateLongPressSelect) {
+                longPressSelects++
+            } else {
+                onRightClick()
+            }
+        }
+        override fun onThreeFingerHoldExit() { threeFingerHoldExits++ }
         override fun onDragStart() { dragStarts++ }
         override fun onDragEnd() { dragEnds++ }
         override fun onTwoFingerScroll(deltaX: Float, deltaY: Float) { scrolls.add(Offset(deltaX, deltaY)) }
@@ -684,5 +705,89 @@ class VeyraFourModeInputSystemTest {
         engine.updateViewportBounds(720f, 1280f)
         assertTrue(engine.pos.x in 0f..716f)
         assertTrue(engine.pos.y in 0f..1276f)
+    }
+
+    @Test
+    fun touchpadRecognizer_smartTouchpad2_longPressSelect_precisionScroll_andThreeFingerHoldExit() {
+        val scheduler = FakeGestureScheduler()
+        val cb = RecordingCallbacks(separateLongPressSelect = true)
+        val recognizer = TouchpadGestureRecognizer(
+            callbacks = cb,
+            scheduler = scheduler,
+            initialSettings = TouchpadSettings(
+                rightClickGesture = true,
+                twoFingerScrolling = true,
+                naturalScrolling = true,
+                threeFingerHoldExit = true
+            )
+        )
+
+        // 1. Long press invokes native browser text selection (separate from 2-finger right click)
+        scheduler.nowMs = 100L
+        recognizer.onFrame(listOf(TouchPointSample(1L, Offset(120f, 120f))), 100L)
+        scheduler.advanceTo(700L)
+        recognizer.onFrame(emptyList(), 720L)
+        assertEquals(1, cb.longPressSelects)
+        assertEquals(0, cb.rightClicks)
+
+        // 2. Two-finger hold (>180ms) before moving engages precision scrolling (finer delta)
+        scheduler.nowMs = 1000L
+        recognizer.onFrame(
+            listOf(TouchPointSample(1L, Offset(40f, 40f)), TouchPointSample(2L, Offset(100f, 40f))),
+            1000L
+        )
+        scheduler.nowMs = 1220L
+        recognizer.onFrame(
+            listOf(TouchPointSample(1L, Offset(40f, 80f)), TouchPointSample(2L, Offset(100f, 80f))),
+            1220L
+        )
+        recognizer.onFrame(emptyList(), 1250L)
+        assertEquals(1, cb.scrolls.size)
+        val precisionDeltaY = cb.scrolls.last().y
+
+        cb.scrolls.clear()
+        // Immediate two-finger swipe without pause -> standard scroll (larger delta than precision)
+        scheduler.nowMs = 2000L
+        recognizer.onFrame(
+            listOf(TouchPointSample(1L, Offset(40f, 40f)), TouchPointSample(2L, Offset(100f, 40f))),
+            2000L
+        )
+        scheduler.nowMs = 2020L
+        recognizer.onFrame(
+            listOf(TouchPointSample(1L, Offset(40f, 80f)), TouchPointSample(2L, Offset(100f, 80f))),
+            2020L
+        )
+        recognizer.onFrame(emptyList(), 2050L)
+        assertEquals(1, cb.scrolls.size)
+        assertTrue(precisionDeltaY < cb.scrolls.last().y)
+
+        // 3. Steady three-finger hold for >= 650ms triggers invisible exit
+        scheduler.nowMs = 3000L
+        recognizer.onFrame(
+            listOf(
+                TouchPointSample(1L, Offset(60f, 100f)),
+                TouchPointSample(2L, Offset(120f, 100f)),
+                TouchPointSample(3L, Offset(180f, 100f))
+            ),
+            3000L
+        )
+        scheduler.advanceTo(3700L)
+        recognizer.onFrame(emptyList(), 3750L)
+        assertEquals(1, cb.threeFingerHoldExits)
+
+        // 4. Three-finger hold disabled in settings -> never exits
+        recognizer.updateSettings(TouchpadSettings(threeFingerHoldExit = false))
+        scheduler.nowMs = 5000L
+        recognizer.onFrame(
+            listOf(
+                TouchPointSample(1L, Offset(60f, 100f)),
+                TouchPointSample(2L, Offset(120f, 100f)),
+                TouchPointSample(3L, Offset(180f, 100f))
+            ),
+            5000L
+        )
+        scheduler.advanceTo(6000L)
+        recognizer.onFrame(emptyList(), 6050L)
+        assertEquals(1, cb.threeFingerHoldExits)
     }
 }

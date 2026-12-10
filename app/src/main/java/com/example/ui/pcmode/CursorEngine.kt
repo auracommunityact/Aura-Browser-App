@@ -478,6 +478,29 @@ class CursorEngineController(
         }
     }
 
+    /**
+     * Triggers native browser text selection (selection handles + native Copy/Cut/Paste/Select All
+     * floating toolbar) or native context menu at the exact cursor tip via a real touch long-press.
+     */
+    fun triggerLongPressSelect(): Boolean {
+        if (isFloatingBallMenuOpen) return false
+        if (isDragging || isDragLocked) {
+            cancelDrag()
+        }
+        rightClickPulse++
+        val occluded = isViewportOccludedRef || activeTopLayer != CursorUiLayer.BASE_CONTENT
+        val dispatched = PcModeInputEngine.dispatchNativeLongPressAt(
+            rootView = rootViewRef,
+            geckoView = geckoViewRef,
+            isViewportOccluded = occluded,
+            rootWindowPos = rootWindowPosRef,
+            cursorRootPx = pos,
+            metaState = activeMetaState
+        )
+        onMouseActionConsumedStickyModifiers?.invoke()
+        return dispatched
+    }
+
     fun triggerRightClickWithBrowserMenu(onOpenContextMenu: () -> Unit) {
         if (isFloatingBallMenuOpen) return
         if (isDragging || isDragLocked) {

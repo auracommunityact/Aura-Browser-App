@@ -1696,6 +1696,43 @@ class BrowserViewModel(
         }
     }
 
+    fun completePcOnboarding(selectedMode: com.example.settings.BrowserInputMode) {
+        val resolvedMode = if (selectedMode.requiresPcMode) {
+            selectedMode
+        } else {
+            com.example.settings.BrowserInputMode.PC_VIRTUAL_TOUCHPAD
+        }
+        com.example.settings.PcModeStore.setPcOnboardingCompleted(appContext, true)
+        selectInputMode(resolvedMode)
+        viewModelScope.launch {
+            runCatching {
+                settingsRepo.setPcOnboardingCompleted(true)
+            }.onFailure { err ->
+                com.example.ui.pcmode.PcModeCrashLogger.logError(
+                    phase = "datastore_persist_pc_onboarding",
+                    message = "Failed persisting PC Mode onboarding completion",
+                    throwable = err
+                )
+            }
+        }
+    }
+
+    fun resetPcOnboarding() {
+        com.example.settings.PcModeStore.resetPcOnboarding(appContext)
+        viewModelScope.launch {
+            runCatching {
+                settingsRepo.setPcOnboardingCompleted(false)
+            }.onFailure { err ->
+                com.example.ui.pcmode.PcModeCrashLogger.logError(
+                    phase = "datastore_reset_pc_onboarding",
+                    message = "Failed resetting PC Mode onboarding state",
+                    throwable = err
+                )
+            }
+        }
+        showMessage("PC Mode onboarding preferences reset")
+    }
+
     fun updatePcPointerMode(mode: com.example.settings.PcPointerMode) = viewModelScope.launch {
         settingsRepo.setPcPointerMode(mode)
     }

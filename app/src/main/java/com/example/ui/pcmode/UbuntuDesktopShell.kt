@@ -117,6 +117,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -242,7 +243,9 @@ fun UbuntuDesktopShell(
     onOpenPrivateStorage: () -> Unit = {},
     onSavePageToPrivateStorage: () -> Unit = {},
     onFullScreenTouchpadActiveChanged: (Boolean) -> Unit = {},
-    onPcModeFatalError: (phase: String, Throwable) -> Unit = { _, _ -> }
+    onPcModeFatalError: (phase: String, Throwable) -> Unit = { _, _ -> },
+    onCompletePcOnboarding: (BrowserInputMode) -> Unit = { onSelectInputMode(it) },
+    onResetPcOnboarding: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -268,6 +271,13 @@ fun UbuntuDesktopShell(
     var isTerminalOpen by remember { mutableStateOf(false) }
     var isUrlLongPressSheetOpen by remember { mutableStateOf(false) }
     var isContextMenuOpen by remember { mutableStateOf(false) }
+    var isOnboardingOverrideOpen by remember { mutableStateOf(false) }
+    var isTutorialReplayOpen by remember { mutableStateOf(false) }
+    var localOnboardingCompleted by remember(preferences.pcOnboardingCompleted) {
+        mutableStateOf(preferences.pcOnboardingCompleted)
+    }
+    val showFirstTimeOnboarding = !localOnboardingCompleted || isOnboardingOverrideOpen
+    val isBlockingOnboardingOverlayVisible = showFirstTimeOnboarding || isTutorialReplayOpen
 
     // Two-way synchronized search / URL state shared by Top Omnibox AND New Tab Center Search Bar
     val omniboxFocusRequester = remember { FocusRequester() }
@@ -628,7 +638,7 @@ fun UbuntuDesktopShell(
     }
 
     val routingPolicy = inputCoordinator.currentPolicy()
-    val isFullScreenTouchpadActive = routingPolicy.showFullScreenVirtualTouchpad
+    val isFullScreenTouchpadActive = routingPolicy.showFullScreenVirtualTouchpad && !isBlockingOnboardingOverlayVisible
     val latestOnFullScreenTouchpadChanged by rememberUpdatedState(onFullScreenTouchpadActiveChanged)
 
     LaunchedEffect(isFullScreenTouchpadActive, inputMode) {
@@ -1068,6 +1078,7 @@ fun UbuntuDesktopShell(
 
     BackHandler {
         when {
+            isTutorialReplayOpen -> isTutorialReplayOpen = false
             cursorEngine.isDragLocked -> cursorEngine.releaseDragLock()
             cursorEngine.isDragging -> cursorEngine.cancelDrag()
             isVirtualKeyboardOpen -> isVirtualKeyboardOpen = false
@@ -1679,6 +1690,18 @@ fun UbuntuDesktopShell(
                         onRequestExitPcMode = {
                             activeModal = DesktopModalType.NONE
                             onRequestExitPcMode()
+                        },
+                        onReplayGestureTutorial = {
+                            activeModal = DesktopModalType.NONE
+                            inputCoordinator.exitFullScreenTouchpad()
+                            isTutorialReplayOpen = true
+                        },
+                        onResetPcOnboarding = {
+                            activeModal = DesktopModalType.NONE
+                            inputCoordinator.exitFullScreenTouchpad()
+                            localOnboardingCompleted = false
+                            isOnboardingOverrideOpen = true
+                            onResetPcOnboarding()
                         }
                     )
                 }
@@ -1775,9 +1798,10 @@ fun UbuntuDesktopShell(
                     )
                 }
 
-                // 3.5 FLOATING WINDOWS 12 BOTTOM MINI-TASKBAR (Hidden during Full-Screen Touchpad)
+                // 3.5 FLOATING WINDOWS 12 BOTTOM MINI-TASKBAR (Hidden during Transparent Touchpad & Onboarding)
                 Windows12FloatingTaskbar(
                     visible = !isFullScreenTouchpadActive &&
+                        !isBlockingOnboardingOverlayVisible &&
                         isTaskbarPinned &&
                         !isTaskbarAutoHidden &&
                         !isPcFullscreen &&
@@ -1936,8 +1960,8 @@ fun UbuntuDesktopShell(
                     onClose = { isVirtualKeyboardOpen = false }
                 )
 
-                // 7. VEYRA FLOATING ACTION BALL & INWARD MENU (Hidden while Full-Screen Touchpad is active)
-                if (!isFullScreenTouchpadActive) {
+                // 7. VEYRA FLOATING ACTION BALL & INWARD MENU (Hidden during Transparent Touchpad & Onboarding)
+                if (!isFullScreenTouchpadActive && !isBlockingOnboardingOverlayVisible) {
                     VeyraFloatingActionBallOverlay(
                         containerWidthPx = containerWidthPx,
                         containerHeightPx = containerHeightPx,
@@ -1975,9 +1999,9 @@ fun UbuntuDesktopShell(
                     )
                 }
 
-                // 8. MODE 3 — FULL-SCREEN VIRTUAL TOUCHPAD (zIndex = 99990f)
-                // Occupies 100% of screen, hiding browser UI & webpage behind opaque trackpad glass
-                // while keeping GeckoView alive (no reload, no scroll reset, zero floating touchpad!).
+                // 8. TRANSPARENT FULL-SCREEN SMART TOUCHPAD 2.0 (zIndex = 99990f)
+                // 100% transparent over the live, interactive browser webpage with zero visible
+                // buttons or control panels; exits invisibly via Android Back or 3-finger hold.
                 if (isFullScreenTouchpadActive) {
                     FullScreenVirtualTouchpadOverlay(
                         cursorEngine = cursorEngine,
@@ -2000,12 +2024,59 @@ fun UbuntuDesktopShell(
                 }
 
                 // 9. HARDWARE-ACCELERATED MINIMAL SIMULATED VIRTUAL CURSOR (zIndex = 100000f)
-                // Strictly shown ONLY while Full-Screen Virtual Touchpad is active — NEVER alongside
-                // Android's native OS mouse pointer in External Mouse mode or in Touchscreen modes.
+                // Strictly shown ONLY while Transparent Precision Touchpad is active — NEVER alongside
+                // Android's native OS mouse pointer in External Mouse mode or in Direct Touch mode.
                 VirtualMouseCursorOverlay(
                     cursorEngine = cursorEngine,
-                    visible = routingPolicy.showSimulatedVirtualCursor
+                    visible = routingPolicy.showSimulatedVirtualCursor && !isBlockingOnboardingOverlayVisible
                 )
+
+                // 10. FIRST-TIME PC MODE ONBOARDING & INTERACTIVE GESTURE TUTORIAL (zIndex = 100100f)
+                if (showFirstTimeOnboarding) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(100100f)
+                    ) {
+                        PcModeOnboardingOverlay(
+                            initialStep = PcOnboardingStep.MODE_SELECT,
+                            initialSelectedMode = if (inputMode == BrowserInputMode.PC_TOUCHSCREEN) {
+                                BrowserInputMode.PC_TOUCHSCREEN
+                            } else {
+                                BrowserInputMode.PC_VIRTUAL_TOUCHPAD
+                            },
+                            isReplayOnly = false,
+                            onCompleteOnboarding = { selectedMode ->
+                                localOnboardingCompleted = true
+                                isOnboardingOverrideOpen = false
+                                onCompletePcOnboarding(selectedMode)
+                                if (selectedMode == BrowserInputMode.PC_VIRTUAL_TOUCHPAD) {
+                                    inputCoordinator.activateFullScreenTouchpad()
+                                } else {
+                                    inputCoordinator.exitFullScreenTouchpad()
+                                }
+                            }
+                        )
+                    }
+                } else if (isTutorialReplayOpen) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(100100f)
+                    ) {
+                        PcModeOnboardingOverlay(
+                            initialStep = PcOnboardingStep.GESTURE_TUTORIAL,
+                            initialSelectedMode = inputMode,
+                            isReplayOnly = true,
+                            onCompleteOnboarding = {
+                                isTutorialReplayOpen = false
+                            },
+                            onDismissReplay = {
+                                isTutorialReplayOpen = false
+                            }
+                        )
+                    }
+                }
             }
         }
     }

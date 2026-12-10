@@ -6,6 +6,8 @@ import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.getValue
@@ -400,7 +402,9 @@ class VeyraPcModeSafeActivationAndCrashFixTest {
         var exitRequestedCount = 0
         val submittedUrls = mutableListOf<String>()
 
+        var backDispatcher: OnBackPressedDispatcher? = null
         composeRule.setContent {
+            backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
             VeyraBrowserTheme {
                 Box(modifier = Modifier.size(viewportW, viewportH)) {
                     UbuntuDesktopShell(
@@ -510,8 +514,9 @@ class VeyraPcModeSafeActivationAndCrashFixTest {
         viewportH = 412.dp
         composeRule.waitForIdle()
 
-        // Exit Full-Screen Virtual Touchpad cleanly -> tabs & session remain intact
-        composeRule.onNodeWithTag("pc_mode_fullscreen_touchpad_exit_btn").performClick()
+        // Exit Transparent Full-Screen Smart Touchpad cleanly via Android Back -> tabs & session remain intact
+        composeRule.onNodeWithTag("pc_mode_fullscreen_touchpad_exit_btn").assertDoesNotExist()
+        composeRule.runOnUiThread { backDispatcher?.onBackPressed() }
         composeRule.waitForIdle()
         assertFalse(fullScreenTouchpadReported)
         assertEquals(3, tabs.size)

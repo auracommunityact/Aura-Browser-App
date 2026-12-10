@@ -29,6 +29,8 @@ import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
@@ -102,7 +104,9 @@ fun DesktopSettingsModalContent(
     onHttpsOnlyChanged: (Boolean) -> Unit,
     onPageZoomChanged: (Int) -> Unit,
     onClearCacheOnly: () -> Unit,
-    onRequestExitPcMode: () -> Unit
+    onRequestExitPcMode: () -> Unit,
+    onReplayGestureTutorial: () -> Unit = {},
+    onResetPcOnboarding: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var activeSection by remember(initialSection) { mutableStateOf(initialSection) }
@@ -239,8 +243,8 @@ fun DesktopSettingsModalContent(
                                 testTag = "pc_settings_input_mode_touch_mobile"
                             )
                             MouseModeOptionCard(
-                                title = "PC Mode – Touchscreen",
-                                subtitle = "Desktop sites with native touch, long press & pinch zoom",
+                                title = "Direct Touch Mode",
+                                subtitle = "Hide cursor & interact directly with desktop websites",
                                 icon = Icons.Default.TouchApp,
                                 selected = activeInputMode == BrowserInputMode.PC_TOUCHSCREEN,
                                 onClick = { onSelectInputMode(BrowserInputMode.PC_TOUCHSCREEN) },
@@ -254,8 +258,8 @@ fun DesktopSettingsModalContent(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             MouseModeOptionCard(
-                                title = "PC Mode – Full-Screen Virtual Touchpad",
-                                subtitle = "Full-screen laptop touchpad + simulated webpage pointer",
+                                title = "Precision Touchpad Mode",
+                                subtitle = "Transparent full-screen laptop touchpad & mouse cursor",
                                 icon = Icons.Default.Computer,
                                 selected = activeInputMode == BrowserInputMode.PC_VIRTUAL_TOUCHPAD,
                                 onClick = { onSelectInputMode(BrowserInputMode.PC_VIRTUAL_TOUCHPAD) },
@@ -492,25 +496,66 @@ fun DesktopSettingsModalContent(
                     )
                     SettingsToggleCard(
                         title = "Right-Click Gesture",
-                        subtitle = "Two-finger tap or press-and-hold on the virtual touchpad opens Right Click",
+                        subtitle = "Two-finger tap opens Right Click; long press activates native browser text selection",
                         checked = tpSettings.rightClickGesture,
                         onCheckedChange = { onTouchpadSettingsChanged(tpSettings.copy(rightClickGesture = it)) },
                         testTag = "pc_settings_tp_right_click_gesture"
                     )
                     SettingsToggleCard(
                         title = "Drag and Drop",
-                        subtitle = "Double tap and hold on the touchpad to drag elements, sliders, or select text",
+                        subtitle = "Double tap and hold on the touchpad to drag elements, sliders, or text",
                         checked = tpSettings.dragAndDrop,
                         onCheckedChange = { onTouchpadSettingsChanged(tpSettings.copy(dragAndDrop = it)) },
                         testTag = "pc_settings_tp_drag_and_drop"
                     )
                     SettingsToggleCard(
-                        title = "Left & Right Click Buttons",
-                        subtitle = "Show optional laptop-style Left Click and Right Click buttons at the bottom of the full-screen touchpad",
-                        checked = tpSettings.showClickButtons,
-                        onCheckedChange = { onTouchpadSettingsChanged(tpSettings.copy(showClickButtons = it)) },
-                        testTag = "pc_settings_tp_show_click_buttons"
+                        title = "Three-Finger Hold Exit",
+                        subtitle = "Hold three fingers steady on the transparent touchpad to exit (Android Back always exits)",
+                        checked = tpSettings.threeFingerHoldExit,
+                        onCheckedChange = { onTouchpadSettingsChanged(tpSettings.copy(threeFingerHoldExit = it)) },
+                        testTag = "pc_settings_tp_three_finger_exit"
                     )
+
+                    // PC Mode Onboarding & Interactive Gesture Tutorial Controls
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(DesktopModalCardBg)
+                            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "PC Mode Onboarding & Gesture Guide",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color.White
+                            )
+                            Text(
+                                text = "Replay the animated finger-gesture tutorial or reset your first-time PC Mode choice",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = Color.White.copy(alpha = 0.60f)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ModalActionPill(
+                                label = "Replay Tutorial",
+                                icon = Icons.Default.PlayArrow,
+                                onClick = onReplayGestureTutorial,
+                                testTag = "pc_settings_replay_tutorial"
+                            )
+                            ModalActionPill(
+                                label = "Reset Onboarding",
+                                icon = Icons.Default.Refresh,
+                                onClick = onResetPcOnboarding,
+                                testTag = "pc_settings_reset_onboarding"
+                            )
+                        }
+                    }
 
                     // Simulated Browser Pointer Arrow Size Slider (16px - 48px, default 24px) with Real-Time Vector Preview
                     Column(

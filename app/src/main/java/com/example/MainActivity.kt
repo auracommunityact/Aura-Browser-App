@@ -1066,6 +1066,13 @@ private fun VeyraBrowserApp(
                                         tabCount = tabs.size,
                                         onFallbackToMobileUi = ::fallbackToMobileBrowserSafely
                                     )
+                                },
+                                onCompletePcOnboarding = { selectedMode ->
+                                    activePcInputModeOverride = selectedMode
+                                    viewModel.completePcOnboarding(selectedMode)
+                                },
+                                onResetPcOnboarding = {
+                                    viewModel.resetPcOnboarding()
                                 }
                             )
                         } else when (dest) {
