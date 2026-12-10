@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CropSquare
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
@@ -59,6 +60,7 @@ import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tab
@@ -1103,7 +1105,11 @@ fun DesktopHamburgerMenuPopup(
     isPrivateModeActive: Boolean = false,
     incognitoTabCount: Int = 0,
     onTogglePrivateMode: (Boolean) -> Unit = { if (it) onNewPrivateTab() },
-    onEndIncognitoSession: () -> Unit = {}
+    onEndIncognitoSession: () -> Unit = {},
+    onOpenGhostControlCenter: () -> Unit = {},
+    onExecuteGhostPanic: () -> Unit = {},
+    onOpenPrivateStorage: () -> Unit = {},
+    onSavePageToPrivateStorage: () -> Unit = {}
 ) {
     AnimatedVisibility(
         visible = visible,
@@ -1175,13 +1181,37 @@ fun DesktopHamburgerMenuPopup(
                         if (incognitoTabCount > 0) {
                             DesktopDropdownItem(
                                 icon = Icons.Default.Close,
-                                label = "End Incognito Session ($incognitoTabCount)",
-                                shortcut = "Clear",
-                                accentTint = Color(0xFFFF8A80),
+                                label = "Ghost Panic — Wipe Temp Session ($incognitoTabCount)",
+                                shortcut = "Panic",
+                                accentTint = Color(0xFFFF6B8A),
                                 testTag = "pc_menu_end_incognito_session",
-                                onClick = { onDismiss(); onEndIncognitoSession() }
+                                onClick = { onDismiss(); onExecuteGhostPanic(); onEndIncognitoSession() }
                             )
                         }
+                        DesktopDropdownItem(
+                            icon = Icons.Default.Security,
+                            label = "VEYRA Ghost Control Center",
+                            shortcut = "Ghost",
+                            accentTint = DesktopIncognitoAccent,
+                            testTag = "pc_menu_ghost_control_center",
+                            onClick = { onDismiss(); onOpenGhostControlCenter() }
+                        )
+                        DesktopDropdownItem(
+                            icon = Icons.Default.Folder,
+                            label = "VEYRA Private Storage",
+                            shortcut = "Vault",
+                            accentTint = DesktopAccentBlue,
+                            testTag = "pc_menu_private_storage",
+                            onClick = { onDismiss(); onOpenPrivateStorage() }
+                        )
+                        DesktopDropdownItem(
+                            icon = Icons.Default.Download,
+                            label = "Save Page to Private Storage",
+                            shortcut = "Encrypt",
+                            accentTint = DesktopAccentBlue,
+                            testTag = "pc_menu_save_page_private",
+                            onClick = { onDismiss(); onSavePageToPrivateStorage() }
+                        )
                         DesktopDropdownItem(
                             icon = Icons.Default.Tab,
                             label = "Open Tabs ($tabCount)",

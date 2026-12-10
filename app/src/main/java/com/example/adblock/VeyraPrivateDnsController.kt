@@ -42,6 +42,8 @@ class VeyraPrivateDnsController(
     val uiState: StateFlow<AdBlockerUiState> = _uiState.asStateFlow()
 
     private val recentDedupeTimestamps = ConcurrentHashMap<String, Long>()
+    @Volatile
+    var onRequestBlockedObserver: ((domain: String, category: BlockCategory) -> Unit)? = null
     private var statsPersistJob: Job? = null
     private var connectivityCheckJob: Job? = null
     private var lastAppliedConfig: PrivateDnsConfig? = null
@@ -232,6 +234,7 @@ class VeyraPrivateDnsController(
             current.copy(stats = nextStats)
         }
 
+        onRequestBlockedObserver?.invoke(cleanDomain, category)
         scheduleStatsPersistence()
     }
 

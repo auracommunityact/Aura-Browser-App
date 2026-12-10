@@ -94,8 +94,16 @@ import com.example.designsystem.VeyraLoadingIndicator
 import com.example.designsystem.VeyraTabCountButton
 import com.example.favicons.FaviconDomainKey
 import com.example.favicons.FaviconState
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.SaveAlt
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.ui.text.font.FontWeight
+import com.example.ghost.GhostSessionSnapshot
+import com.example.ghost.GhostShieldState
 import com.example.navigation.LibrarySection
 import com.example.tabs.BrowserTab
+import com.example.ui.theme.VeyraErrorRed
 import org.mozilla.geckoview.GeckoView
 
 /**
@@ -153,7 +161,15 @@ fun BrowserScreen(
     onTogglePcMode: (Boolean) -> Unit = {},
     incognitoTabCount: Int = 0,
     onTogglePrivateMode: (Boolean) -> Unit = {},
-    onEndIncognitoSession: () -> Unit = {}
+    onEndIncognitoSession: () -> Unit = {},
+    ghostSession: GhostSessionSnapshot = GhostSessionSnapshot(),
+    ghostShield: GhostShieldState = GhostShieldState(),
+    onOpenGhostControlCenter: () -> Unit = {},
+    onExecuteGhostPanic: () -> Unit = {},
+    onSavePageToPrivateStorage: () -> Unit = {},
+    onSaveBookmarkToPrivateStorage: () -> Unit = {},
+    onOpenPrivateStorage: () -> Unit = {},
+    onLockGhostNow: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -248,6 +264,104 @@ fun BrowserScreen(
                         MaterialTheme.colorScheme.outlineVariant
                     }
                 )
+                if (tab.isIncognito) {
+                    val activeIdentityLabel = ghostSession.identities
+                        .firstOrNull { it.id == tab.ghostIdentityId }
+                        ?.displayName
+                        ?: "Ghost"
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                            .testTag("browser_ghost_hud_strip"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            onClick = onOpenGhostControlCenter,
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                            modifier = Modifier.testTag("browser_ghost_hud_control")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Shield,
+                                    contentDescription = "Open Ghost Control Center",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "$activeIdentityLabel • ${ghostShield.sessionTrackersBlocked} blocked",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
+                        IconButton(
+                            onClick = onSavePageToPrivateStorage,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .testTag("browser_ghost_save_private_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SaveAlt,
+                                contentDescription = "Save page to VEYRA Private Storage",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onLockGhostNow,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .testTag("browser_ghost_lock_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = "Lock Ghost Mode",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Surface(
+                            onClick = {
+                                onExecuteGhostPanic()
+                                onEndIncognitoSession()
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            color = VeyraErrorRed.copy(alpha = 0.18f),
+                            border = BorderStroke(1.dp, VeyraErrorRed.copy(alpha = 0.65f)),
+                            modifier = Modifier.testTag("browser_ghost_panic_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Warning,
+                                    contentDescription = "Ghost Panic",
+                                    tint = VeyraErrorRed,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "Panic",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = VeyraErrorRed
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -675,13 +789,46 @@ fun BrowserScreen(
                 }
                 if (incognitoTabCount > 0) {
                     BrowserMenuRow(
-                        icon = Icons.Default.Close,
-                        label = "${stringResource(R.string.private_incognito_close_all)} ($incognitoTabCount)",
+                        icon = Icons.Default.Warning,
+                        label = "${stringResource(R.string.ghost_panic_title)} — Wipe Temp ($incognitoTabCount)",
                         testTag = "browser_menu_end_incognito_session"
                     ) {
                         isMenuOpen = false
+                        onExecuteGhostPanic()
                         onEndIncognitoSession()
                     }
+                }
+                BrowserMenuRow(
+                    icon = Icons.Default.Security,
+                    label = stringResource(R.string.ghost_control_center_title),
+                    testTag = "browser_menu_ghost_control"
+                ) {
+                    isMenuOpen = false
+                    onOpenGhostControlCenter()
+                }
+                BrowserMenuRow(
+                    icon = Icons.Default.Folder,
+                    label = stringResource(R.string.private_storage_title),
+                    testTag = "browser_menu_private_storage"
+                ) {
+                    isMenuOpen = false
+                    onOpenPrivateStorage()
+                }
+                BrowserMenuRow(
+                    icon = Icons.Default.SaveAlt,
+                    label = "Save Page to VEYRA Private Storage",
+                    testTag = "browser_menu_save_page_private"
+                ) {
+                    isMenuOpen = false
+                    onSavePageToPrivateStorage()
+                }
+                BrowserMenuRow(
+                    icon = Icons.Default.Bookmark,
+                    label = "Save Bookmark to Private Storage",
+                    testTag = "browser_menu_save_bookmark_private"
+                ) {
+                    isMenuOpen = false
+                    onSaveBookmarkToPrivateStorage()
                 }
                 BrowserMenuRow(
                     icon = Icons.Rounded.AddToHomeScreen,

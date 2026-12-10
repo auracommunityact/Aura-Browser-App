@@ -108,7 +108,8 @@ fun LibraryScreen(
     onOpenHome: () -> Unit,
     onOpenTabs: () -> Unit,
     onOpenSettings: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onSaveDownloadToPrivateStorage: ((DownloadEntity) -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
 
@@ -367,7 +368,8 @@ fun LibraryScreen(
                             onOpen = onOpenDownload,
                             onShare = onShareDownload,
                             onInstallApk = onInstallApkDownload,
-                            onOpenSystemDownloads = onOpenSystemDownloads
+                            onOpenSystemDownloads = onOpenSystemDownloads,
+                            onSaveToPrivateStorage = onSaveDownloadToPrivateStorage
                         )
                     }
 

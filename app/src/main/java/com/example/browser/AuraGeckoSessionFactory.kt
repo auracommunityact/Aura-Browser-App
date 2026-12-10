@@ -108,6 +108,7 @@ object AuraGeckoSessionFactory {
         tabId: String,
         isIncognito: Boolean,
         isDesktopMode: Boolean,
+        sessionContextId: String? = null,
         preferencesProvider: () -> BrowserPreferences,
         isPopupsAllowedForOrigin: (String) -> Boolean,
         callbacks: GeckoSessionEventCallbacks,
@@ -120,7 +121,8 @@ object AuraGeckoSessionFactory {
         val settings = buildSessionSettings(
             isIncognito = isIncognito,
             isDesktopMode = effectiveDesktop,
-            trackingProtection = isIncognito || preferencesProvider().trackingProtectionEnabled
+            trackingProtection = isIncognito || preferencesProvider().trackingProtectionEnabled,
+            sessionContextId = sessionContextId
         )
         val session = GeckoSession(settings)
         var currentUrl = ""
@@ -249,12 +251,16 @@ object AuraGeckoSessionFactory {
     private fun buildSessionSettings(
         isIncognito: Boolean,
         isDesktopMode: Boolean,
-        trackingProtection: Boolean = true
+        trackingProtection: Boolean = true,
+        sessionContextId: String? = null
     ): GeckoSessionSettings {
         val builder = GeckoSessionSettings.Builder()
             .usePrivateMode(isIncognito)
             .useTrackingProtection(trackingProtection)
             .allowJavascript(true)
+        if (!sessionContextId.isNullOrBlank()) {
+            builder.contextId(sessionContextId)
+        }
         return DesktopSpoofInjector
             .applyToSessionSettingsBuilder(builder, isDesktopMode)
             .build()

@@ -220,6 +220,8 @@ data class BrowserTab(
     val errorState: WebErrorState? = null,
     val pendingSslError: PendingSslError? = null,
     val webAppManifest: WebAppManifestInfo? = null,
+    val ghostIdentityId: String? = null,
+    val ghostContextId: String? = null,
     val lastUpdatedAt: Long = System.currentTimeMillis(),
     val lastAccessedAt: Long = System.currentTimeMillis()
 )

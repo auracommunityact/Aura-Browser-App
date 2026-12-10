@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.InsertDriveFile
@@ -97,7 +98,8 @@ fun VeyraDownloadsContent(
     onOpen: (DownloadEntity) -> Unit,
     onShare: (DownloadEntity) -> Unit,
     onInstallApk: (DownloadEntity) -> Unit,
-    onOpenSystemDownloads: () -> Unit
+    onOpenSystemDownloads: () -> Unit,
+    onSaveToPrivateStorage: ((DownloadEntity) -> Unit)? = null
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedSection by remember { mutableStateOf(DownloadSectionFilter.ALL) }
@@ -343,7 +345,8 @@ fun VeyraDownloadsContent(
                         onDelete = { onDelete(item) },
                         onOpen = { onOpen(item) },
                         onShare = { onShare(item) },
-                        onInstallApk = { onInstallApk(item) }
+                        onInstallApk = { onInstallApk(item) },
+                        onSaveToPrivateStorage = onSaveToPrivateStorage?.let { cb -> { cb(item) } }
                     )
                 }
             }
@@ -381,7 +384,8 @@ private fun AdvancedDownloadCard(
     onDelete: () -> Unit,
     onOpen: () -> Unit,
     onShare: () -> Unit,
-    onInstallApk: () -> Unit
+    onInstallApk: () -> Unit,
+    onSaveToPrivateStorage: (() -> Unit)? = null
 ) {
     val status = snapshot?.status ?: item.status
     val downloaded = snapshot?.downloadedBytes ?: item.downloadedBytes
@@ -640,6 +644,18 @@ private fun AdvancedDownloadCard(
                                 contentDescription = "Share ${item.fileName}",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                        if (onSaveToPrivateStorage != null) {
+                            IconButton(
+                                onClick = onSaveToPrivateStorage,
+                                modifier = Modifier.testTag("download_save_private_${item.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.FolderOpen,
+                                    contentDescription = "Save ${item.fileName} to VEYRA Private Storage",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
                         }
                         Spacer(Modifier.weight(1f))
                         IconButton(onClick = onDelete) {

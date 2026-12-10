@@ -313,6 +313,24 @@ object GeckoRuntimeProvider {
         }
     }
 
+    /**
+     * Destroys GeckoView cookies, DOM storage, caches, and auth sessions bound strictly to the
+     * given isolated Ghost Mode `contextIds` (`userContextId`) without affecting normal browsing.
+     */
+    fun clearGhostSessionContexts(contextIds: List<String>) {
+        val rt = runtime ?: return
+        contextIds.distinct().forEach { ctxId ->
+            if (ctxId.isNotBlank()) {
+                runCatching {
+                    rt.storageController.clearDataForSessionContext(ctxId)
+                }.onFailure { err ->
+                    Log.w(TAG, "Failed clearing Gecko context $ctxId: ${err.javaClass.simpleName}")
+                }
+            }
+        }
+        clearIncognitoSessionData()
+    }
+
     fun clearCacheOnly() {
         clearBrowsingData(
             ClearDataOptions(

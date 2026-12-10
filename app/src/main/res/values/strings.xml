@@ -167,4 +167,10 @@
     <string name="settings_search_empty_title">No matching settings</string>
     <string name="settings_search_empty_body">Try searching for PC Mode, Private DNS, Theme, Cookies, Passkeys, or Downloads.</string>
     <string name="settings_search_clear_button">Clear Search</string>
+    <string name="private_storage_title">VEYRA Private Storage</string>
+    <string name="private_storage_subtitle">Permanent AES-256 encrypted storage • Android Files integrated</string>
+    <string name="ghost_mode_title">VEYRA Ghost Mode</string>
+    <string name="ghost_mode_subtitle">Temporary isolated browsing • Ghost Shield • Self-Destruct</string>
+    <string name="ghost_panic_title">Ghost Panic</string>
+    <string name="ghost_control_center_title">Ghost Control Center</string>
 </resources>

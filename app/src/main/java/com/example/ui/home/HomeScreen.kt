@@ -102,9 +102,14 @@ import com.example.favicons.FaviconState
 import com.example.navigation.LibrarySection
 import com.example.search.SearchEngineType
 import com.example.search.SearchUrlResolver
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Warning
+import com.example.ghost.GhostSessionSnapshot
+import com.example.ghost.GhostShieldState
 import com.example.settings.BrowserPreferences
 import com.example.settings.HomeShortcut
 import com.example.settings.HomeWallpaper
+import com.example.ui.theme.VeyraErrorRed
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -137,7 +142,13 @@ fun HomeScreen(
     onTogglePcMode: (Boolean) -> Unit = {},
     incognitoTabCount: Int = 0,
     onTogglePrivateMode: (Boolean) -> Unit = {},
-    onEndIncognitoSession: () -> Unit = {}
+    onEndIncognitoSession: () -> Unit = {},
+    ghostSession: GhostSessionSnapshot = GhostSessionSnapshot(),
+    ghostShield: GhostShieldState = GhostShieldState(),
+    privateStorageFileCount: Int = 0,
+    onOpenGhostControlCenter: () -> Unit = {},
+    onExecuteGhostPanic: () -> Unit = {},
+    onOpenPrivateStorage: () -> Unit = {}
 ) {
     val focusManager = LocalFocusManager.current
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -573,6 +584,61 @@ fun HomeScreen(
                                 )
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Surface(
+                                        onClick = onOpenGhostControlCenter,
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .defaultMinSize(minHeight = 40.dp)
+                                            .testTag("home_open_ghost_control_button")
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
+                                        ) {
+                                            Text(
+                                                text = "Ghost Control • ${ghostShield.sessionTrackersBlocked} blocked",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = MaterialTheme.colorScheme.primary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        onClick = onOpenPrivateStorage,
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .defaultMinSize(minHeight = 40.dp)
+                                            .testTag("home_open_private_storage_button")
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
+                                        ) {
+                                            Text(
+                                                text = if (privateStorageFileCount > 0) {
+                                                    "Private Storage ($privateStorageFileCount)"
+                                                } else {
+                                                    "Private Storage"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     OutlinedButton(
@@ -592,10 +658,13 @@ fun HomeScreen(
                                         )
                                     }
                                     Surface(
-                                        onClick = onEndIncognitoSession,
+                                        onClick = {
+                                            onExecuteGhostPanic()
+                                            onEndIncognitoSession()
+                                        },
                                         shape = RoundedCornerShape(12.dp),
-                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                                        color = VeyraErrorRed.copy(alpha = 0.16f),
+                                        border = BorderStroke(1.dp, VeyraErrorRed.copy(alpha = 0.65f)),
                                         modifier = Modifier
                                             .weight(1f)
                                             .defaultMinSize(minHeight = 44.dp)
@@ -607,12 +676,12 @@ fun HomeScreen(
                                         ) {
                                             Text(
                                                 text = if (incognitoTabCount > 1) {
-                                                    "Close Private ($incognitoTabCount)"
+                                                    "Ghost Panic ($incognitoTabCount)"
                                                 } else {
-                                                    "Close & Clear"
+                                                    "Ghost Panic"
                                                 },
                                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                color = MaterialTheme.colorScheme.primary,
+                                                color = VeyraErrorRed,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
@@ -1067,12 +1136,31 @@ fun HomeScreen(
                 }
                 if (incognitoTabCount > 0) {
                     HomeMenuRow(
-                        Icons.Default.Close,
-                        "${stringResource(R.string.private_incognito_close_all)} ($incognitoTabCount)"
+                        Icons.Default.Warning,
+                        "${stringResource(R.string.ghost_panic_title)} — Wipe Temp ($incognitoTabCount)"
                     ) {
                         isMenuOpen = false
+                        onExecuteGhostPanic()
                         onEndIncognitoSession()
                     }
+                }
+                HomeMenuRow(
+                    Icons.Default.Security,
+                    stringResource(R.string.ghost_control_center_title)
+                ) {
+                    isMenuOpen = false
+                    onOpenGhostControlCenter()
+                }
+                HomeMenuRow(
+                    Icons.Default.Folder,
+                    if (privateStorageFileCount > 0) {
+                        "${stringResource(R.string.private_storage_title)} ($privateStorageFileCount)"
+                    } else {
+                        stringResource(R.string.private_storage_title)
+                    }
+                ) {
+                    isMenuOpen = false
+                    onOpenPrivateStorage()
                 }
                 HorizontalDivider(
                     color = MaterialTheme.colorScheme.outlineVariant,

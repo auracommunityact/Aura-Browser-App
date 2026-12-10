@@ -558,6 +558,7 @@ class TabManager(
                 tabId = tab.id,
                 isIncognito = tab.isIncognito,
                 isDesktopMode = effectiveDesktop,
+                sessionContextId = tab.ghostContextId,
                 preferencesProvider = { currentPreferences },
                 isPopupsAllowedForOrigin = { rawUrl ->
                     val origin = OriginNormalizer.normalizeOrigin(rawUrl)
@@ -651,7 +652,9 @@ class TabManager(
     fun createTab(
         initialUrl: String? = null,
         isIncognito: Boolean = false,
-        switchToNewTab: Boolean = true
+        switchToNewTab: Boolean = true,
+        ghostIdentityId: String? = null,
+        ghostContextId: String? = null
     ): BrowserTab {
         val rawSafeUrl = initialUrl?.takeIf { it.isNotBlank() }
         val pcActive = currentPreferences.pcModeEnabled || PcModeStore.isPcModeEnabled(context)
@@ -663,12 +666,14 @@ class TabManager(
         val now = System.currentTimeMillis()
         val tab = BrowserTab(
             url = safeUrl.orEmpty(),
-            title = if (safeUrl != null) SearchUrlResolver.extractHost(safeUrl) else if (isIncognito) "Incognito Tab" else "New Tab",
+            title = if (safeUrl != null) SearchUrlResolver.extractHost(safeUrl) else if (isIncognito) "Ghost Tab" else "New Tab",
             isIncognito = isIncognito,
             isDesktopMode = currentPreferences.desktopModeDefault || pcActive,
             isSecure = safeUrl?.let { SearchUrlResolver.isSecureUrl(it) } == true,
             isHomePage = safeUrl == null,
             isSuspended = false,
+            ghostIdentityId = if (isIncognito) ghostIdentityId else null,
+            ghostContextId = if (isIncognito) ghostContextId else null,
             lastUpdatedAt = now,
             lastAccessedAt = now
         )
@@ -717,7 +722,11 @@ class TabManager(
      * closing tabs in the opposite mode. Reuses the most recently accessed tab in the target
      * mode, or opens a fresh tab if none exists yet.
      */
-    fun switchToBrowsingMode(isIncognito: Boolean): BrowserTab {
+    fun switchToBrowsingMode(
+        isIncognito: Boolean,
+        ghostIdentityId: String? = null,
+        ghostContextId: String? = null
+    ): BrowserTab {
         val current = getActiveTab()
         if (current != null && current.isIncognito == isIncognito) {
             return current
@@ -729,7 +738,13 @@ class TabManager(
             selectTab(existingTarget.id)
             getActiveTab() ?: existingTarget
         } else {
-            createTab(initialUrl = null, isIncognito = isIncognito, switchToNewTab = true)
+            createTab(
+                initialUrl = null,
+                isIncognito = isIncognito,
+                switchToNewTab = true,
+                ghostIdentityId = ghostIdentityId,
+                ghostContextId = ghostContextId
+            )
         }
     }
 

@@ -219,6 +219,10 @@ fun SettingsScreen(
     adBlockerStatusSummary: String = "Automatic • AdGuard DNS",
     adBlockerTrailingBadge: String = "On",
     onOpenPrivateDnsAdBlocker: () -> Unit = {},
+    ghostModeSummary: String = "Ghost Shield • Self-Destruct • Isolated Identities • Ghost Lock",
+    privateStorageSummary: String = "Permanent AES-256 encrypted storage • Android Files integrated",
+    onOpenGhostControlCenter: () -> Unit = {},
+    onOpenPrivateStorage: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val focusManager = LocalFocusManager.current
@@ -747,6 +751,46 @@ fun SettingsScreen(
                 }
             )
         }
+        add(
+            SearchableSettingRow(
+                entry = SettingsSearchEntry(
+                    id = "ghost_control_center",
+                    section = "PRIVACY & SECURITY",
+                    title = "VEYRA Ghost Mode Control Center",
+                    subtitle = ghostModeSummary,
+                    keywords = "ghost mode lock biometric pin self destruct timer shield tracker panic identity"
+                )
+            ) {
+                VeyraSettingsItem(
+                    icon = Icons.Default.Security,
+                    title = "VEYRA Ghost Mode Control Center",
+                    subtitle = ghostModeSummary,
+                    trailingText = if (isPrivateModeActive) "Active" else "Manage",
+                    onClick = onOpenGhostControlCenter,
+                    modifier = Modifier.testTag("settings_ghost_control_center")
+                )
+            }
+        )
+        add(
+            SearchableSettingRow(
+                entry = SettingsSearchEntry(
+                    id = "veyra_private_storage",
+                    section = "PRIVACY & SECURITY",
+                    title = "VEYRA Private Storage",
+                    subtitle = privateStorageSummary,
+                    keywords = "private storage vault encrypted files android documents provider photos videos bookmarks"
+                )
+            ) {
+                VeyraSettingsItem(
+                    icon = Icons.Default.Lock,
+                    title = "VEYRA Private Storage",
+                    subtitle = privateStorageSummary,
+                    trailingText = "Vault",
+                    onClick = onOpenPrivateStorage,
+                    modifier = Modifier.testTag("settings_private_storage")
+                )
+            }
+        )
 
         // 5. BROWSING
         add(

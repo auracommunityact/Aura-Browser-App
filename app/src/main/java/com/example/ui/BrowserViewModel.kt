@@ -56,10 +56,25 @@ import com.example.permissions.PermissionState
 import com.example.permissions.WebViewPermissionManager
 import com.example.permissions.WebsitePermissionRepository
 import com.example.permissions.WebsitePermissionType
+import com.example.ghost.GhostDownloadEntry
+import com.example.ghost.GhostDownloadVault
+import com.example.ghost.GhostModeController
+import com.example.ghost.GhostSecurityConfig
+import com.example.ghost.GhostSelfDestructDuration
+import com.example.ghost.GhostSessionSnapshot
+import com.example.ghost.GhostShieldState
+import com.example.ghost.VeyraSecurityAuthManager
 import com.example.privacy.ClearDataOptions
 import com.example.privacy.PrivacyManager
+import com.example.privatestorage.PrivateStorageFolder
+import com.example.privatestorage.PrivateStorageRepository
+import com.example.privatestorage.PrivateStorageUsageSummary
+import com.example.privatestorage.PrivateVaultNode
+import android.provider.OpenableColumns
 import android.util.Log
+import androidx.core.content.FileProvider
 import com.example.browser.WebAuthDiagnostics
+import java.io.File
 import com.example.search.RecentSearchesStore
 import com.example.search.SearchEngineType
 import com.example.search.SearchManager
@@ -125,6 +140,10 @@ class BrowserViewModel(
         onStatusFeedback = { msg -> showMessage(msg) }
     )
     val adBlockerUiState: StateFlow<AdBlockerUiState> = privateDnsController.uiState
+
+    val securityAuthManager = VeyraSecurityAuthManager(appContext)
+    val privateStorageRepo: PrivateStorageRepository = PrivateStorageRepository.getInstance(appContext)
+    val ghostDownloadVault = GhostDownloadVault(appContext)
 
     private val androidPermissionChecker = AndroidPermissionChecker(appContext)
     val permissionRepository = WebsitePermissionRepository(database.websitePermissionDao())
@@ -262,9 +281,7 @@ class BrowserViewModel(
             permissionManager.onTabClosed(tabId)
         },
         onIncognitoSessionEnded = {
-            permissionRepository.clearIncognitoPermissions()
-            PrivacyManager.endIncognitoSession(appContext)
-            GeckoRuntimeProvider.clearIncognitoSessionData()
+            ghostController.onAllGhostTabsClosed()
         },
         onFaviconDiscovered = { pageUrl, iconUrl ->
             faviconManager.registerGeckoViewIcon(pageUrl, iconUrl) { domainKey, resolvedUrl ->
@@ -320,6 +337,32 @@ class BrowserViewModel(
     val incognitoTabCount: StateFlow<Int> = tabs
         .map { list -> list.count { it.isIncognito } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), 0)
+
+    val ghostController: GhostModeController = GhostModeController(
+        context = appContext,
+        scope = viewModelScope,
+        authManager = securityAuthManager,
+        downloadVault = ghostDownloadVault,
+        privateStorageRepo = privateStorageRepo,
+        privateDnsController = privateDnsController,
+        onCloseAllGhostTabs = { tabManager.closeAllTabs(incognitoMode = true) },
+        onClearIncognitoPermissions = { permissionRepository.clearIncognitoPermissions() },
+        onNavigateToNormalHome = {
+            val active = tabManager.getActiveTab()
+            if (active != null && active.isIncognito) {
+                tabManager.switchToBrowsingMode(isIncognito = false)
+            }
+            _currentDestination.value = AuraDestination.Home
+        },
+        onStatusFeedback = { msg -> showMessage(msg) }
+    )
+
+    val ghostSession: StateFlow<GhostSessionSnapshot> = ghostController.session
+    val ghostShield: StateFlow<GhostShieldState> = ghostController.shield
+    val ghostSecurityConfig: StateFlow<GhostSecurityConfig> = securityAuthManager.config
+    val isPrivateStorageUnlocked: StateFlow<Boolean> = securityAuthManager.isPrivateStorageUnlocked
+    val privateStorageNodes: StateFlow<Map<String, PrivateVaultNode>> = privateStorageRepo.nodes
+    val privateStorageUsage: StateFlow<PrivateStorageUsageSummary> = privateStorageRepo.usageSummary
 
     private val _preferencesLoaded = MutableStateFlow(false)
     val preferencesLoaded: StateFlow<Boolean> = _preferencesLoaded.asStateFlow()
@@ -442,6 +485,22 @@ class BrowserViewModel(
         observePreferencesForEngine()
         observeFaviconsForHomeData()
         observeIncognitoColorSchemeSync()
+        observeGhostModeTelemetry()
+    }
+
+    private fun observeGhostModeTelemetry() {
+        privateDnsController.onRequestBlockedObserver = { domain, category ->
+            if (isPrivateModeActive.value) {
+                ghostController.recordRealGhostBlockedRequest(domain, category)
+            }
+        }
+        viewModelScope.launch {
+            activeTab.collect { tab ->
+                if (tab != null && tab.isIncognito) {
+                    ghostController.updateActiveSiteHost(tab.url)
+                }
+            }
+        }
     }
 
     private fun observeIncognitoColorSchemeSync() {
@@ -690,17 +749,52 @@ class BrowserViewModel(
     }
 
     fun openNewTab(isIncognito: Boolean = false) {
-        tabManager.createTab(initialUrl = null, isIncognito = isIncognito, switchToNewTab = true)
+        if (isIncognito) {
+            val identity = ghostController.ensureGhostSessionStarted()
+            tabManager.createTab(
+                initialUrl = null,
+                isIncognito = true,
+                switchToNewTab = true,
+                ghostIdentityId = identity.id,
+                ghostContextId = identity.contextId
+            )
+        } else {
+            tabManager.createTab(initialUrl = null, isIncognito = false, switchToNewTab = true)
+        }
         _currentDestination.value = AuraDestination.Home
     }
 
     /**
-     * Toggles unified Private / Incognito browsing mode ON or OFF.
-     * Private mode = Incognito mode: switching ON enters a dark-themed isolated private tab
-     * (preserving standard tabs), and switching OFF returns to standard browsing.
+     * Spawns a new Ghost Mode tab in a brand-new isolated GeckoView session `contextId`,
+     * enabling multiple independent accounts on the same website simultaneously.
+     */
+    fun openNewIsolatedGhostIdentityTab(customName: String? = null) {
+        val identity = ghostController.createIsolatedGhostIdentity(customName)
+        tabManager.createTab(
+            initialUrl = null,
+            isIncognito = true,
+            switchToNewTab = true,
+            ghostIdentityId = identity.id,
+            ghostContextId = identity.contextId
+        )
+        _currentDestination.value = AuraDestination.Home
+    }
+
+    /**
+     * Toggles VEYRA GHOST MODE (Private / Incognito) ON or OFF.
+     * Preserves standard tabs when entering Ghost Mode and starts the Ghost session engine.
      */
     fun setPrivateIncognitoMode(enabled: Boolean) {
-        val switched = tabManager.switchToBrowsingMode(isIncognito = enabled)
+        val switched = if (enabled) {
+            val identity = ghostController.ensureGhostSessionStarted()
+            tabManager.switchToBrowsingMode(
+                isIncognito = true,
+                ghostIdentityId = identity.id,
+                ghostContextId = identity.contextId
+            )
+        } else {
+            tabManager.switchToBrowsingMode(isIncognito = false)
+        }
         _currentDestination.value = if (!switched.isHomePage && switched.url.isNotBlank()) {
             AuraDestination.Browser
         } else {
@@ -708,7 +802,7 @@ class BrowserViewModel(
         }
         showMessage(
             if (enabled) {
-                "Private (Incognito) mode enabled — session activity is not saved"
+                "VEYRA Ghost Mode active — isolated session, zero history"
             } else {
                 "Switched back to Standard browsing"
             }
@@ -720,21 +814,262 @@ class BrowserViewModel(
     }
 
     /**
-     * Closes all active Private / Incognito tabs, clears private session cookies/permissions/auth,
-     * and returns cleanly to standard browsing.
+     * Closes all active Ghost Mode / Incognito tabs, destroys temporary cookies/downloads/keys,
+     * and returns cleanly to standard browsing without touching VEYRA Private Storage.
      */
     fun endIncognitoSession() {
         val hadIncognito = tabs.value.any { it.isIncognito }
-        tabManager.closeAllTabs(incognitoMode = true)
-        val active = tabManager.getActiveTab()
-        _currentDestination.value = if (active != null && !active.isHomePage && active.url.isNotBlank()) {
-            AuraDestination.Browser
+        if (hadIncognito || ghostSession.value.isActive) {
+            ghostController.destroyActiveGhostSession(expiredByTimer = false)
         } else {
-            AuraDestination.Home
+            tabManager.switchToBrowsingMode(isIncognito = false)
+            _currentDestination.value = AuraDestination.Home
         }
-        if (hadIncognito) {
-            showMessage("Incognito session ended — private tabs & session data cleared")
+    }
+
+    /**
+     * Emergency Ghost Panic: immediately wipes temporary Ghost tabs, contexts, downloads, and
+     * ephemeral encryption keys while preserving permanent VEYRA Private Storage intact.
+     */
+    fun executeGhostPanic() {
+        ghostController.executeGhostPanic()
+    }
+
+    fun openPrivateStorage() {
+        privateStorageRepo.refreshFromDisk()
+        securityAuthManager.checkPrivateStorageUnlocked()
+        navigateTo(AuraDestination.PrivateStorage)
+    }
+
+    fun openGhostControlCenter() {
+        navigateTo(AuraDestination.GhostControlCenter)
+    }
+
+    fun onAppEnteredBackground() {
+        val hasGhostTabs = tabs.value.any { it.isIncognito }
+        ghostController.onAppEnteredBackground(hasOpenGhostTabs = hasGhostTabs)
+    }
+
+    fun lockGhostModeManually() {
+        ghostController.lockGhostSessionManually()
+    }
+
+    fun unlockGhostMode() {
+        ghostController.markGhostSessionUnlocked()
+    }
+
+    fun unlockPrivateStorage() {
+        securityAuthManager.markPrivateStorageUnlocked()
+        privateStorageRepo.refreshFromDisk()
+    }
+
+    fun lockPrivateStorage() {
+        securityAuthManager.lockPrivateStorage()
+    }
+
+    fun setGhostSelfDestructDuration(duration: GhostSelfDestructDuration) {
+        ghostController.setSelfDestructDuration(duration)
+    }
+
+    fun saveActiveWebpageToPrivateStorage() {
+        val tab = tabManager.getActiveTab()
+        if (tab == null || tab.isHomePage || tab.url.isBlank()) {
+            showMessage("Open a webpage first to save it to VEYRA Private Storage")
+            return
         }
+        val targetUrl = tab.url
+        val targetTitle = tab.title.ifBlank { SearchUrlResolver.extractHost(targetUrl) }
+        showMessage("Encrypting webpage to VEYRA Private Storage...")
+        viewModelScope.launch(Dispatchers.IO) {
+            val fetchedHtml = runCatching {
+                val client = okhttp3.OkHttpClient.Builder()
+                    .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                    .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                    .build()
+                val req = okhttp3.Request.Builder().url(targetUrl).get().build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) resp.body?.string().orEmpty().take(2_500_000) else ""
+                }
+            }.getOrDefault("")
+            val saved = privateStorageRepo.saveWebPageSnapshot(
+                title = targetTitle,
+                url = targetUrl,
+                htmlContent = fetchedHtml
+            )
+            withContext(Dispatchers.Main) {
+                saved.onSuccess { node ->
+                    showMessage("Saved permanently in VEYRA Private Storage: ${node.displayName}")
+                }.onFailure { err ->
+                    showMessage("Could not save page: ${err.message ?: "Storage error"}")
+                }
+            }
+        }
+    }
+
+    fun saveActiveBookmarkToPrivateStorage() {
+        val tab = tabManager.getActiveTab()
+        if (tab == null || tab.isHomePage || tab.url.isBlank()) {
+            showMessage("Open a webpage first to save a private bookmark")
+            return
+        }
+        viewModelScope.launch {
+            val res = privateStorageRepo.savePrivateBookmark(
+                title = tab.title.ifBlank { SearchUrlResolver.extractHost(tab.url) },
+                url = tab.url
+            )
+            res.onSuccess { node ->
+                showMessage("Private bookmark saved to VEYRA Private Storage: ${node.displayName}")
+            }.onFailure { err ->
+                showMessage("Could not save private bookmark: ${err.message ?: "Storage error"}")
+            }
+        }
+    }
+
+    fun promoteGhostDownloadToPrivateStorage(entry: GhostDownloadEntry) {
+        viewModelScope.launch {
+            ghostController.promoteGhostDownloadToPrivateStorage(entry)
+        }
+    }
+
+    fun saveNormalDownloadToPrivateStorage(download: DownloadEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                val targetFolder = PrivateStorageFolder.suggestForMimeType(download.mimeType).folderId
+                val stream = when {
+                    download.localPath.isNotBlank() && File(download.localPath).exists() ->
+                        File(download.localPath).inputStream()
+                    download.destinationUri.isNotBlank() ->
+                        appContext.contentResolver.openInputStream(Uri.parse(download.destinationUri))
+                    else -> null
+                } ?: error("Downloaded file is no longer available on disk")
+                privateStorageRepo.importStream(
+                    parentId = targetFolder,
+                    displayName = download.fileName,
+                    mimeType = download.mimeType,
+                    inputStream = stream,
+                    sourceOrigin = download.sourceHost
+                ).getOrThrow()
+            }
+            withContext(Dispatchers.Main) {
+                result.onSuccess { node ->
+                    showMessage("Encrypted copy saved to VEYRA Private Storage: ${node.displayName}")
+                }.onFailure { err ->
+                    showMessage("Could not save to Private Storage: ${err.message ?: "Error"}")
+                }
+            }
+        }
+    }
+
+    fun importUrisToPrivateStorage(uris: List<Uri>, targetFolderId: String) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            var importedCount = 0
+            var lastError: String? = null
+            for (uri in uris) {
+                runCatching {
+                    val (name, mime) = resolveUriNameAndMime(uri)
+                    val destFolder = if (targetFolderId == PrivateStorageFolder.ROOT_DOCUMENT_ID) {
+                        PrivateStorageFolder.suggestForMimeType(mime).folderId
+                    } else {
+                        targetFolderId
+                    }
+                    val stream = appContext.contentResolver.openInputStream(uri)
+                        ?: error("Cannot read selected file")
+                    privateStorageRepo.importStream(
+                        parentId = destFolder,
+                        displayName = name,
+                        mimeType = mime,
+                        inputStream = stream,
+                        sourceOrigin = "Imported from device"
+                    ).getOrThrow()
+                    importedCount++
+                }.onFailure { err ->
+                    lastError = err.message
+                }
+            }
+            withContext(Dispatchers.Main) {
+                if (importedCount > 0) {
+                    showMessage("Encrypted $importedCount file${if (importedCount == 1) "" else "s"} into VEYRA Private Storage")
+                } else {
+                    showMessage("Import failed: ${lastError ?: "Unable to read file"}")
+                }
+            }
+        }
+    }
+
+    fun exportPrivateNodeToUri(documentId: String, destinationUri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                val out = appContext.contentResolver.openOutputStream(destinationUri)
+                    ?: error("Cannot open destination for export")
+                out.use { stream ->
+                    privateStorageRepo.exportToStream(documentId, stream).getOrThrow()
+                }
+            }
+            withContext(Dispatchers.Main) {
+                result.onSuccess {
+                    showMessage("Exported file safely to chosen device location")
+                }.onFailure { err ->
+                    showMessage("Export failed: ${err.message ?: "Write error"}")
+                }
+            }
+        }
+    }
+
+    suspend fun prepareAuthorizedPrivateFileIntent(documentId: String, forShare: Boolean): Result<Intent> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val node = privateStorageRepo.getNode(documentId)
+                    ?: error("Encrypted file not found")
+                val plaintext = privateStorageRepo.decryptDocumentBytes(documentId).getOrThrow()
+                val tmpDir = File(appContext.cacheDir, "veyra_private_share_tmp").apply { mkdirs() }
+                val tmpFile = File(tmpDir, "${documentId.take(8)}_${node.displayName}")
+                try {
+                    tmpFile.writeBytes(plaintext)
+                } finally {
+                    plaintext.fill(0)
+                }
+                val uri = FileProvider.getUriForFile(
+                    appContext,
+                    "${appContext.packageName}.fileprovider",
+                    tmpFile
+                )
+                if (forShare) {
+                    Intent.createChooser(
+                        Intent(Intent.ACTION_SEND).apply {
+                            type = node.mimeType
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        },
+                        "Share ${node.displayName}"
+                    ).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                } else {
+                    Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, node.mimeType)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                }
+            }
+        }
+
+    private fun resolveUriNameAndMime(uri: Uri): Pair<String, String> {
+        val resolver = appContext.contentResolver
+        val mime = resolver.getType(uri).orEmpty().ifBlank { "application/octet-stream" }
+        var name: String? = null
+        runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) name = cursor.getString(idx)
+                }
+            }
+        }
+        val finalName = name?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: "private_import_${System.currentTimeMillis()}"
+        return finalName to mime
     }
 
     fun selectTab(tabId: String) {
@@ -954,6 +1289,12 @@ class BrowserViewModel(
         skipLargeFileCheck: Boolean = false,
         skipAskWhereToSave: Boolean = false
     ) {
+        // STRICT GHOST MODE ISOLATION: route private downloads exclusively into the temporary
+        // AES-256-GCM GhostDownloadVault — NEVER into Room's normal downloads table or public Downloads!
+        if (request.isIncognito) {
+            ghostController.enqueueGhostDownload(request)
+            return
+        }
         viewModelScope.launch {
             val prefs = preferences.value
             val resolvedName = DownloadFormatter.resolveSafeFileName(
@@ -1877,6 +2218,7 @@ class BrowserViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        ghostController.cleanup()
         privateDnsController.cleanup()
         dismissPendingGeckoPrompt()
         permissionManager.revokeAllPending()

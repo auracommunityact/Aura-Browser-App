@@ -236,7 +236,11 @@ fun UbuntuDesktopShell(
     onViewPageSource: () -> Unit = {},
     onSetProtectedSplitTab: (String?) -> Unit = {},
     onTogglePrivateMode: (Boolean) -> Unit = { if (it) onNewTab(true) else onNewTab(false) },
-    onEndIncognitoSession: () -> Unit = {}
+    onEndIncognitoSession: () -> Unit = {},
+    onOpenGhostControlCenter: () -> Unit = {},
+    onExecuteGhostPanic: () -> Unit = {},
+    onOpenPrivateStorage: () -> Unit = {},
+    onSavePageToPrivateStorage: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -1762,7 +1766,11 @@ fun UbuntuDesktopShell(
                     isPrivateModeActive = isPrivateShell,
                     incognitoTabCount = incognitoCount,
                     onTogglePrivateMode = onTogglePrivateMode,
-                    onEndIncognitoSession = onEndIncognitoSession
+                    onEndIncognitoSession = onEndIncognitoSession,
+                    onOpenGhostControlCenter = onOpenGhostControlCenter,
+                    onExecuteGhostPanic = onExecuteGhostPanic,
+                    onOpenPrivateStorage = onOpenPrivateStorage,
+                    onSavePageToPrivateStorage = onSavePageToPrivateStorage
                 )
 
                 // 5. WINDOWS 12 DESKTOP CONTEXT MENU (Virtual Right-Click OR Long-Press on Links/Images)

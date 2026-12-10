@@ -3,4 +3,5 @@
     <files-path name="veyra_internal_downloads" path="VEYRA/" />
     <external-files-path name="veyra_external_downloads" path="Download/VEYRA/" />
     <cache-path name="veyra_download_cache" path="veyra_downloads_tmp/" />
+    <cache-path name="veyra_private_share_tmp" path="veyra_private_share_tmp/" />
 </paths>

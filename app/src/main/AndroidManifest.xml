@@ -14,6 +14,8 @@
 
     <!-- Android 14+ Credential Manager browser origin binding for WebAuthn / Passkeys -->
     <uses-permission android:name="android.permission.CREDENTIAL_MANAGER_SET_ORIGIN" />
+    <!-- BiometricPrompt hardware authentication for Ghost Lock and VEYRA Private Storage -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
     <!-- Level A: Runtime Android permissions gated independently of website permissions -->
     <uses-permission android:name="android.permission.CAMERA" />
@@ -144,6 +146,28 @@
         <receiver
             android:name=".shortcuts.ShortcutPinResultReceiver"
             android:exported="false" />
+
+        <!-- VEYRA Private Storage native Android Files / DocumentsUI integration (SAF DocumentsProvider) -->
+        <provider
+            android:name=".privatestorage.VeyraPrivateDocumentsProvider"
+            android:authorities="${applicationId}.private.documents"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
+
+        <!-- Boot & app-upgrade receiver guaranteeing cleanup of expired/orphaned Ghost temporary sessions -->
+        <receiver
+            android:name=".ghost.GhostBootCleanupReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>

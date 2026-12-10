@@ -19,7 +19,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -95,6 +95,11 @@ import com.example.ui.pcmode.VeyraShortcutAction
 import com.example.ui.permissions.SiteSettingsSheet
 import com.example.ui.permissions.WebsitePermissionDialog
 import com.example.ui.permissions.WebsitePermissionsScreen
+import com.example.privatestorage.VeyraPrivateDocumentsProvider
+import com.example.ui.ghost.GhostControlCenterScreen
+import com.example.ui.ghost.GhostSecurityLockOverlay
+import com.example.ui.ghost.formatStorageBytes
+import com.example.ui.privatestorage.PrivateStorageScreen
 import com.example.ui.settings.SettingsScreen
 import com.example.ui.splash.VeyraSplashScreen
 import com.example.ui.tabs.TabManagerScreen
@@ -103,7 +108,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
     private var activeViewModel: BrowserViewModel? = null
     private var pcModeHardwareKeyHandler: ((KeyEvent) -> Boolean)? = null
@@ -112,6 +117,7 @@ class MainActivity : ComponentActivity() {
     private val pendingOAuthCallbackUri = MutableStateFlow<Uri?>(null)
     private val pendingExternalWebUrl = MutableStateFlow<String?>(null)
     private val pendingDownloadDeepLink = MutableStateFlow<Pair<Long, Boolean>?>(null)
+    private val pendingOpenPrivateStorageUnlock = MutableStateFlow(false)
 
     private lateinit var webAuthnIntentSenderLauncher: ActivityResultLauncher<IntentSenderRequest>
     private var webAuthnBridgeLauncher: GeckoWebAuthnActivityDelegate.IntentSenderLauncher? = null
@@ -171,6 +177,7 @@ class MainActivity : ComponentActivity() {
             val oauthCallback by pendingOAuthCallbackUri.collectAsStateWithLifecycle()
             val externalUrl by pendingExternalWebUrl.collectAsStateWithLifecycle()
             val downloadDeepLink by pendingDownloadDeepLink.collectAsStateWithLifecycle()
+            val openPrivateStorageUnlock by pendingOpenPrivateStorageUnlock.collectAsStateWithLifecycle()
 
             VeyraBrowserApp(
                 initialPcMode = initialPcMode,
@@ -183,6 +190,8 @@ class MainActivity : ComponentActivity() {
                 onConsumeExternalWebUrl = { pendingExternalWebUrl.value = null },
                 pendingDownloadDeepLink = downloadDeepLink,
                 onConsumeDownloadDeepLink = { pendingDownloadDeepLink.value = null },
+                pendingOpenPrivateStorageUnlock = openPrivateStorageUnlock,
+                onConsumePrivateStorageUnlock = { pendingOpenPrivateStorageUnlock.value = false },
                 onBindViewModel = { vm -> activeViewModel = vm },
                 onRegisterPcHardwareKeyHandler = { handler -> pcModeHardwareKeyHandler = handler },
                 onRegisterMobileHardwareKeyHandler = { handler -> mobileHardwareKeyHandler = handler },
@@ -301,6 +310,9 @@ class MainActivity : ComponentActivity() {
             val triggerApk = intent.getBooleanExtra(DownloadNotificationManager.EXTRA_TRIGGER_APK_REVIEW, false)
             pendingDownloadDeepLink.value = downloadId to triggerApk
         }
+        if (intent?.getBooleanExtra(VeyraPrivateDocumentsProvider.EXTRA_UNLOCK_PRIVATE_STORAGE, false) == true) {
+            pendingOpenPrivateStorageUnlock.value = true
+        }
     }
 
     override fun onStart() {
@@ -319,6 +331,9 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         if (!GeckoRuntimeProvider.webAuthnActivityDelegate.hasPendingRequest()) {
             activeViewModel?.tabManager?.onPause()
+        }
+        if (!isChangingConfigurations) {
+            activeViewModel?.onAppEnteredBackground()
         }
         PrivacyManager.flushCookies()
     }
@@ -388,6 +403,8 @@ private fun VeyraBrowserApp(
     onConsumeExternalWebUrl: () -> Unit,
     pendingDownloadDeepLink: Pair<Long, Boolean>?,
     onConsumeDownloadDeepLink: () -> Unit,
+    pendingOpenPrivateStorageUnlock: Boolean,
+    onConsumePrivateStorageUnlock: () -> Unit,
     onBindViewModel: (BrowserViewModel?) -> Unit,
     onRegisterPcHardwareKeyHandler: (((KeyEvent) -> Boolean)?) -> Unit,
     onRegisterMobileHardwareKeyHandler: (((KeyEvent) -> Boolean)?) -> Unit,
@@ -462,6 +479,19 @@ private fun VeyraBrowserApp(
     val pendingGeckoPrompt by viewModel.pendingGeckoPrompt.collectAsStateWithLifecycle()
     val shortcutSheetState by viewModel.shortcutSheetState.collectAsStateWithLifecycle()
     val adBlockerUiState by viewModel.adBlockerUiState.collectAsStateWithLifecycle()
+    val ghostSession by viewModel.ghostSession.collectAsStateWithLifecycle()
+    val ghostShield by viewModel.ghostShield.collectAsStateWithLifecycle()
+    val ghostSecurityConfig by viewModel.ghostSecurityConfig.collectAsStateWithLifecycle()
+    val isPrivateStorageUnlocked by viewModel.isPrivateStorageUnlocked.collectAsStateWithLifecycle()
+    val privateStorageNodes by viewModel.privateStorageNodes.collectAsStateWithLifecycle()
+    val privateStorageUsage by viewModel.privateStorageUsage.collectAsStateWithLifecycle()
+
+    LaunchedEffect(pendingOpenPrivateStorageUnlock) {
+        if (pendingOpenPrivateStorageUnlock) {
+            onConsumePrivateStorageUnlock()
+            viewModel.openPrivateStorage()
+        }
+    }
 
     var splashDone by remember { mutableStateOf(false) }
     var pendingPcModeRelaunchTarget by remember { mutableStateOf<Boolean?>(null) }
@@ -805,8 +835,12 @@ private fun VeyraBrowserApp(
     val incognitoTabCount = remember(tabs) { tabs.count { it.isIncognito } }
     val hostWindow = (context as? Activity)?.window
 
-    LaunchedEffect(hostWindow, isPrivateActive) {
-        IncognitoSessionPrivacy.applyWindowPrivacyFlag(hostWindow, isPrivateActive)
+    val shouldSecureWindow = (isPrivateActive && (ghostSecurityConfig.flagSecureEnabled || ghostSecurityConfig.hideFromRecents)) ||
+        destination == AuraDestination.PrivateStorage ||
+        destination == AuraDestination.GhostControlCenter
+
+    LaunchedEffect(hostWindow, shouldSecureWindow) {
+        IncognitoSessionPrivacy.applyWindowPrivacyFlag(hostWindow, shouldSecureWindow)
     }
 
     VeyraBrowserTheme(
@@ -927,7 +961,11 @@ private fun VeyraBrowserApp(
                                 },
                                 onEndIncognitoSession = {
                                     viewModel.endIncognitoSession()
-                                }
+                                },
+                                onOpenGhostControlCenter = { viewModel.openGhostControlCenter() },
+                                onExecuteGhostPanic = { viewModel.executeGhostPanic() },
+                                onOpenPrivateStorage = { viewModel.openPrivateStorage() },
+                                onSavePageToPrivateStorage = { viewModel.saveActiveWebpageToPrivateStorage() }
                             )
                         } else when (dest) {
 
@@ -969,7 +1007,13 @@ private fun VeyraBrowserApp(
                                     onTogglePcMode = ::requestPcModeToggle,
                                     incognitoTabCount = incognitoTabCount,
                                     onTogglePrivateMode = { enabled -> viewModel.setPrivateIncognitoMode(enabled) },
-                                    onEndIncognitoSession = { viewModel.endIncognitoSession() }
+                                    onEndIncognitoSession = { viewModel.endIncognitoSession() },
+                                    ghostSession = ghostSession,
+                                    ghostShield = ghostShield,
+                                    privateStorageFileCount = privateStorageUsage.totalFileCount,
+                                    onOpenGhostControlCenter = { viewModel.openGhostControlCenter() },
+                                    onExecuteGhostPanic = { viewModel.executeGhostPanic() },
+                                    onOpenPrivateStorage = { viewModel.openPrivateStorage() }
                                 )
                             }
 
@@ -1031,7 +1075,15 @@ private fun VeyraBrowserApp(
                                         onTogglePcMode = ::requestPcModeToggle,
                                         incognitoTabCount = incognitoTabCount,
                                         onTogglePrivateMode = { enabled -> viewModel.setPrivateIncognitoMode(enabled) },
-                                        onEndIncognitoSession = { viewModel.endIncognitoSession() }
+                                        onEndIncognitoSession = { viewModel.endIncognitoSession() },
+                                        ghostSession = ghostSession,
+                                        ghostShield = ghostShield,
+                                        onOpenGhostControlCenter = { viewModel.openGhostControlCenter() },
+                                        onExecuteGhostPanic = { viewModel.executeGhostPanic() },
+                                        onSavePageToPrivateStorage = { viewModel.saveActiveWebpageToPrivateStorage() },
+                                        onSaveBookmarkToPrivateStorage = { viewModel.saveActiveBookmarkToPrivateStorage() },
+                                        onOpenPrivateStorage = { viewModel.openPrivateStorage() },
+                                        onLockGhostNow = { viewModel.lockGhostModeManually() }
                                     )
                                 }
                             }
@@ -1086,7 +1138,10 @@ private fun VeyraBrowserApp(
                                     onOpenHome = { viewModel.navigateTo(AuraDestination.Home) },
                                     onOpenTabs = { viewModel.navigateTo(AuraDestination.Tabs) },
                                     onOpenSettings = { viewModel.navigateTo(AuraDestination.Settings) },
-                                    onBack = { viewModel.returnToMainView() }
+                                    onBack = { viewModel.returnToMainView() },
+                                    onSaveDownloadToPrivateStorage = { item ->
+                                        viewModel.saveNormalDownloadToPrivateStorage(item)
+                                    }
                                 )
                             }
 
@@ -1168,6 +1223,18 @@ private fun VeyraBrowserApp(
                                     onOpenPrivateDnsAdBlocker = {
                                         viewModel.navigateTo(AuraDestination.PrivateDnsAdBlocker)
                                     },
+                                    ghostModeSummary = if (ghostSession.isActive) {
+                                        "Active • ${ghostShield.sessionTrackersBlocked} blocked • ${ghostSession.identities.size} identity"
+                                    } else {
+                                        "Ghost Shield • Self-Destruct • Isolated Identities • Ghost Lock"
+                                    },
+                                    privateStorageSummary = if (privateStorageUsage.totalFileCount > 0) {
+                                        "${privateStorageUsage.totalFileCount} encrypted files • ${formatStorageBytes(privateStorageUsage.totalUsedBytes)} • Android Files integrated"
+                                    } else {
+                                        "Permanent AES-256 encrypted storage • Android Files integrated"
+                                    },
+                                    onOpenGhostControlCenter = { viewModel.openGhostControlCenter() },
+                                    onOpenPrivateStorage = { viewModel.openPrivateStorage() },
                                     onBack = { viewModel.returnToMainView() }
                                 )
                             }
@@ -1355,6 +1422,91 @@ private fun VeyraBrowserApp(
                                     )
                                 }
                             }
+
+                            AuraDestination.GhostControlCenter -> {
+                                GhostControlCenterScreen(
+                                    session = ghostSession,
+                                    shield = ghostShield,
+                                    securityConfig = ghostSecurityConfig,
+                                    privateStorageUsage = privateStorageUsage,
+                                    onToggleGhostMode = { enabled -> viewModel.setPrivateIncognitoMode(enabled) },
+                                    onExecuteGhostPanic = { viewModel.executeGhostPanic() },
+                                    onLockGhostNow = { viewModel.lockGhostModeManually() },
+                                    onSelectSelfDestruct = { duration -> viewModel.setGhostSelfDestructDuration(duration) },
+                                    onCreateIsolatedIdentity = { viewModel.openNewIsolatedGhostIdentityTab() },
+                                    onToggleGhostShield = { enabled -> viewModel.ghostController.setGhostShieldEnabled(enabled) },
+                                    onToggleSiteShield = { viewModel.ghostController.toggleGhostShieldForActiveSite() },
+                                    onRefreshFilterLists = { viewModel.ghostController.refreshGhostShieldFilterLists() },
+                                    onToggleBiometricLock = { enabled -> viewModel.ghostController.setBiometricLockEnabled(enabled) },
+                                    onToggleAutoLockBackground = { enabled -> viewModel.ghostController.setAutoLockOnBackground(enabled) },
+                                    onToggleFlagSecure = { enabled -> viewModel.ghostController.setFlagSecureEnabled(enabled) },
+                                    onToggleHideRecents = { enabled -> viewModel.ghostController.setHideFromRecentsEnabled(enabled) },
+                                    onSavePin = { pin -> viewModel.securityAuthManager.setPin(pin) },
+                                    onClearPin = { viewModel.securityAuthManager.clearPin() },
+                                    onOpenGhostDownload = { entry ->
+                                        coroutineScope.launch {
+                                            viewModel.ghostController.prepareAuthenticatedGhostDownloadOpenIntent(entry)
+                                                .onSuccess { intent ->
+                                                    runCatching { context.startActivity(intent) }
+                                                        .onFailure { viewModel.showMessage("No compatible viewer app found") }
+                                                }
+                                                .onFailure { err ->
+                                                    viewModel.showMessage(err.message ?: "Could not decrypt temporary download")
+                                                }
+                                        }
+                                    },
+                                    onPromoteGhostDownloadToPrivateStorage = { entry ->
+                                        viewModel.promoteGhostDownloadToPrivateStorage(entry)
+                                    },
+                                    onDeleteGhostDownload = { id ->
+                                        coroutineScope.launch {
+                                            viewModel.ghostController.deleteGhostDownload(id)
+                                        }
+                                    },
+                                    onOpenPrivateStorage = { viewModel.openPrivateStorage() },
+                                    onBack = { viewModel.returnToMainView() }
+                                )
+                            }
+
+                            AuraDestination.PrivateStorage -> {
+                                PrivateStorageScreen(
+                                    repository = viewModel.privateStorageRepo,
+                                    authManager = viewModel.securityAuthManager,
+                                    securityConfig = ghostSecurityConfig,
+                                    isUnlocked = isPrivateStorageUnlocked,
+                                    nodesMap = privateStorageNodes,
+                                    usageSummary = privateStorageUsage,
+                                    onUnlocked = { viewModel.unlockPrivateStorage() },
+                                    onLockVault = { viewModel.lockPrivateStorage() },
+                                    onImportUris = { uris, targetFolderId ->
+                                        viewModel.importUrisToPrivateStorage(uris, targetFolderId)
+                                    },
+                                    onExportNodeToUri = { docId, uri ->
+                                        viewModel.exportPrivateNodeToUri(docId, uri)
+                                    },
+                                    onPrepareAuthorizedIntent = { docId, forShare ->
+                                        viewModel.prepareAuthorizedPrivateFileIntent(docId, forShare)
+                                    },
+                                    onShowMessage = { msg -> viewModel.showMessage(msg) },
+                                    onBack = { viewModel.returnToMainView() }
+                                )
+                            }
+                        }
+
+                        // Ghost Lock Full-Screen Security Gate (preserves open Ghost web tabs without unloading)
+                        if (isPrivateActive && ghostSession.isLocked && dest != AuraDestination.PrivateStorage) {
+                            GhostSecurityLockOverlay(
+                                title = "VEYRA Ghost Mode Locked",
+                                subtitle = "Authenticate to resume your active private session without reloading pages.",
+                                authManager = viewModel.securityAuthManager,
+                                biometricEnabled = ghostSecurityConfig.biometricLockEnabled,
+                                pinConfigured = ghostSecurityConfig.pinConfigured,
+                                showGhostPanicAction = true,
+                                secondaryActionLabel = "Switch to Normal Mode",
+                                onAuthenticated = { viewModel.unlockGhostMode() },
+                                onGhostPanic = { viewModel.executeGhostPanic() },
+                                onSecondaryAction = { viewModel.setPrivateIncognitoMode(false) }
+                            )
                         }
                     }
                 }
