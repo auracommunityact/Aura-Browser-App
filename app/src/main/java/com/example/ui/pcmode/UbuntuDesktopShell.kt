@@ -65,6 +65,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -233,7 +234,9 @@ fun UbuntuDesktopShell(
     onOpenUrlInNewTab: (String) -> Unit = onOpenUrl,
     onSaveImageUrl: (String) -> Unit = {},
     onViewPageSource: () -> Unit = {},
-    onSetProtectedSplitTab: (String?) -> Unit = {}
+    onSetProtectedSplitTab: (String?) -> Unit = {},
+    onTogglePrivateMode: (Boolean) -> Unit = { if (it) onNewTab(true) else onNewTab(false) },
+    onEndIncognitoSession: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -1043,12 +1046,18 @@ fun UbuntuDesktopShell(
         interceptor = { _, _ -> awaitCancellation() }
     ) {
         CompositionLocalProvider(LocalCursorEngine provides cursorEngine) {
+            val isPrivateShell = currentTab?.isIncognito == true
+            val incognitoCount = remember(tabs) { tabs.count { it.isIncognito } }
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(Color(0xFF141722), Color(0xFF0E111A), Color(0xFF0B0D14))
+                            colors = if (isPrivateShell) {
+                                listOf(Color(0xFF110F24), Color(0xFF0A0B18), Color(0xFF070812))
+                            } else {
+                                listOf(Color(0xFF141722), Color(0xFF0E111A), Color(0xFF0B0D14))
+                            }
                         )
                     )
                     .onGloballyPositioned { coords ->
@@ -1171,6 +1180,7 @@ fun UbuntuDesktopShell(
                                 onGoHome()
                             },
                             onToggleBookmark = onToggleBookmark,
+                            onTogglePrivateMode = onTogglePrivateMode,
                             onToggleHamburgerMenu = {
                                 isContextMenuOpen = false
                                 onDismissWebContextMenu()
@@ -1223,7 +1233,11 @@ fun UbuntuDesktopShell(
                                                                 (ev.metaState and (KeyEvent.META_CTRL_ON or KeyEvent.META_META_ON)) != 0
                                                         }
                                                     }
-                                                    GeckoViewAuthConfigurator.configureForAuthAndAutofill(gv, ctx)
+                                                    GeckoViewAuthConfigurator.configureForAuthAndAutofill(
+                                                        geckoView = gv,
+                                                        hostContext = ctx,
+                                                        isIncognito = currentTab.isIncognito
+                                                    )
                                                     gv.tag = currentTab.id
                                                     onAttachGeckoView(currentTab.id, gv)
                                                     if (attachedGeckoView !== gv) {
@@ -1236,11 +1250,15 @@ fun UbuntuDesktopShell(
                                                 gv.suppressSystemIme = policy.suppressSystemIme
                                                 gv.allowPinchZoom = policy.allowNativePinchZoomOnWebpage
                                                 gv.allowDirectTouchLongPress = policy.allowDirectTouchOnWebpage
+                                                GeckoViewAuthConfigurator.configureForAuthAndAutofill(
+                                                    geckoView = gv,
+                                                    hostContext = context,
+                                                    isIncognito = currentTab.isIncognito
+                                                )
                                                 if (attachedGeckoView !== gv) {
                                                     attachedGeckoView = gv
                                                 }
                                                 if (gv.tag != currentTab.id || gv.session == null) {
-                                                    GeckoViewAuthConfigurator.configureForAuthAndAutofill(gv, context)
                                                     gv.tag = currentTab.id
                                                     onAttachGeckoView(currentTab.id, gv)
                                                 }
@@ -1309,6 +1327,8 @@ fun UbuntuDesktopShell(
                                     // Centered Desktop New Tab Home Page with Synced Search Bar
                                     DesktopNewTabHomePage(
                                         preferences = preferences,
+                                        isPrivate = isPrivateShell,
+                                        incognitoTabCount = incognitoCount,
                                         searchValue = omniboxValue,
                                         isSearchFocused = isHomeSearchFocused,
                                         searchFocusRequester = homeSearchFocusRequester,
@@ -1318,6 +1338,8 @@ fun UbuntuDesktopShell(
                                         onSearchFocusChanged = { focused -> isHomeSearchFocused = focused },
                                         onSubmitSearch = ::submitQuery,
                                         onVoiceSearchClick = onVoiceSearchClick,
+                                        onTogglePrivateMode = onTogglePrivateMode,
+                                        onEndIncognitoSession = onEndIncognitoSession,
                                         onOpenUrl = { url ->
                                             focusManager.clearFocus()
                                             onOpenUrl(url)
@@ -1736,7 +1758,11 @@ fun UbuntuDesktopShell(
                     onOpenMouseSettings = { activeModal = DesktopModalType.MOUSE_SETTINGS },
                     onOpenSettings = { activeModal = DesktopModalType.SETTINGS },
                     onExitPcMode = onRequestExitPcMode,
-                    onDismiss = { isHamburgerMenuOpen = false }
+                    onDismiss = { isHamburgerMenuOpen = false },
+                    isPrivateModeActive = isPrivateShell,
+                    incognitoTabCount = incognitoCount,
+                    onTogglePrivateMode = onTogglePrivateMode,
+                    onEndIncognitoSession = onEndIncognitoSession
                 )
 
                 // 5. WINDOWS 12 DESKTOP CONTEXT MENU (Virtual Right-Click OR Long-Press on Links/Images)
@@ -2024,6 +2050,8 @@ private fun DesktopFindInPageBar(
 @Composable
 private fun DesktopNewTabHomePage(
     preferences: BrowserPreferences,
+    isPrivate: Boolean = false,
+    incognitoTabCount: Int = 0,
     searchValue: TextFieldValue,
     isSearchFocused: Boolean,
     searchFocusRequester: FocusRequester,
@@ -2033,9 +2061,12 @@ private fun DesktopNewTabHomePage(
     onSearchFocusChanged: (Boolean) -> Unit,
     onSubmitSearch: (String) -> Unit,
     onVoiceSearchClick: () -> Unit,
+    onTogglePrivateMode: (Boolean) -> Unit = {},
+    onEndIncognitoSession: () -> Unit = {},
     onOpenUrl: (String) -> Unit
 ) {
     val searchText = searchValue.text
+    val accent = if (isPrivate) DesktopIncognitoAccent else DesktopAccentBlue
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -2050,10 +2081,28 @@ private fun DesktopNewTabHomePage(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            VeyraLogoMark(size = 40.dp, cornerRadius = 12.dp, showBorder = true)
+            if (isPrivate) {
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(DesktopIncognitoAccent.copy(alpha = 0.20f))
+                        .border(1.dp, DesktopIncognitoAccent.copy(alpha = 0.65f), RoundedCornerShape(12.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Shield,
+                        contentDescription = "Private Incognito Mode",
+                        tint = DesktopIncognitoAccent,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            } else {
+                VeyraLogoMark(size = 40.dp, cornerRadius = 12.dp, showBorder = true)
+            }
             Column {
                 Text(
-                    text = "VEYRA Browser",
+                    text = if (isPrivate) "VEYRA Incognito" else "VEYRA Browser",
                     style = MaterialTheme.typography.headlineSmall.copy(
                         fontWeight = FontWeight.Bold,
                         fontSize = 22.sp
@@ -2061,10 +2110,68 @@ private fun DesktopNewTabHomePage(
                     color = Color.White
                 )
                 Text(
-                    text = "Desktop Mode • ${preferences.searchEngine.displayName} Search",
+                    text = if (isPrivate) {
+                        "Private Mode = Incognito Mode • No history, searches, or autofill saved"
+                    } else {
+                        "Desktop Mode • ${preferences.searchEngine.displayName} Search"
+                    },
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.58f)
+                    color = if (isPrivate) DesktopIncognitoAccent.copy(alpha = 0.90f) else Color.White.copy(alpha = 0.58f)
                 )
+            }
+        }
+
+        if (isPrivate) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = DesktopIncognitoToolbarBg,
+                border = BorderStroke(1.dp, DesktopIncognitoAccent.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 560.dp)
+                    .testTag("pc_mode_incognito_banner")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Session Privacy Active • Screen capture blocked & cookies clear when closed",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.86f),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        onClick = { onTogglePrivateMode(false) },
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color.White.copy(alpha = 0.08f),
+                        modifier = Modifier.testTag("pc_mode_exit_incognito_button")
+                    ) {
+                        Text(
+                            text = "Exit",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                    Surface(
+                        onClick = onEndIncognitoSession,
+                        shape = RoundedCornerShape(8.dp),
+                        color = DesktopIncognitoAccent.copy(alpha = 0.22f),
+                        border = BorderStroke(1.dp, DesktopIncognitoAccent.copy(alpha = 0.55f)),
+                        modifier = Modifier.testTag("pc_mode_end_incognito_button")
+                    ) {
+                        Text(
+                            text = if (incognitoTabCount > 1) "Close ($incognitoTabCount)" else "Close & Clear",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = DesktopIncognitoAccent,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
             }
         }
 
@@ -2078,10 +2185,14 @@ private fun DesktopNewTabHomePage(
         ) {
             Surface(
                 shape = RoundedCornerShape(24.dp),
-                color = Color(0xFF1A1E29),
+                color = if (isPrivate) DesktopIncognitoOmniboxBg else Color(0xFF1A1E29),
                 border = BorderStroke(
                     width = if (isSearchFocused) 1.5.dp else 1.dp,
-                    color = if (isSearchFocused) DesktopAccentBlue else Color.White.copy(alpha = 0.18f)
+                    color = when {
+                        isSearchFocused -> accent
+                        isPrivate -> DesktopIncognitoAccent.copy(alpha = 0.45f)
+                        else -> Color.White.copy(alpha = 0.18f)
+                    }
                 ),
                 shadowElevation = 10.dp,
                 modifier = Modifier
@@ -2099,15 +2210,15 @@ private fun DesktopNewTabHomePage(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Search,
+                        imageVector = if (isPrivate) Icons.Default.Shield else Icons.Default.Search,
                         contentDescription = "Search indicator",
-                        tint = DesktopAccentBlue,
+                        tint = accent,
                         modifier = Modifier.size(20.dp)
                     )
                     Box(modifier = Modifier.weight(1f)) {
                         if (searchText.isEmpty()) {
                             Text(
-                                text = "Search the web or enter URL",
+                                text = if (isPrivate) "Search in Incognito or enter URL" else "Search the web or enter URL",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = Color.White.copy(alpha = 0.50f),
                                 maxLines = 1,
@@ -2119,7 +2230,7 @@ private fun DesktopNewTabHomePage(
                             onValueChange = onSearchValueChange,
                             singleLine = true,
                             textStyle = MaterialTheme.typography.bodyMedium.copy(color = Color.White),
-                            cursorBrush = SolidColor(DesktopAccentBlue),
+                            cursorBrush = SolidColor(accent),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(
                                 onSearch = { onSubmitSearch(searchText) }
@@ -2151,7 +2262,7 @@ private fun DesktopNewTabHomePage(
                             modifier = Modifier
                                 .size(28.dp)
                                 .clip(CircleShape)
-                                .background(DesktopAccentBlue)
+                                .background(accent)
                                 .clickable { onSubmitSearch(searchText) }
                                 .testTag("pc_mode_home_search_submit"),
                             contentAlignment = Alignment.Center
@@ -2184,13 +2295,17 @@ private fun DesktopNewTabHomePage(
                 }
             }
 
-            // Compact recent search chips when focused or typing
-            val suggestions = remember(searchText, recentSearches) {
-                val q = searchText.trim().lowercase()
-                if (q.isEmpty()) recentSearches.take(4)
-                else recentSearches.filter { it.lowercase().contains(q) }.take(4)
+            // Compact recent search chips when focused or typing (Standard mode only — hidden in Incognito)
+            val suggestions = remember(searchText, recentSearches, isPrivate) {
+                if (isPrivate) {
+                    emptyList()
+                } else {
+                    val q = searchText.trim().lowercase()
+                    if (q.isEmpty()) recentSearches.take(4)
+                    else recentSearches.filter { it.lowercase().contains(q) }.take(4)
+                }
             }
-            if (isSearchFocused && suggestions.isNotEmpty()) {
+            if (!isPrivate && isSearchFocused && suggestions.isNotEmpty()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),

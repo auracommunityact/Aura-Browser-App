@@ -89,31 +89,58 @@ private fun veyraLightColorScheme(accent: AccentPreset): ColorScheme {
     )
 }
 
-private val VeyraPrivateColorScheme = darkColorScheme(
+internal val VeyraPrivateColorScheme = darkColorScheme(
     primary = VeyraPrivateAccent,
     onPrimary = VeyraPrivateBackground,
-    primaryContainer = Color(0xFF2A265A),
-    onPrimaryContainer = VeyraIceWhite,
-    secondary = VeyraElectricCyan,
-    onSecondary = VeyraMidnightNavy,
+    primaryContainer = Color(0xFF2B265E),
+    onPrimaryContainer = VeyraPrivateOnSurface,
+    secondary = VeyraPrivateAccentSoft,
+    onSecondary = VeyraPrivateBackground,
     secondaryContainer = VeyraPrivateSurfaceHigh,
-    onSecondaryContainer = VeyraIceWhite,
+    onSecondaryContainer = VeyraPrivateOnSurface,
+    tertiary = VeyraSuccessGreen,
+    onTertiary = VeyraPrivateBackground,
     background = VeyraPrivateBackground,
-    onBackground = VeyraIceWhite,
+    onBackground = VeyraPrivateOnSurface,
     surface = VeyraPrivateBackground,
-    onSurface = VeyraIceWhite,
+    onSurface = VeyraPrivateOnSurface,
     surfaceVariant = VeyraPrivateSurface,
-    onSurfaceVariant = Color(0xFFA7B0D6),
-    surfaceContainerLowest = Color(0xFF060814),
+    onSurfaceVariant = VeyraPrivateOnSurfaceVariant,
+    surfaceContainerLowest = Color(0xFF05060D),
     surfaceContainerLow = VeyraPrivateSurface,
     surfaceContainer = VeyraPrivateSurfaceHigh,
-    surfaceContainerHigh = Color(0xFF232B54),
-    surfaceContainerHighest = Color(0xFF2D3668),
+    surfaceContainerHigh = Color(0xFF23284A),
+    surfaceContainerHighest = Color(0xFF2E3460),
     outline = VeyraPrivateBorder,
-    outlineVariant = Color(0xFF1E2448),
+    outlineVariant = Color(0xFF21264A),
     error = VeyraErrorRed,
     onError = VeyraPrivateBackground
 )
+
+internal fun resolveVeyraDarkState(
+    themeMode: ThemeMode,
+    isPrivate: Boolean,
+    systemDark: Boolean
+): Boolean = when {
+    isPrivate -> true
+    themeMode == ThemeMode.DARK -> true
+    themeMode == ThemeMode.LIGHT -> false
+    else -> systemDark
+}
+
+internal fun resolveVeyraColorScheme(
+    themeMode: ThemeMode,
+    accentPreset: AccentPreset,
+    isPrivate: Boolean,
+    systemDark: Boolean
+): ColorScheme {
+    val useDark = resolveVeyraDarkState(themeMode, isPrivate, systemDark)
+    return when {
+        isPrivate -> VeyraPrivateColorScheme
+        useDark -> veyraDarkColorScheme(accentPreset)
+        else -> veyraLightColorScheme(accentPreset)
+    }
+}
 
 val VeyraShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
@@ -131,18 +158,18 @@ fun VeyraBrowserTheme(
     content: @Composable () -> Unit
 ) {
     val systemDark = isSystemInDarkTheme()
-    val useDark = when {
-        isPrivate -> true
-        themeMode == ThemeMode.DARK -> true
-        themeMode == ThemeMode.LIGHT -> false
-        else -> systemDark
-    }
+    val useDark = resolveVeyraDarkState(
+        themeMode = themeMode,
+        isPrivate = isPrivate,
+        systemDark = systemDark
+    )
 
-    val colorScheme = when {
-        isPrivate -> VeyraPrivateColorScheme
-        useDark -> veyraDarkColorScheme(accentPreset)
-        else -> veyraLightColorScheme(accentPreset)
-    }
+    val colorScheme = resolveVeyraColorScheme(
+        themeMode = themeMode,
+        accentPreset = accentPreset,
+        isPrivate = isPrivate,
+        systemDark = systemDark
+    )
 
     val view = LocalView.current
     if (!view.isInEditMode) {

@@ -4,7 +4,7 @@
     <string name="app_brand_meaning">A new vision of the digital world.</string>
     <string name="developer_name">Aura Community ACT</string>
     <string name="search_placeholder">Search or enter website URL</string>
-    <string name="incognito_search_placeholder">Search privately or enter URL</string>
+    <string name="incognito_search_placeholder">Search in Incognito or enter URL</string>
     <string name="voice_search_desc">Voice search</string>
     <string name="settings_desc">Browser settings</string>
     <string name="tabs_desc">Open tabs</string>
@@ -17,7 +17,7 @@
     <string name="bookmark_desc">Bookmark page</string>
     <string name="more_options_desc">More browser options</string>
     <string name="new_tab">New Tab</string>
-    <string name="new_incognito_tab">New Private Tab</string>
+    <string name="new_incognito_tab">New Private (Incognito) Tab</string>
     <string name="close_all_tabs">Close All Tabs</string>
     <string name="restore_closed_tab">Restore Closed Tab</string>
     <string name="library_title">Library</string>
@@ -33,7 +33,11 @@
     <string name="ssl_warning_message">The security certificate for this website could not be verified. Proceeding may expose your information.</string>
     <string name="go_back_safety">Back to Safety</string>
     <string name="proceed_anyway">Proceed Anyway</string>
-    <string name="incognito_badge">Private</string>
+    <string name="incognito_badge">Incognito</string>
+    <string name="private_incognito_title">Private (Incognito) Mode</string>
+    <string name="private_incognito_toggle_subtitle">Dark incognito session • No history, searches, autofill, or screen capture</string>
+    <string name="private_incognito_exit_action">Exit Incognito</string>
+    <string name="private_incognito_close_all">End Incognito Session</string>
     <string name="about_description">VEYRA Browser is a modern, privacy-conscious Android web browser powered by Mozilla GeckoView and published by Aura Community ACT. A new vision of the digital world.</string>
     <string name="permission_dialog_header">VEYRA Browser • Website Permission</string>
     <string name="permission_allow_this_visit">Allow this visit</string>
@@ -58,7 +62,7 @@
     <string name="onboarding_skip">Skip</string>
     <string name="onboarding_next">Next</string>
     <string name="onboarding_get_started">Start Exploring</string>
-    <string name="private_mode_honest_notice">Private tabs do not save browsing history or new bookmarks on this device, and private cookies are cleared when closed. Your ISP, network administrator, or visited websites can still see your traffic.</string>
+    <string name="private_mode_honest_notice">Private (Incognito) mode uses an isolated GeckoView session with dark theme and screen capture protection. History, recent searches, autofill, tab previews, and new bookmarks are never saved, and private cookies and permissions are cleared when closed. Your ISP, network, or visited sites can still see your traffic.</string>
     <string name="search_submit_desc">Submit search</string>
     <string name="search_clear_desc">Clear search query</string>
     <string name="search_empty_error">Enter a search term or website address</string>

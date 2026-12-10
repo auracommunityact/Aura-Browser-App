@@ -108,6 +108,10 @@ import com.example.settings.BrowserInputMode
 import com.example.settings.PcPointerMode
 import com.example.tabs.BrowserTab
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.VeyraPrivateAccent
+import com.example.ui.theme.VeyraPrivateBackground
+import com.example.ui.theme.VeyraPrivateSurface
+import com.example.ui.theme.VeyraPrivateSurfaceHigh
 import com.example.ui.theme.VeyraSuccessGreen
 import com.example.ui.theme.VeyraWarningAmber
 
@@ -116,6 +120,10 @@ internal val DesktopToolbarBg = Win12AcrylicToolbarBg
 internal val DesktopOmniboxBg = Win12OmniboxBg
 internal val DesktopPopupBg = Win12SurfaceCardBg
 internal val DesktopAccentBlue = Win12AccentBlue
+internal val DesktopIncognitoTabStripBg = VeyraPrivateBackground
+internal val DesktopIncognitoToolbarBg = VeyraPrivateSurface
+internal val DesktopIncognitoOmniboxBg = VeyraPrivateSurfaceHigh
+internal val DesktopIncognitoAccent = VeyraPrivateAccent
 
 /**
  * Windows 12 Fluent Glass Top Browser Chrome (lightweight Mica/Acrylic translucent chrome,
@@ -172,16 +180,22 @@ fun DesktopBrowserTopChrome(
     onGoHome: () -> Unit,
     onToggleBookmark: () -> Unit,
     onToggleHamburgerMenu: () -> Unit,
-    onExitPcMode: () -> Unit
+    onExitPcMode: () -> Unit,
+    onTogglePrivateMode: (Boolean) -> Unit = {}
 ) {
     var showZoomPresets by remember { mutableStateOf(false) }
+    val isIncognitoChrome = activeTab?.isIncognito == true
+    val activeTabStripBg = if (isIncognitoChrome) DesktopIncognitoTabStripBg else DesktopTabStripBg
+    val activeToolbarBg = if (isIncognitoChrome) DesktopIncognitoToolbarBg else DesktopToolbarBg
+    val activeOmniboxBg = if (isIncognitoChrome) DesktopIncognitoOmniboxBg else DesktopOmniboxBg
+    val activeAccent = if (isIncognitoChrome) DesktopIncognitoAccent else DesktopAccentBlue
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(
                 Brush.verticalGradient(
-                    colors = listOf(Win12MicaTopBg, Win12AcrylicToolbarBg)
+                    colors = listOf(activeTabStripBg, activeToolbarBg)
                 )
             )
             .testTag("pc_mode_desktop_top_chrome")
@@ -191,7 +205,7 @@ fun DesktopBrowserTopChrome(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(35.dp)
-                .background(DesktopTabStripBg)
+                .background(activeTabStripBg)
                 .padding(start = 8.dp, end = 6.dp, top = 4.dp),
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -208,14 +222,18 @@ fun DesktopBrowserTopChrome(
                         val isSelected = tab.id == activeTab?.id
                         val domainKey = FaviconDomainKey.normalize(tab.url)
                         val tabShape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)
+                        val tabAccent = if (tab.isIncognito) DesktopIncognitoAccent else Win12AccentBlue
                         Row(
                             modifier = Modifier
                                 .widthIn(min = 108.dp, max = 186.dp)
                                 .height(31.dp)
                                 .clip(tabShape)
                                 .background(
-                                    if (isSelected) Win12AcrylicToolbarBg
-                                    else Color.White.copy(alpha = 0.045f)
+                                    when {
+                                        isSelected -> activeToolbarBg
+                                        tab.isIncognito -> DesktopIncognitoAccent.copy(alpha = 0.08f)
+                                        else -> Color.White.copy(alpha = 0.045f)
+                                    }
                                 )
                                 .pcCursorHoverHighlight(
                                     hoverColor = if (isSelected) Color.Transparent else Color.White.copy(alpha = 0.11f),
@@ -225,7 +243,7 @@ fun DesktopBrowserTopChrome(
                                     if (isSelected) {
                                         Modifier.border(
                                             width = 1.dp,
-                                            color = Win12AccentBlue.copy(alpha = 0.36f),
+                                            color = tabAccent.copy(alpha = 0.55f),
                                             shape = tabShape
                                         )
                                     } else {
@@ -238,7 +256,14 @@ fun DesktopBrowserTopChrome(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            if (tab.url.isNotBlank() && !tab.isHomePage) {
+                            if (tab.isIncognito) {
+                                Icon(
+                                    imageVector = Icons.Default.Shield,
+                                    contentDescription = "Incognito tab",
+                                    tint = DesktopIncognitoAccent,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            } else if (tab.url.isNotBlank() && !tab.isHomePage) {
                                 VeyraFaviconIcon(
                                     siteUrl = tab.url,
                                     siteTitle = tab.title,
@@ -532,12 +557,12 @@ fun DesktopBrowserTopChrome(
             }
         }
 
-        // ROW 2: Fluent Acrylic Navigation Toolbar + Omnibox + Zoom Presets + Speed Boost + PC Mode Badge + Menu (`☰`)
+        // ROW 2: Fluent Acrylic Navigation Toolbar + Omnibox + Incognito Toggle + Zoom Presets + Speed Boost + PC Mode Badge + Menu (`☰`)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(42.dp)
-                .background(DesktopToolbarBg)
+                .background(activeToolbarBg)
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -584,13 +609,13 @@ fun DesktopBrowserTopChrome(
                     .weight(1f)
                     .height(31.dp)
                     .clip(RoundedCornerShape(16.dp))
-                    .background(DesktopOmniboxBg)
+                    .background(activeOmniboxBg)
                     .border(
                         width = 1.dp,
-                        color = if (isOmniboxFocused) {
-                            DesktopAccentBlue.copy(alpha = 0.88f)
-                        } else {
-                            Win12GlassBorder
+                        color = when {
+                            isOmniboxFocused -> activeAccent.copy(alpha = 0.90f)
+                            isPrivate -> DesktopIncognitoAccent.copy(alpha = 0.55f)
+                            else -> Win12GlassBorder
                         },
                         shape = RoundedCornerShape(16.dp)
                     )
@@ -613,7 +638,7 @@ fun DesktopBrowserTopChrome(
                     },
                     contentDescription = null,
                     tint = when {
-                        isPrivate -> Color(0xFFCE93D8)
+                        isPrivate -> DesktopIncognitoAccent
                         !hasWebUrl -> DesktopAccentBlue
                         isSecure -> VeyraSuccessGreen
                         else -> VeyraWarningAmber
@@ -624,7 +649,7 @@ fun DesktopBrowserTopChrome(
                 Box(modifier = Modifier.weight(1f)) {
                     if (omniboxValue.text.isEmpty()) {
                         Text(
-                            text = "Search the web or enter URL",
+                            text = if (isPrivate) "Search in Incognito or enter URL" else "Search the web or enter URL",
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                             color = Color.White.copy(alpha = 0.48f),
                             maxLines = 1,
@@ -723,6 +748,46 @@ fun DesktopBrowserTopChrome(
                             modifier = Modifier.size(15.dp)
                         )
                     }
+                }
+            }
+
+            // 1-Tap Private / Incognito Mode Toggle Pill (Private mode = Incognito mode)
+            Surface(
+                onClick = { onTogglePrivateMode(!isPrivate) },
+                shape = RoundedCornerShape(8.dp),
+                color = if (isPrivate) {
+                    DesktopIncognitoAccent.copy(alpha = 0.24f)
+                } else {
+                    Color.White.copy(alpha = 0.06f)
+                },
+                border = BorderStroke(
+                    1.dp,
+                    if (isPrivate) DesktopIncognitoAccent.copy(alpha = 0.72f) else Win12GlassBorder
+                ),
+                modifier = Modifier
+                    .height(28.dp)
+                    .pcCursorHoverHighlight(DesktopIncognitoAccent.copy(alpha = 0.26f), RoundedCornerShape(8.dp))
+                    .testTag("pc_mode_incognito_toggle_pill")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Shield,
+                        contentDescription = if (isPrivate) "Turn off Private Incognito mode" else "Turn on Private Incognito mode",
+                        tint = if (isPrivate) DesktopIncognitoAccent else Color.White.copy(alpha = 0.72f),
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = if (isPrivate) "Incognito" else "Private",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = if (isPrivate) FontWeight.Bold else FontWeight.SemiBold
+                        ),
+                        color = if (isPrivate) DesktopIncognitoAccent else Color.White.copy(alpha = 0.78f)
+                    )
                 }
             }
 
@@ -1034,7 +1099,11 @@ fun DesktopHamburgerMenuPopup(
     onOpenMouseSettings: () -> Unit,
     onOpenSettings: () -> Unit,
     onExitPcMode: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    isPrivateModeActive: Boolean = false,
+    incognitoTabCount: Int = 0,
+    onTogglePrivateMode: (Boolean) -> Unit = { if (it) onNewPrivateTab() },
+    onEndIncognitoSession: () -> Unit = {}
 ) {
     AnimatedVisibility(
         visible = visible,
@@ -1061,14 +1130,17 @@ fun DesktopHamburgerMenuPopup(
             ) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = DesktopPopupBg,
-                    border = BorderStroke(1.dp, Win12GlassBorder),
+                    color = if (isPrivateModeActive) DesktopIncognitoToolbarBg else DesktopPopupBg,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isPrivateModeActive) DesktopIncognitoAccent.copy(alpha = 0.50f) else Win12GlassBorder
+                    ),
                     shadowElevation = 22.dp,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(top = 79.dp, end = 10.dp, bottom = 12.dp)
-                        .width(276.dp)
-                        .heightIn(max = 460.dp)
+                        .width(284.dp)
+                        .heightIn(max = 480.dp)
                         .clickable(enabled = false) {}
                         .testTag("pc_mode_hamburger_menu_popup")
                 ) {
@@ -1086,11 +1158,30 @@ fun DesktopHamburgerMenuPopup(
                         )
                         DesktopDropdownItem(
                             icon = Icons.Default.Shield,
-                            label = "New Private Window",
+                            label = if (isPrivateModeActive) "Private / Incognito: ON" else "Private / Incognito: OFF",
+                            shortcut = if (isPrivateModeActive) "Exit" else "Toggle",
+                            accentTint = if (isPrivateModeActive) DesktopIncognitoAccent else Color.White.copy(alpha = 0.85f),
+                            testTag = "pc_menu_toggle_private_mode",
+                            onClick = { onDismiss(); onTogglePrivateMode(!isPrivateModeActive) }
+                        )
+                        DesktopDropdownItem(
+                            icon = Icons.Default.Shield,
+                            label = "New Private (Incognito) Window",
                             shortcut = "Ctrl+Shift+N",
+                            accentTint = DesktopIncognitoAccent,
                             testTag = "pc_menu_private_tab",
                             onClick = { onDismiss(); onNewPrivateTab() }
                         )
+                        if (incognitoTabCount > 0) {
+                            DesktopDropdownItem(
+                                icon = Icons.Default.Close,
+                                label = "End Incognito Session ($incognitoTabCount)",
+                                shortcut = "Clear",
+                                accentTint = Color(0xFFFF8A80),
+                                testTag = "pc_menu_end_incognito_session",
+                                onClick = { onDismiss(); onEndIncognitoSession() }
+                            )
+                        }
                         DesktopDropdownItem(
                             icon = Icons.Default.Tab,
                             label = "Open Tabs ($tabCount)",

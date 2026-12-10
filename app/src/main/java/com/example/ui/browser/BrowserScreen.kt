@@ -150,7 +150,10 @@ fun BrowserScreen(
     onRemoveRecentSearch: (String) -> Unit = {},
     onClearRecentSearches: () -> Unit = {},
     isPcModeEnabled: Boolean = false,
-    onTogglePcMode: (Boolean) -> Unit = {}
+    onTogglePcMode: (Boolean) -> Unit = {},
+    incognitoTabCount: Int = 0,
+    onTogglePrivateMode: (Boolean) -> Unit = {},
+    onEndIncognitoSession: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -238,7 +241,13 @@ fun BrowserScreen(
                     )
                 }
                 VeyraLoadingIndicator(progress = tab.progress, visible = tab.isLoading)
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                HorizontalDivider(
+                    color = if (tab.isIncognito) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant
+                    }
+                )
             }
         }
 
@@ -312,14 +321,22 @@ fun BrowserScreen(
                     .testTag("veyra_geckoview_surface"),
                 factory = { ctx ->
                     GeckoView(ctx).also { gv ->
-                        GeckoViewAuthConfigurator.configureForAuthAndAutofill(gv, ctx)
+                        GeckoViewAuthConfigurator.configureForAuthAndAutofill(
+                            geckoView = gv,
+                            hostContext = ctx,
+                            isIncognito = tab.isIncognito
+                        )
                         gv.tag = tab.id
                         onAttachGeckoView(tab.id, gv)
                     }
                 },
                 update = { gv ->
+                    GeckoViewAuthConfigurator.configureForAuthAndAutofill(
+                        geckoView = gv,
+                        hostContext = context,
+                        isIncognito = tab.isIncognito
+                    )
                     if (gv.tag != tab.id || gv.session == null) {
-                        GeckoViewAuthConfigurator.configureForAuthAndAutofill(gv, context)
                         gv.tag = tab.id
                         onAttachGeckoView(tab.id, gv)
                     }
@@ -583,6 +600,67 @@ fun BrowserScreen(
                     )
                 }
 
+                // Private (Incognito) Mode toggle card (Private mode = Incognito mode)
+                Surface(
+                    onClick = {
+                        isMenuOpen = false
+                        onTogglePrivateMode(!tab.isIncognito)
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (tab.isIncognito) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainer
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (tab.isIncognito) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant
+                        }
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
+                        .testTag("browser_menu_private_mode_toggle")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Shield,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.private_incognito_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = stringResource(R.string.private_incognito_toggle_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Switch(
+                            checked = tab.isIncognito,
+                            onCheckedChange = { checked ->
+                                isMenuOpen = false
+                                onTogglePrivateMode(checked)
+                            }
+                        )
+                    }
+                }
+
                 BrowserMenuRow(Icons.Default.Home, "Home") {
                     isMenuOpen = false
                     onGoHome()
@@ -591,9 +669,19 @@ fun BrowserScreen(
                     isMenuOpen = false
                     onNewTab(false)
                 }
-                BrowserMenuRow(Icons.Default.Shield, "New Private Tab") {
+                BrowserMenuRow(Icons.Default.Shield, stringResource(R.string.new_incognito_tab)) {
                     isMenuOpen = false
                     onNewTab(true)
+                }
+                if (incognitoTabCount > 0) {
+                    BrowserMenuRow(
+                        icon = Icons.Default.Close,
+                        label = "${stringResource(R.string.private_incognito_close_all)} ($incognitoTabCount)",
+                        testTag = "browser_menu_end_incognito_session"
+                    ) {
+                        isMenuOpen = false
+                        onEndIncognitoSession()
+                    }
                 }
                 BrowserMenuRow(
                     icon = Icons.Rounded.AddToHomeScreen,

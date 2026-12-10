@@ -712,6 +712,27 @@ class TabManager(
         enforceSmartTabMemoryLimit()
     }
 
+    /**
+     * Switches cleanly between Private / Incognito browsing and Standard browsing without
+     * closing tabs in the opposite mode. Reuses the most recently accessed tab in the target
+     * mode, or opens a fresh tab if none exists yet.
+     */
+    fun switchToBrowsingMode(isIncognito: Boolean): BrowserTab {
+        val current = getActiveTab()
+        if (current != null && current.isIncognito == isIncognito) {
+            return current
+        }
+        val existingTarget = _tabs.value
+            .filter { it.isIncognito == isIncognito }
+            .maxByOrNull { it.lastAccessedAt }
+        return if (existingTarget != null) {
+            selectTab(existingTarget.id)
+            getActiveTab() ?: existingTarget
+        } else {
+            createTab(initialUrl = null, isIncognito = isIncognito, switchToNewTab = true)
+        }
+    }
+
     fun loadUrlInTab(tabId: String, url: String) {
         if (url.isBlank()) return
         val pcActive = currentPreferences.pcModeEnabled || PcModeStore.isPcModeEnabled(context)
@@ -905,6 +926,11 @@ class TabManager(
     }
 
     fun captureCurrentTabScreenshot(onCaptured: (Bitmap?) -> Unit) {
+        val active = getActiveTab()
+        if (active?.isIncognito == true) {
+            onCaptured(null)
+            return
+        }
         val view = activeGeckoViewRef?.get()
         if (view == null || view.session == null) {
             onCaptured(null)
@@ -921,6 +947,14 @@ class TabManager(
     }
 
     private fun captureActiveTabPreviewAsync(tabId: String) {
+        val tab = _tabs.value.firstOrNull { it.id == tabId } ?: return
+        if (tab.isIncognito) {
+            // Never retain preview pixel bitmaps for Private / Incognito tabs.
+            if (tab.previewBitmap != null) {
+                updateTab(tabId) { it.copy(previewBitmap = null) }
+            }
+            return
+        }
         val view = activeGeckoViewRef?.get() ?: return
         val session = sessions[tabId] ?: return
         if (view.session !== session) return

@@ -60,10 +60,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -131,7 +134,10 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
     onAddCustomShortcut: (String, String) -> Unit,
     onRemoveCustomShortcut: (HomeShortcut) -> Unit,
-    onTogglePcMode: (Boolean) -> Unit = {}
+    onTogglePcMode: (Boolean) -> Unit = {},
+    incognitoTabCount: Int = 0,
+    onTogglePrivateMode: (Boolean) -> Unit = {},
+    onEndIncognitoSession: () -> Unit = {}
 ) {
     val focusManager = LocalFocusManager.current
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -216,63 +222,73 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (isPrivate) {
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
-                                modifier = Modifier.weight(1f, fill = false)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Shield,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Text(
-                                        text = if (isCompactWidth) "Private" else "Private Browsing",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                        // Interactive Private (Incognito) Mode Toggle Pill (Private mode = Incognito mode)
+                        Surface(
+                            onClick = { onTogglePrivateMode(!isPrivate) },
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (isPrivate) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerLow
+                            },
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (isPrivate) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant
                                 }
-                            }
-                        } else {
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                modifier = Modifier.weight(1f, fill = false)
+                            ),
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .defaultMinSize(minHeight = 40.dp)
+                                .testTag("home_private_mode_toggle")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(7.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.primary)
-                                    )
-                                    Text(
-                                        text = if (preferences.trackingProtectionEnabled) {
-                                            if (isCompactWidth) "Protected" else "Protection Active"
-                                        } else {
-                                            "Standard"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Default.Shield,
+                                    contentDescription = if (isPrivate) "Turn off Private Incognito mode" else "Turn on Private Incognito mode",
+                                    tint = if (isPrivate) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = when {
+                                        isPrivate && isCompactWidth -> "Incognito ON"
+                                        isPrivate -> "Incognito • Private"
+                                        isCompactWidth -> "Incognito"
+                                        else -> "Private / Incognito"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (isPrivate) FontWeight.SemiBold else FontWeight.Medium
+                                    ),
+                                    color = if (isPrivate) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (isPrivate) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.outline
+                                            }
+                                        )
+                                )
                             }
                         }
 
@@ -340,20 +356,38 @@ fun HomeScreen(
                             .padding(top = if (isCompactWidth) 2.dp else 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        VeyraLogoMark(
-                            size = if (isCompactWidth) 54.dp else 64.dp,
-                            cornerRadius = if (isCompactWidth) 15.dp else 18.dp
-                        )
+                        if (isPrivate) {
+                            Surface(
+                                shape = RoundedCornerShape(if (isCompactWidth) 16.dp else 20.dp),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
+                                modifier = Modifier.size(if (isCompactWidth) 56.dp else 66.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.Shield,
+                                        contentDescription = "Private Incognito mode shield",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(if (isCompactWidth) 28.dp else 34.dp)
+                                    )
+                                }
+                            }
+                        } else {
+                            VeyraLogoMark(
+                                size = if (isCompactWidth) 54.dp else 64.dp,
+                                cornerRadius = if (isCompactWidth) 15.dp else 18.dp
+                            )
+                        }
                         Spacer(Modifier.height(if (isCompactWidth) 10.dp else 14.dp))
                         Text(
-                            text = if (isPrivate) "VEYRA Private" else stringResource(R.string.app_name),
+                            text = if (isPrivate) "VEYRA Incognito" else stringResource(R.string.app_name),
                             style = MaterialTheme.typography.headlineMedium,
                             color = MaterialTheme.colorScheme.onBackground
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
                             text = if (isPrivate) {
-                                "History and new bookmarks are not saved on this device."
+                                "Private mode = Incognito mode • Session privacy active."
                             } else {
                                 stringResource(R.string.app_tagline)
                             },
@@ -501,29 +535,90 @@ fun HomeScreen(
                     }
                 }
 
-                // Honest Private Mode notice when active
+                // Dark-Themed Private / Incognito Session Privacy Card
                 if (isPrivate) {
                     item {
                         Surface(
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(18.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                            modifier = Modifier.fillMaxWidth()
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("home_incognito_privacy_card")
                         ) {
                             Column(
                                 modifier = Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Text(
-                                    text = "About Private Browsing",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Shield,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.private_incognito_title),
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                                 Text(
                                     text = stringResource(R.string.private_mode_honest_notice),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { onTogglePrivateMode(false) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .defaultMinSize(minHeight = 44.dp)
+                                            .testTag("home_exit_incognito_button")
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.private_incognito_exit_action),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Surface(
+                                        onClick = onEndIncognitoSession,
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .defaultMinSize(minHeight = 44.dp)
+                                            .testTag("home_close_incognito_tabs_button")
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
+                                        ) {
+                                            Text(
+                                                text = if (incognitoTabCount > 1) {
+                                                    "Close Private ($incognitoTabCount)"
+                                                } else {
+                                                    "Close & Clear"
+                                                },
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                color = MaterialTheme.colorScheme.primary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -742,35 +837,37 @@ fun HomeScreen(
                     }
                 }
 
-                // Browsing Overview Card (real live counts)
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 14.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly
+                // Browsing Overview Card (Standard mode only — hidden in Incognito)
+                if (!isPrivate) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            BrowsingStatColumn(
-                                value = tabCount.toString(),
-                                label = "Open Tabs",
-                                onClick = onOpenTabs
-                            )
-                            BrowsingStatColumn(
-                                value = bookmarks.size.toString(),
-                                label = "Bookmarks",
-                                onClick = { onOpenLibrary(LibrarySection.BOOKMARKS) }
-                            )
-                            BrowsingStatColumn(
-                                value = recentHistory.size.toString(),
-                                label = "Recent Sites",
-                                onClick = { onOpenLibrary(LibrarySection.HISTORY) }
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly
+                            ) {
+                                BrowsingStatColumn(
+                                    value = tabCount.toString(),
+                                    label = "Open Tabs",
+                                    onClick = onOpenTabs
+                                )
+                                BrowsingStatColumn(
+                                    value = bookmarks.size.toString(),
+                                    label = "Bookmarks",
+                                    onClick = { onOpenLibrary(LibrarySection.BOOKMARKS) }
+                                )
+                                BrowsingStatColumn(
+                                    value = recentHistory.size.toString(),
+                                    label = "Recent Sites",
+                                    onClick = { onOpenLibrary(LibrarySection.HISTORY) }
+                                )
+                            }
                         }
                     }
                 }
@@ -894,13 +991,88 @@ fun HomeScreen(
                         }
                     }
                 }
+                // Private (Incognito) Mode featured toggle card
+                Surface(
+                    onClick = {
+                        isMenuOpen = false
+                        onTogglePrivateMode(!isPrivate)
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isPrivate) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainer
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (isPrivate) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant
+                        }
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp)
+                        .testTag("home_menu_private_mode_toggle")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Shield,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.private_incognito_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = stringResource(R.string.private_incognito_toggle_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Switch(
+                            checked = isPrivate,
+                            onCheckedChange = { checked ->
+                                isMenuOpen = false
+                                onTogglePrivateMode(checked)
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                checkedTrackColor = MaterialTheme.colorScheme.primary
+                            )
+                        )
+                    }
+                }
+
                 HomeMenuRow(Icons.Default.Tab, "New Tab") {
                     isMenuOpen = false
                     onNewTab(false)
                 }
-                HomeMenuRow(Icons.Default.Shield, "New Private Tab") {
+                HomeMenuRow(Icons.Default.Shield, stringResource(R.string.new_incognito_tab)) {
                     isMenuOpen = false
                     onNewTab(true)
+                }
+                if (incognitoTabCount > 0) {
+                    HomeMenuRow(
+                        Icons.Default.Close,
+                        "${stringResource(R.string.private_incognito_close_all)} ($incognitoTabCount)"
+                    ) {
+                        isMenuOpen = false
+                        onEndIncognitoSession()
+                    }
                 }
                 HorizontalDivider(
                     color = MaterialTheme.colorScheme.outlineVariant,

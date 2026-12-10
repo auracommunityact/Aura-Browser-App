@@ -207,6 +207,10 @@ fun SettingsScreen(
     onClearBrowsingData: (ClearDataOptions) -> Unit,
     onClearCacheOnly: () -> Unit,
     onOpenNewPrivateTab: () -> Unit,
+    isPrivateModeActive: Boolean = false,
+    incognitoTabCount: Int = 0,
+    onTogglePrivateMode: (Boolean) -> Unit = { if (it) onOpenNewPrivateTab() },
+    onEndIncognitoSession: () -> Unit = {},
     onOpenSystemDownloads: () -> Unit,
     onOpenAutofillSettings: () -> Unit = {},
     onOpenWebsitePermissions: () -> Unit,
@@ -700,21 +704,49 @@ fun SettingsScreen(
         add(
             SearchableSettingRow(
                 entry = SettingsSearchEntry(
-                    id = "open_private_tab",
+                    id = "private_incognito_mode",
                     section = "PRIVACY & SECURITY",
-                    title = "Open New Private Tab",
-                    subtitle = "Browse without saving local history or new bookmarks",
-                    keywords = "incognito private tab anonymous"
+                    title = "Private (Incognito) Mode",
+                    subtitle = "Private mode = Incognito mode • Dark theme, no history, screen privacy",
+                    keywords = "incognito private tab anonymous dark secret session"
                 )
             ) {
                 VeyraSettingsItem(
                     icon = Icons.Default.Shield,
-                    title = "Open New Private Tab",
-                    subtitle = "Browse without saving local history or new bookmarks",
-                    onClick = onOpenNewPrivateTab
+                    title = "Private (Incognito) Mode",
+                    subtitle = if (isPrivateModeActive) {
+                        "Active • Dark incognito theme, screen capture blocked, no history saved"
+                    } else {
+                        "Private mode = Incognito mode • Switch to dark isolated session"
+                    },
+                    checked = isPrivateModeActive,
+                    onCheckedChange = onTogglePrivateMode,
+                    modifier = Modifier.testTag("settings_private_mode_toggle")
                 )
             }
         )
+        if (incognitoTabCount > 0) {
+            add(
+                SearchableSettingRow(
+                    entry = SettingsSearchEntry(
+                        id = "end_incognito_session",
+                        section = "PRIVACY & SECURITY",
+                        title = "End Incognito Session",
+                        subtitle = "Close all $incognitoTabCount Private / Incognito tab(s) and wipe session data",
+                        keywords = "close private incognito tabs wipe clear session"
+                    )
+                ) {
+                    VeyraSettingsItem(
+                        icon = Icons.Default.DeleteSweep,
+                        title = "End Incognito Session ($incognitoTabCount open)",
+                        subtitle = "Close all Private / Incognito tabs and clear private cookies & permissions",
+                        iconTint = VeyraErrorRed,
+                        onClick = onEndIncognitoSession,
+                        modifier = Modifier.testTag("settings_end_incognito_session")
+                    )
+                }
+            )
+        }
 
         // 5. BROWSING
         add(

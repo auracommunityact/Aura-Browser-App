@@ -95,6 +95,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -262,6 +263,8 @@ class BrowserViewModel(
         },
         onIncognitoSessionEnded = {
             permissionRepository.clearIncognitoPermissions()
+            PrivacyManager.endIncognitoSession(appContext)
+            GeckoRuntimeProvider.clearIncognitoSessionData()
         },
         onFaviconDiscovered = { pageUrl, iconUrl ->
             faviconManager.registerGeckoViewIcon(pageUrl, iconUrl) { domainKey, resolvedUrl ->
@@ -309,6 +312,14 @@ class BrowserViewModel(
     val activeTab: StateFlow<BrowserTab?> = combine(tabs, activeTabId) { list, id ->
         list.firstOrNull { it.id == id } ?: list.firstOrNull()
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+
+    val isPrivateModeActive: StateFlow<Boolean> = activeTab
+        .map { it?.isIncognito == true }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), false)
+
+    val incognitoTabCount: StateFlow<Int> = tabs
+        .map { list -> list.count { it.isIncognito } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), 0)
 
     private val _preferencesLoaded = MutableStateFlow(false)
     val preferencesLoaded: StateFlow<Boolean> = _preferencesLoaded.asStateFlow()
@@ -430,6 +441,20 @@ class BrowserViewModel(
         }
         observePreferencesForEngine()
         observeFaviconsForHomeData()
+        observeIncognitoColorSchemeSync()
+    }
+
+    private fun observeIncognitoColorSchemeSync() {
+        viewModelScope.launch {
+            combine(preferences, isPrivateModeActive) { prefs, isPrivate ->
+                prefs.themeMode to isPrivate
+            }.collect { (themeMode, isPrivate) ->
+                GeckoRuntimeProvider.applyPreferredColorScheme(
+                    themeMode = themeMode,
+                    isIncognitoActive = isPrivate
+                )
+            }
+        }
     }
 
     private fun observeFaviconsForHomeData() {
@@ -669,6 +694,49 @@ class BrowserViewModel(
         _currentDestination.value = AuraDestination.Home
     }
 
+    /**
+     * Toggles unified Private / Incognito browsing mode ON or OFF.
+     * Private mode = Incognito mode: switching ON enters a dark-themed isolated private tab
+     * (preserving standard tabs), and switching OFF returns to standard browsing.
+     */
+    fun setPrivateIncognitoMode(enabled: Boolean) {
+        val switched = tabManager.switchToBrowsingMode(isIncognito = enabled)
+        _currentDestination.value = if (!switched.isHomePage && switched.url.isNotBlank()) {
+            AuraDestination.Browser
+        } else {
+            AuraDestination.Home
+        }
+        showMessage(
+            if (enabled) {
+                "Private (Incognito) mode enabled — session activity is not saved"
+            } else {
+                "Switched back to Standard browsing"
+            }
+        )
+    }
+
+    fun togglePrivateIncognitoMode() {
+        setPrivateIncognitoMode(enabled = !isPrivateModeActive.value)
+    }
+
+    /**
+     * Closes all active Private / Incognito tabs, clears private session cookies/permissions/auth,
+     * and returns cleanly to standard browsing.
+     */
+    fun endIncognitoSession() {
+        val hadIncognito = tabs.value.any { it.isIncognito }
+        tabManager.closeAllTabs(incognitoMode = true)
+        val active = tabManager.getActiveTab()
+        _currentDestination.value = if (active != null && !active.isHomePage && active.url.isNotBlank()) {
+            AuraDestination.Browser
+        } else {
+            AuraDestination.Home
+        }
+        if (hadIncognito) {
+            showMessage("Incognito session ended — private tabs & session data cleared")
+        }
+    }
+
     fun selectTab(tabId: String) {
         tabManager.selectTab(tabId)
         val tab = tabManager.getActiveTab()
@@ -685,7 +753,7 @@ class BrowserViewModel(
 
     fun closeAllTabs(incognitoMode: Boolean) {
         tabManager.closeAllTabs(incognitoMode)
-        showMessage(if (incognitoMode) "All Private tabs closed and session cleared" else "All standard tabs closed")
+        showMessage(if (incognitoMode) "All Private / Incognito tabs closed and session cleared" else "All standard tabs closed")
     }
 
     fun goHomeInActiveTab() {

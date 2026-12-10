@@ -286,6 +286,33 @@ object GeckoRuntimeProvider {
         }
     }
 
+    fun applyPreferredColorScheme(themeMode: ThemeMode, isIncognitoActive: Boolean) {
+        val rt = runtime ?: return
+        try {
+            rt.settings.preferredColorScheme = if (isIncognitoActive) {
+                GeckoRuntimeSettings.COLOR_SCHEME_DARK
+            } else {
+                resolveColorScheme(themeMode)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to sync GeckoRuntime color scheme: ${e.message}")
+        }
+    }
+
+    /**
+     * Clears ephemeral auth/session state when the last Private / Incognito tab ends
+     * without wiping persistent cookies belonging to standard browsing tabs.
+     */
+    fun clearIncognitoSessionData() {
+        val rt = runtime ?: return
+        try {
+            val flags = StorageController.ClearFlags.AUTH_SESSIONS
+            rt.storageController.clearData(flags)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed clearing Gecko incognito session data: ${e.message}")
+        }
+    }
+
     fun clearCacheOnly() {
         clearBrowsingData(
             ClearDataOptions(

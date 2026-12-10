@@ -538,6 +538,27 @@ fun VeyraAddressBar(
                 )
             }
 
+            if (isPrivate) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .padding(end = 4.dp)
+                        .testTag("browser_incognito_badge")
+                ) {
+                    Text(
+                        text = "Incognito",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -558,7 +579,7 @@ fun VeyraAddressBar(
             ) {
                 Text(
                     text = displayLabel.ifBlank {
-                        if (isPrivate) "Search privately or enter URL" else "Search or enter URL"
+                        if (isPrivate) "Search in Incognito or enter URL" else "Search or enter URL"
                     },
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontSize = 13.5.sp,
@@ -704,13 +725,42 @@ fun VeyraTabCard(
                     .background(MaterialTheme.colorScheme.background),
                 contentAlignment = Alignment.Center
             ) {
-                if (thumbnail != null && !thumbnail.isRecycled) {
+                if (!isPrivate && thumbnail != null && !thumbnail.isRecycled) {
                     Image(
                         bitmap = thumbnail.asImageBitmap(),
                         contentDescription = "Tab preview for $title",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
+                } else if (isPrivate) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f))
+                                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Shield,
+                                contentDescription = "Incognito tab privacy shield",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Text(
+                            text = if (url.isBlank()) "Private / Incognito" else url.removePrefix("https://").removePrefix("http://").substringBefore("/"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 } else {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,

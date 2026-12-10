@@ -62,6 +62,7 @@ import com.example.navigation.AuraDestination
 import com.example.notifications.WebsiteNotificationManager
 import com.example.permissions.OriginNormalizer
 import com.example.permissions.WebsitePermissionType
+import com.example.privacy.IncognitoSessionPrivacy
 import com.example.privacy.PrivacyManager
 import com.example.settings.BrowserInputMode
 import com.example.settings.PcModeStore
@@ -801,6 +802,12 @@ private fun VeyraBrowserApp(
     }
 
     val isPrivateActive = activeTab?.isIncognito == true
+    val incognitoTabCount = remember(tabs) { tabs.count { it.isIncognito } }
+    val hostWindow = (context as? Activity)?.window
+
+    LaunchedEffect(hostWindow, isPrivateActive) {
+        IncognitoSessionPrivacy.applyWindowPrivacyFlag(hostWindow, isPrivateActive)
+    }
 
     VeyraBrowserTheme(
         themeMode = preferences.themeMode,
@@ -914,6 +921,12 @@ private fun VeyraBrowserApp(
                                 onViewPageSource = { viewModel.openViewSourceForActiveTab() },
                                 onSetProtectedSplitTab = { splitId ->
                                     viewModel.setProtectedSplitTabId(splitId)
+                                },
+                                onTogglePrivateMode = { enabled ->
+                                    viewModel.setPrivateIncognitoMode(enabled)
+                                },
+                                onEndIncognitoSession = {
+                                    viewModel.endIncognitoSession()
                                 }
                             )
                         } else when (dest) {
@@ -953,7 +966,10 @@ private fun VeyraBrowserApp(
                                     onOpenSettings = { viewModel.navigateTo(AuraDestination.Settings) },
                                     onAddCustomShortcut = { title, url -> viewModel.addCustomShortcut(title, url) },
                                     onRemoveCustomShortcut = { viewModel.removeCustomShortcut(it) },
-                                    onTogglePcMode = ::requestPcModeToggle
+                                    onTogglePcMode = ::requestPcModeToggle,
+                                    incognitoTabCount = incognitoTabCount,
+                                    onTogglePrivateMode = { enabled -> viewModel.setPrivateIncognitoMode(enabled) },
+                                    onEndIncognitoSession = { viewModel.endIncognitoSession() }
                                 )
                             }
 
@@ -1012,7 +1028,10 @@ private fun VeyraBrowserApp(
                                         onRemoveRecentSearch = { viewModel.removeRecentSearch(it) },
                                         onClearRecentSearches = { viewModel.clearRecentSearches() },
                                         isPcModeEnabled = isPcModeSession,
-                                        onTogglePcMode = ::requestPcModeToggle
+                                        onTogglePcMode = ::requestPcModeToggle,
+                                        incognitoTabCount = incognitoTabCount,
+                                        onTogglePrivateMode = { enabled -> viewModel.setPrivateIncognitoMode(enabled) },
+                                        onEndIncognitoSession = { viewModel.endIncognitoSession() }
                                     )
                                 }
                             }
@@ -1127,6 +1146,10 @@ private fun VeyraBrowserApp(
                                     onClearBrowsingData = { viewModel.clearBrowsingData(it) },
                                     onClearCacheOnly = { viewModel.clearCacheOnly() },
                                     onOpenNewPrivateTab = { viewModel.openNewTab(isIncognito = true) },
+                                    isPrivateModeActive = isPrivateActive,
+                                    incognitoTabCount = incognitoTabCount,
+                                    onTogglePrivateMode = { enabled -> viewModel.setPrivateIncognitoMode(enabled) },
+                                    onEndIncognitoSession = { viewModel.endIncognitoSession() },
                                     onOpenSystemDownloads = { viewModel.openSystemDownloads() },
                                     onOpenAutofillSettings = { viewModel.openSystemAutofillSettings() },
                                     onOpenWebsitePermissions = { viewModel.navigateTo(AuraDestination.WebsitePermissions) },

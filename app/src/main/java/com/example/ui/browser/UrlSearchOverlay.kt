@@ -380,15 +380,17 @@ fun ChromeStyleUrlSearchOverlay(
     val isUnmodifiedCurrentUrl = currentUrl.isNotBlank() && trimmedInput.equals(currentUrl.trim(), ignoreCase = true)
     val filterQuery = if (isUnmodifiedCurrentUrl) "" else trimmedInput
 
-    val filteredRecentSearches = remember(recentSearches, filterQuery) {
-        if (filterQuery.isBlank()) {
+    val filteredRecentSearches = remember(recentSearches, filterQuery, isPrivate) {
+        if (isPrivate) {
+            emptyList()
+        } else if (filterQuery.isBlank()) {
             recentSearches.take(6)
         } else {
             recentSearches.filter { it.contains(filterQuery, ignoreCase = true) }.take(5)
         }
     }
 
-    val matchingSites = remember(bookmarks, history, filterQuery) {
+    val matchingSites = remember(bookmarks, history, filterQuery, isPrivate) {
         val seen = LinkedHashSet<String>()
         val results = mutableListOf<QuickSiteSuggestion>()
 
@@ -406,17 +408,19 @@ fun ChromeStyleUrlSearchOverlay(
             }
         }
 
-        history.forEach { h ->
-            val matches = filterQuery.isBlank() ||
-                h.title.contains(filterQuery, ignoreCase = true) ||
-                h.url.contains(filterQuery, ignoreCase = true)
-            if (matches && seen.add(h.url)) {
-                results += QuickSiteSuggestion(
-                    title = h.title.ifBlank { SearchUrlResolver.extractHost(h.url) },
-                    url = h.url,
-                    isBookmark = false,
-                    fallbackIconUrl = h.faviconUrl
-                )
+        if (!isPrivate) {
+            history.forEach { h ->
+                val matches = filterQuery.isBlank() ||
+                    h.title.contains(filterQuery, ignoreCase = true) ||
+                    h.url.contains(filterQuery, ignoreCase = true)
+                if (matches && seen.add(h.url)) {
+                    results += QuickSiteSuggestion(
+                        title = h.title.ifBlank { SearchUrlResolver.extractHost(h.url) },
+                        url = h.url,
+                        isBookmark = false,
+                        fallbackIconUrl = h.faviconUrl
+                    )
+                }
             }
         }
 
@@ -605,6 +609,37 @@ fun ChromeStyleUrlSearchOverlay(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (isPrivate) {
+                    item(key = "incognito_search_banner") {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.40f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("url_search_incognito_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Shield,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Private (Incognito) Search — queries and visited pages are never saved.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Chrome-style Current Page Card (Copy, Share, Edit URL inline)
                 if (isUnmodifiedCurrentUrl && currentUrl.isNotBlank()) {
                     item(key = "current_page_card") {

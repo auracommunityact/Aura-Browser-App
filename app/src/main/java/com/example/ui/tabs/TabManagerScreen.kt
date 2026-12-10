@@ -53,6 +53,7 @@ import com.example.designsystem.VeyraTabCard
 import com.example.designsystem.VeyraTopBar
 import com.example.navigation.LibrarySection
 import com.example.tabs.BrowserTab
+import com.example.ui.theme.VeyraBrowserTheme
 
 @Composable
 fun TabManagerScreen(
@@ -79,12 +80,13 @@ fun TabManagerScreen(
     val privateTabs = remember(tabs) { tabs.filter { it.isIncognito } }
     val displayedTabs = if (viewingPrivate) privateTabs else normalTabs
 
+    val renderContent: @Composable () -> Unit = {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             VeyraTopBar(
-                title = if (viewingPrivate) "Private Tabs" else "Tabs",
-                subtitle = "${displayedTabs.size} open",
+                title = if (viewingPrivate) "Incognito (Private) Tabs" else "Tabs",
+                subtitle = if (viewingPrivate) "${displayedTabs.size} private open • Session isolated" else "${displayedTabs.size} open",
                 onBack = onBack,
                 actions = {
                     VeyraIconButton(
@@ -123,7 +125,7 @@ fun TabManagerScreen(
                 Icon(Icons.Default.Add, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = if (viewingPrivate) "New Private Tab" else "New Tab",
+                    text = if (viewingPrivate) "New Incognito Tab" else "New Tab",
                     style = MaterialTheme.typography.labelLarge
                 )
             }
@@ -141,7 +143,7 @@ fun TabManagerScreen(
                     .widthIn(max = 760.dp)
                     .align(Alignment.TopCenter)
             ) {
-                // Normal vs Private mode selector
+                // Standard vs Private / Incognito mode selector
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -159,7 +161,7 @@ fun TabManagerScreen(
                     )
                     TabGroupChip(
                         icon = Icons.Default.Shield,
-                        label = "Private (${privateTabs.size})",
+                        label = "Incognito (${privateTabs.size})",
                         selected = viewingPrivate,
                         onClick = { viewingPrivate = true },
                         modifier = Modifier
@@ -171,13 +173,13 @@ fun TabManagerScreen(
                 if (displayedTabs.isEmpty()) {
                     VeyraEmptyState(
                         icon = if (viewingPrivate) Icons.Default.Shield else Icons.Default.Tab,
-                        title = if (viewingPrivate) "No Private Tabs Open" else "No Open Tabs",
+                        title = if (viewingPrivate) "No Incognito Tabs Open" else "No Open Tabs",
                         message = if (viewingPrivate) {
                             stringResource(R.string.private_mode_honest_notice)
                         } else {
                             "Start a new browsing session powered by Mozilla GeckoView."
                         },
-                        actionLabel = if (viewingPrivate) "Open Private Tab" else "New Tab",
+                        actionLabel = if (viewingPrivate) "Open Incognito Tab" else "New Tab",
                         onAction = { onCreateNewTab(viewingPrivate) }
                     )
                 } else {
@@ -231,11 +233,11 @@ fun TabManagerScreen(
     if (confirmCloseAll) {
         AlertDialog(
             onDismissRequest = { confirmCloseAll = false },
-            title = { Text(if (viewingPrivate) "Close all Private tabs?" else "Close all tabs?") },
+            title = { Text(if (viewingPrivate) "Close all Incognito tabs?" else "Close all tabs?") },
             text = {
                 Text(
                     if (viewingPrivate) {
-                        "All Private tabs will be closed and private session cookies will be cleared."
+                        "All Private (Incognito) tabs will be closed and private session cookies, auth sessions, and site permissions will be cleared."
                     } else {
                         "All standard tabs will be closed. You can restore recently closed tabs from Library."
                     }
@@ -257,6 +259,15 @@ fun TabManagerScreen(
                 }
             }
         )
+    }
+    }
+
+    if (viewingPrivate) {
+        VeyraBrowserTheme(isPrivate = true) {
+            renderContent()
+        }
+    } else {
+        renderContent()
     }
 }
 

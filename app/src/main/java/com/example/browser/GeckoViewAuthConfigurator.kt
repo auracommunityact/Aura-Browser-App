@@ -22,10 +22,19 @@ import java.lang.ref.WeakReference
  */
 object GeckoViewAuthConfigurator {
 
-    fun configureForAuthAndAutofill(geckoView: GeckoView, hostContext: Context) {
-        geckoView.autofillEnabled = true
+    fun configureForAuthAndAutofill(
+        geckoView: GeckoView,
+        hostContext: Context,
+        isIncognito: Boolean = false
+    ) {
+        val allowAutofill = !isIncognito
+        geckoView.autofillEnabled = allowAutofill
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            geckoView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES
+            geckoView.importantForAutofill = if (allowAutofill) {
+                View.IMPORTANT_FOR_AUTOFILL_YES
+            } else {
+                View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+            }
         }
         val activity = findActivity(hostContext)
         if (activity != null) {
