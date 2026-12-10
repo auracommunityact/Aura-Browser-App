@@ -1571,17 +1571,40 @@ class BrowserViewModel(
         )
     }
 
-    fun setPcModeInstant(enabled: Boolean) {
-        com.example.settings.PcModeStore.setPcModeEnabled(appContext, enabled)
-        tabManager.applyPcModeGlobally(enabled = enabled, reloadActiveWebTab = true)
+    fun setPcModeInstant(
+        enabled: Boolean,
+        resolvedInputMode: com.example.settings.BrowserInputMode? = null
+    ) {
+        com.example.settings.PcModeStore.setPcModeEnabledSeamlessly(
+            context = appContext,
+            enabled = enabled,
+            resolvedInputMode = resolvedInputMode
+        )
+        tabManager.applyPcModeGlobally(
+            enabled = enabled,
+            reloadActiveWebTab = false,
+            deferReloadUntilNextAttach = true
+        )
         com.example.ui.pcmode.GeckoPcModeBridge.syncWithRuntime(
             runtime = com.example.browser.GeckoRuntimeProvider.getRuntimeOrNull(),
             enabled = enabled
         )
         viewModelScope.launch {
-            settingsRepo.setPcModeEnabled(enabled)
+            runCatching {
+                if (resolvedInputMode != null && enabled) {
+                    settingsRepo.setInputMode(resolvedInputMode)
+                } else {
+                    settingsRepo.setPcModeEnabled(enabled)
+                }
+            }.onFailure { err ->
+                com.example.ui.pcmode.PcModeCrashLogger.logError(
+                    phase = "datastore_persist_pc_mode",
+                    message = "Failed persisting PC Mode preference to DataStore",
+                    throwable = err
+                )
+            }
         }
-        showMessage(if (enabled) "Windows 12 PC Mode enabled" else "Switched to Mobile Mode")
+        showMessage(if (enabled) "PC Mode enabled" else "Switched to Mobile Mode")
     }
 
     fun togglePcSpeedBoost() {
@@ -1641,14 +1664,26 @@ class BrowserViewModel(
         val willBePcEnabled = mode.requiresPcMode
         com.example.settings.PcModeStore.setInputMode(appContext, mode)
         if (wasPcEnabled != willBePcEnabled) {
-            tabManager.applyPcModeGlobally(enabled = willBePcEnabled, reloadActiveWebTab = true)
+            tabManager.applyPcModeGlobally(
+                enabled = willBePcEnabled,
+                reloadActiveWebTab = false,
+                deferReloadUntilNextAttach = true
+            )
             com.example.ui.pcmode.GeckoPcModeBridge.syncWithRuntime(
                 runtime = com.example.browser.GeckoRuntimeProvider.getRuntimeOrNull(),
                 enabled = willBePcEnabled
             )
         }
         viewModelScope.launch {
-            settingsRepo.setInputMode(mode)
+            runCatching {
+                settingsRepo.setInputMode(mode)
+            }.onFailure { err ->
+                com.example.ui.pcmode.PcModeCrashLogger.logError(
+                    phase = "datastore_persist_input_mode",
+                    message = "Failed persisting BrowserInputMode to DataStore",
+                    throwable = err
+                )
+            }
         }
         showMessage("Input Mode: ${mode.label}")
     }

@@ -671,10 +671,7 @@ fun BrowserScreen(
                         }
                         Switch(
                             checked = isPcModeEnabled,
-                            onCheckedChange = { checked ->
-                                isMenuOpen = false
-                                onTogglePcMode(checked)
-                            }
+                            onCheckedChange = null
                         )
                     }
                 }

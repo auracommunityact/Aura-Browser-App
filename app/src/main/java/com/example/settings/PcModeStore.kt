@@ -235,6 +235,34 @@ object PcModeStore {
         editor.commit()
     }
 
+    /**
+     * Non-blocking seamless PC Mode state persistence used for live in-app toggles.
+     * Uses `apply()` so the main thread is never blocked by disk I/O and explicitly clears
+     * `KEY_PENDING_BOOT_SPLASH` so future configuration/resume events never replay the boot splash.
+     */
+    fun setPcModeEnabledSeamlessly(
+        context: Context,
+        enabled: Boolean,
+        resolvedInputMode: BrowserInputMode? = null
+    ) {
+        val prefs = context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val editor = prefs.edit()
+            .putBoolean(KEY_PC_MODE, enabled)
+            .putBoolean(KEY_PENDING_BOOT_SPLASH, false)
+        if (!enabled) {
+            editor.putString(KEY_INPUT_MODE, BrowserInputMode.TOUCH_MOBILE.storageKey)
+        } else {
+            val targetInput = resolvedInputMode?.takeIf { it.requiresPcMode } ?: run {
+                val current = BrowserInputMode.fromRawOrNull(prefs.getString(KEY_INPUT_MODE, null))
+                if (current != null && current.requiresPcMode) current else getLastPcInputMode(context)
+            }
+            editor.putString(KEY_INPUT_MODE, targetInput.storageKey)
+            editor.putString(KEY_LAST_PC_INPUT_MODE, targetInput.storageKey)
+        }
+        editor.apply()
+    }
+
     fun getInputMode(context: Context): BrowserInputMode {
         val prefs = context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -263,6 +291,7 @@ object PcModeStore {
         val editor = prefs.edit()
             .putString(KEY_INPUT_MODE, mode.storageKey)
             .putBoolean(KEY_PC_MODE, mode.requiresPcMode)
+            .putBoolean(KEY_PENDING_BOOT_SPLASH, false)
         if (mode.requiresPcMode) {
             editor.putString(KEY_LAST_PC_INPUT_MODE, mode.storageKey)
             val compatiblePointer = mode.toCompatiblePointerMode()
@@ -271,7 +300,7 @@ object PcModeStore {
                 editor.putString(KEY_LAST_VIRTUAL_POINTER_MODE, compatiblePointer.storageKey)
             }
         }
-        editor.commit()
+        editor.apply()
     }
 
     fun getTouchpadSettings(context: Context): TouchpadSettings {

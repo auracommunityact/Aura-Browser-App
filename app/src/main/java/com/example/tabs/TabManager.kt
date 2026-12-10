@@ -378,6 +378,8 @@ class TabManager(
         }
     }
 
+    private val deferredModeReloadTabIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
     fun registerActiveGeckoView(geckoView: GeckoView?) {
         activeGeckoViewRef = geckoView?.let { WeakReference(it) }
     }
@@ -393,26 +395,90 @@ class TabManager(
         return try {
             val previousOwner = sessionViewOwners[tabId]?.get()
             if (previousOwner != null && previousOwner !== geckoView && previousOwner.session === session) {
-                runCatching { previousOwner.releaseSession() }
+                runCatching { previousOwner.releaseSession() }.onFailure { err ->
+                    com.example.ui.pcmode.PcModeCrashLogger.logWarning(
+                        phase = "geckoview_release_prev_owner",
+                        message = "Error releasing previous GeckoView owner during handoff",
+                        throwable = err
+                    )
+                }
             }
             if (previousActiveView != null &&
                 previousActiveView !== geckoView &&
                 previousActiveView !== previousOwner &&
                 previousActiveView.session === session
             ) {
-                runCatching { previousActiveView.releaseSession() }
+                runCatching { previousActiveView.releaseSession() }.onFailure { err ->
+                    com.example.ui.pcmode.PcModeCrashLogger.logWarning(
+                        phase = "geckoview_release_prev_active",
+                        message = "Error releasing previous active GeckoView during handoff",
+                        throwable = err
+                    )
+                }
             }
             if (geckoView.session !== session) {
                 if (geckoView.session != null) {
-                    runCatching { geckoView.releaseSession() }
+                    runCatching { geckoView.releaseSession() }.onFailure { err ->
+                        com.example.ui.pcmode.PcModeCrashLogger.logWarning(
+                            phase = "geckoview_release_target",
+                            message = "Error releasing stale session on target GeckoView",
+                            throwable = err
+                        )
+                    }
                 }
                 geckoView.setSession(session)
             }
             sessionViewOwners[tabId] = WeakReference(geckoView)
-            runCatching { session.setActive(true) }
+            runCatching { session.setActive(true) }.onFailure { err ->
+                com.example.ui.pcmode.PcModeCrashLogger.logWarning(
+                    phase = "geckoview_set_active",
+                    message = "Unable to activate GeckoSession after surface attach",
+                    throwable = err
+                )
+            }
+
+            // If a seamless Mobile <-> PC Mode switch deferred a desktop/mobile UA refresh until
+            // the new GeckoView surface was cleanly bound, execute it safely on the next UI frame.
+            if (deferredModeReloadTabIds.remove(tabId)) {
+                val pcEnabled = currentPreferences.pcModeEnabled
+                mainHandler.post {
+                    val liveSession = sessions[tabId]
+                    val currentOwner = sessionViewOwners[tabId]?.get()
+                    val tab = _tabs.value.firstOrNull { it.id == tabId }
+                    if (liveSession != null &&
+                        liveSession.isOpen &&
+                        currentOwner === geckoView &&
+                        tab != null &&
+                        !tab.isHomePage &&
+                        tab.url.isNotBlank()
+                    ) {
+                        val rewritten = if (pcEnabled) {
+                            DesktopSpoofInjector.rewriteMobileSubdomainToDesktop(tab.url)
+                        } else null
+                        runCatching {
+                            if (rewritten != null && rewritten != tab.url) {
+                                liveSession.loadUri(rewritten)
+                            } else {
+                                liveSession.reload()
+                            }
+                        }.onFailure { reloadErr ->
+                            com.example.ui.pcmode.PcModeCrashLogger.logWarning(
+                                phase = "geckoview_deferred_reload",
+                                message = "Deferred post-handoff reload failed",
+                                throwable = reloadErr
+                            )
+                        }
+                    }
+                }
+            }
             true
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to attach GeckoSession to GeckoView for tab $tabId", t)
+            com.example.ui.pcmode.PcModeCrashLogger.logError(
+                phase = "geckoview_attach_session",
+                message = "Failed to attach GeckoSession to GeckoView surface",
+                throwable = t
+            )
             WebAuthDiagnostics.logAuthError("GeckoView", "Session attach failed: ${t.javaClass.simpleName}")
             updateTab(tabId) {
                 it.copy(
@@ -432,11 +498,22 @@ class TabManager(
     fun detachGeckoView(geckoView: GeckoView) {
         runOnMainThread {
             try {
-                if (geckoView.session != null) {
-                    geckoView.releaseSession()
+                // Only release if this exact GeckoView still holds a session; if a newer
+                // PcModeGeckoView/GeckoView already took ownership, releasing is a safe no-op.
+                val heldSession = geckoView.session
+                if (heldSession != null) {
+                    val isStillCurrentOwner = sessionViewOwners.values.any { it.get() === geckoView }
+                    if (isStillCurrentOwner || activeGeckoViewRef?.get() === geckoView) {
+                        geckoView.releaseSession()
+                    }
                 }
-            } catch (e: Exception) {
-                Log.w(TAG, "Error releasing GeckoView session: ${e.message}")
+            } catch (t: Throwable) {
+                Log.w(TAG, "Error releasing GeckoView session: ${t.message}", t)
+                com.example.ui.pcmode.PcModeCrashLogger.logWarning(
+                    phase = "geckoview_detach",
+                    message = "Error releasing GeckoView session during view disposal",
+                    throwable = t
+                )
             }
             val keysToRemove = sessionViewOwners.entries
                 .filter { it.value.get() === geckoView || it.value.get() == null }
@@ -475,7 +552,11 @@ class TabManager(
         }
     }
 
-    fun applyPcModeGlobally(enabled: Boolean, reloadActiveWebTab: Boolean = true) {
+    fun applyPcModeGlobally(
+        enabled: Boolean,
+        reloadActiveWebTab: Boolean = true,
+        deferReloadUntilNextAttach: Boolean = false
+    ) {
         currentPreferences = currentPreferences.copy(pcModeEnabled = enabled)
         runOnMainThread {
             GeckoRuntimeProvider.applyPreferences(currentPreferences)
@@ -484,11 +565,22 @@ class TabManager(
             sessions.values.toList().forEach { session ->
                 runCatching {
                     AuraGeckoSessionFactory.applyDesktopMode(session, targetDesktop)
+                }.onFailure { err ->
+                    com.example.ui.pcmode.PcModeCrashLogger.logWarning(
+                        phase = "apply_desktop_mode_session",
+                        message = "Failed updating desktop mode on an existing GeckoSession",
+                        throwable = err
+                    )
                 }
             }
-            if (reloadActiveWebTab) {
-                val active = getActiveTab()
-                if (active != null && !active.isHomePage && active.url.isNotBlank()) {
+            val active = getActiveTab()
+            if (active != null && !active.isHomePage && active.url.isNotBlank()) {
+                if (deferReloadUntilNextAttach) {
+                    // Wait until the destination GeckoView / PcModeGeckoView finishes attaching
+                    // so we NEVER call GeckoSession.reload() while tearing down the old surface.
+                    deferredModeReloadTabIds.add(active.id)
+                } else if (reloadActiveWebTab) {
+                    deferredModeReloadTabIds.remove(active.id)
                     val activeSession = sessions[active.id]
                     if (activeSession != null && activeSession.isOpen) {
                         val rewritten = if (enabled) {
@@ -501,6 +593,12 @@ class TabManager(
                                 // Reload preserves full session back/forward browsing history!
                                 activeSession.reload()
                             }
+                        }.onFailure { err ->
+                            com.example.ui.pcmode.PcModeCrashLogger.logWarning(
+                                phase = "apply_pc_mode_reload",
+                                message = "Failed reloading active GeckoSession on PC Mode toggle",
+                                throwable = err
+                            )
                         }
                     }
                 }

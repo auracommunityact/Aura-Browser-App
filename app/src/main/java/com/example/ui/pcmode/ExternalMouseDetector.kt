@@ -68,6 +68,12 @@ class ExternalMouseDetector(
         refreshConnectedMice()
         runCatching {
             inputManager?.registerInputDeviceListener(deviceListener, mainHandler)
+        }.onFailure { err ->
+            PcModeCrashLogger.logWarning(
+                phase = "external_mouse_register",
+                message = "Unable to register InputManager device listener; continuing without live hotplug",
+                throwable = err
+            )
         }
     }
 
@@ -76,6 +82,12 @@ class ExternalMouseDetector(
         isListening = false
         runCatching {
             inputManager?.unregisterInputDeviceListener(deviceListener)
+        }.onFailure { err ->
+            PcModeCrashLogger.logWarning(
+                phase = "external_mouse_unregister",
+                message = "Unable to unregister InputManager device listener",
+                throwable = err
+            )
         }
     }
 

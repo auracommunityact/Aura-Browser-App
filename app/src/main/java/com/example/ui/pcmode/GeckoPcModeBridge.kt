@@ -213,12 +213,20 @@ object GeckoPcModeBridge {
                         },
                         { error ->
                             extensionInstalling.set(false)
-                            Log.w(TAG, "Built-in PC Mode extension unavailable: ${error?.javaClass?.simpleName}")
+                            PcModeCrashLogger.logWarning(
+                                phase = "gecko_pcmode_ext_install",
+                                message = "Built-in PC Mode WebExtension unavailable",
+                                throwable = error
+                            )
                         }
                     )
             } catch (t: Throwable) {
                 extensionInstalling.set(false)
-                Log.w(TAG, "Failed ensuring built-in PC Mode extension: ${t.javaClass.simpleName}")
+                PcModeCrashLogger.logError(
+                    phase = "gecko_pcmode_ext_ensure",
+                    message = "Failed ensuring built-in PC Mode WebExtension",
+                    throwable = t
+                )
             }
         }
     }
@@ -242,7 +250,11 @@ object GeckoPcModeBridge {
         try {
             extension.setMessageDelegate(messageDelegate, NATIVE_APP_NAME)
         } catch (t: Throwable) {
-            Log.w(TAG, "Failed binding PC Mode WebExtension delegate: ${t.javaClass.simpleName}")
+            PcModeCrashLogger.logError(
+                phase = "gecko_pcmode_ext_delegate",
+                message = "Failed binding PC Mode WebExtension message delegate",
+                throwable = t
+            )
         }
     }
 
@@ -293,7 +305,11 @@ object GeckoPcModeBridge {
         runCatching {
             port.postMessage(payload)
         }.onFailure { err ->
-            Log.w(TAG, "Failed posting message to PC Mode extension: ${err.javaClass.simpleName}")
+            PcModeCrashLogger.logWarning(
+                phase = "gecko_pcmode_ext_post",
+                message = "Failed posting message to PC Mode extension",
+                throwable = err
+            )
         }
     }
 

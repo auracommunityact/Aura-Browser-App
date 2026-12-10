@@ -665,11 +665,15 @@ class CursorEngineController(
 
     companion object {
         fun clampPosition(candidate: Offset, widthPx: Float, heightPx: Float): Offset {
-            val maxX = (widthPx - 4f).coerceAtLeast(0f)
-            val maxY = (heightPx - 4f).coerceAtLeast(0f)
+            val safeW = if (widthPx.isFinite()) widthPx else 1280f
+            val safeH = if (heightPx.isFinite()) heightPx else 720f
+            val maxX = (safeW - 4f).coerceAtLeast(0f)
+            val maxY = (safeH - 4f).coerceAtLeast(0f)
+            val safeX = if (candidate.x.isFinite()) candidate.x else maxX / 2f
+            val safeY = if (candidate.y.isFinite()) candidate.y else maxY / 2f
             return Offset(
-                x = candidate.x.coerceIn(0f, maxX),
-                y = candidate.y.coerceIn(0f, maxY)
+                x = safeX.coerceIn(0f, maxX),
+                y = safeY.coerceIn(0f, maxY)
             )
         }
 
@@ -686,8 +690,9 @@ class CursorEngineController(
             sensitivity: Float,
             pointerSpeed: Float = PcModeStore.DEFAULT_POINTER_SPEED
         ): Offset {
+            if (!rawDelta.x.isFinite() || !rawDelta.y.isFinite()) return Offset.Zero
             val dist = hypot(rawDelta.x, rawDelta.y)
-            if (dist <= 0.0001f) return Offset.Zero
+            if (!dist.isFinite() || dist <= 0.0001f) return Offset.Zero
             val safeDt = dtMs.coerceIn(4L, 64L).toFloat()
             val velocityPxPerMs = dist / safeDt
             val accelMultiplier = when {
@@ -695,8 +700,16 @@ class CursorEngineController(
                 velocityPxPerMs < 0.55f -> 0.78f + ((velocityPxPerMs - 0.12f) / 0.43f) * 0.52f
                 else -> (1.30f + (velocityPxPerMs - 0.55f) * 0.85f).coerceAtMost(2.65f)
             }
-            val safeSensitivity = sensitivity.coerceIn(PcModeStore.MIN_SENSITIVITY, PcModeStore.MAX_SENSITIVITY)
-            val safeSpeed = pointerSpeed.coerceIn(PcModeStore.MIN_POINTER_SPEED, PcModeStore.MAX_POINTER_SPEED)
+            val safeSensitivity = if (sensitivity.isFinite()) {
+                sensitivity.coerceIn(PcModeStore.MIN_SENSITIVITY, PcModeStore.MAX_SENSITIVITY)
+            } else {
+                PcModeStore.DEFAULT_SENSITIVITY
+            }
+            val safeSpeed = if (pointerSpeed.isFinite()) {
+                pointerSpeed.coerceIn(PcModeStore.MIN_POINTER_SPEED, PcModeStore.MAX_POINTER_SPEED)
+            } else {
+                PcModeStore.DEFAULT_POINTER_SPEED
+            }
             val factor = safeSensitivity * safeSpeed * accelMultiplier
             return Offset(rawDelta.x * factor, rawDelta.y * factor)
         }

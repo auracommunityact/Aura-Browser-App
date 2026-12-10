@@ -240,7 +240,9 @@ fun UbuntuDesktopShell(
     onOpenGhostControlCenter: () -> Unit = {},
     onExecuteGhostPanic: () -> Unit = {},
     onOpenPrivateStorage: () -> Unit = {},
-    onSavePageToPrivateStorage: () -> Unit = {}
+    onSavePageToPrivateStorage: () -> Unit = {},
+    onFullScreenTouchpadActiveChanged: (Boolean) -> Unit = {},
+    onPcModeFatalError: (phase: String, Throwable) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -250,7 +252,7 @@ fun UbuntuDesktopShell(
     val haptic = LocalHapticFeedback.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    val hostActivity = remember(context) { context.findHostActivity() }
+    val hostActivity = remember(context) { PcModeActivationManager.findValidHostActivity(context) }
 
     var isHamburgerMenuOpen by remember { mutableStateOf(false) }
     var isFloatingBallMenuOpen by remember { mutableStateOf(false) }
@@ -365,16 +367,38 @@ fun UbuntuDesktopShell(
         isUrlLongPressSheetOpen
 
     fun hideSoftKeyboardStrictly() {
-        softwareKeyboardController?.hide()
-        val window = hostActivity?.window
-        if (window != null) {
+        runCatching { softwareKeyboardController?.hide() }.onFailure { err ->
+            PcModeCrashLogger.logWarning(
+                phase = "ime_controller_hide",
+                message = "SoftwareKeyboardController.hide() failed",
+                throwable = err
+            )
+        }
+        val liveActivity = PcModeActivationManager.findValidHostActivity(context)
+        val window = liveActivity?.window
+        if (window != null && rootView.isAttachedToWindow) {
             runCatching {
                 WindowCompat.getInsetsController(window, rootView)
                     .hide(WindowInsetsCompat.Type.ime())
+            }.onFailure { err ->
+                PcModeCrashLogger.logWarning(
+                    phase = "ime_insets_hide",
+                    message = "WindowInsetsController.hide(ime) failed",
+                    throwable = err
+                )
             }
         }
-        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-        runCatching { imm?.hideSoftInputFromWindow(rootView.windowToken, 0) }
+        val token = rootView.windowToken
+        if (token != null) {
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            runCatching { imm?.hideSoftInputFromWindow(token, 0) }.onFailure { err ->
+                PcModeCrashLogger.logWarning(
+                    phase = "imm_hide_soft_input",
+                    message = "InputMethodManager.hideSoftInputFromWindow failed",
+                    throwable = err
+                )
+            }
+        }
     }
 
     fun releaseModifierKeyEvents(
@@ -480,13 +504,22 @@ fun UbuntuDesktopShell(
 
     // Permanent ZERO System Keyboard (IME) enforcement + WebExtension PC Mode bridge sync
     DisposableEffect(hostActivity) {
-        val window = hostActivity?.window
+        val liveActivity = hostActivity?.takeIf { !it.isFinishing && !it.isDestroyed }
+        val window = liveActivity?.window
         val previousSoftInputMode = runCatching { window?.attributes?.softInputMode }.getOrNull()
-        runCatching {
-            window?.setSoftInputMode(
-                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
-                    WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
-            )
+        if (window != null) {
+            runCatching {
+                window.setSoftInputMode(
+                    WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
+                        WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+                )
+            }.onFailure { err ->
+                PcModeCrashLogger.logWarning(
+                    phase = "window_soft_input_mode",
+                    message = "Failed setting SOFT_INPUT_STATE_ALWAYS_HIDDEN on PC Mode window",
+                    throwable = err
+                )
+            }
         }
         hideSoftKeyboardStrictly()
         GeckoPcModeBridge.onWebClipboardCopy = { copied ->
@@ -506,8 +539,16 @@ fun UbuntuDesktopShell(
                 enabled = false,
                 isKeyboardUnlocked = false
             )
-            if (window != null && previousSoftInputMode != null) {
-                runCatching { window.setSoftInputMode(previousSoftInputMode) }
+            val restoreActivity = hostActivity?.takeIf { !it.isFinishing && !it.isDestroyed }
+            val restoreWindow = restoreActivity?.window
+            if (restoreWindow != null && previousSoftInputMode != null) {
+                runCatching { restoreWindow.setSoftInputMode(previousSoftInputMode) }.onFailure { err ->
+                    PcModeCrashLogger.logWarning(
+                        phase = "window_soft_input_restore",
+                        message = "Failed restoring softInputMode when leaving PC Mode",
+                        throwable = err
+                    )
+                }
             }
         }
     }
@@ -588,8 +629,10 @@ fun UbuntuDesktopShell(
 
     val routingPolicy = inputCoordinator.currentPolicy()
     val isFullScreenTouchpadActive = routingPolicy.showFullScreenVirtualTouchpad
+    val latestOnFullScreenTouchpadChanged by rememberUpdatedState(onFullScreenTouchpadActiveChanged)
 
     LaunchedEffect(isFullScreenTouchpadActive, inputMode) {
+        latestOnFullScreenTouchpadChanged(isFullScreenTouchpadActive)
         if (!isFullScreenTouchpadActive) {
             inputCoordinator.handlePointerCancel(cursorEngine)
         }
@@ -597,6 +640,7 @@ fun UbuntuDesktopShell(
 
     DisposableEffect(cursorEngine) {
         onDispose {
+            latestOnFullScreenTouchpadChanged(false)
             cursorEngine.cancelDrag()
             cursorEngine.endContinuousScroll()
         }
@@ -1214,66 +1258,106 @@ fun UbuntuDesktopShell(
                                                 .fillMaxSize()
                                                 .testTag("pc_mode_geckoview_surface"),
                                             factory = { ctx ->
-                                                PcModeGeckoView(ctx).also { gv ->
+                                                try {
+                                                    PcModeGeckoView(ctx).also { gv ->
+                                                        val policy = inputCoordinator.currentPolicy()
+                                                        gv.suppressSystemIme = policy.suppressSystemIme
+                                                        gv.allowPinchZoom = policy.allowNativePinchZoomOnWebpage
+                                                        gv.allowDirectTouchLongPress = policy.allowDirectTouchOnWebpage
+                                                        gv.setOnTouchListener { _, ev ->
+                                                            if (ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                                                                inputCoordinator.handlePointerCancel(cursorEngine)
+                                                                return@setOnTouchListener false
+                                                            }
+                                                            !inputCoordinator.shouldPassMotionEventNativelyToGecko(ev, ev.eventTime)
+                                                        }
+                                                        gv.setOnGenericMotionListener { _, ev ->
+                                                            if (ExternalMouseDetector.isPhysicalMouseMotionEvent(ev)) {
+                                                                inputCoordinator.onPhysicalMouseEventObserved(ev.eventTime)
+                                                                // Always pass physical USB/Bluetooth mouse hover, scroll wheel & Ctrl+Wheel natively!
+                                                                false
+                                                            } else {
+                                                                !SyntheticPointerDispatch.isActive &&
+                                                                    ev.action == MotionEvent.ACTION_SCROLL &&
+                                                                    (ev.metaState and (KeyEvent.META_CTRL_ON or KeyEvent.META_META_ON)) != 0
+                                                            }
+                                                        }
+                                                        GeckoViewAuthConfigurator.configureForAuthAndAutofill(
+                                                            geckoView = gv,
+                                                            hostContext = ctx,
+                                                            isIncognito = currentTab.isIncognito
+                                                        )
+                                                        gv.tag = currentTab.id
+                                                        onAttachGeckoView(currentTab.id, gv)
+                                                        mainHandler.post {
+                                                            if (attachedGeckoView !== gv) {
+                                                                attachedGeckoView = gv
+                                                            }
+                                                        }
+                                                    }
+                                                } catch (t: Throwable) {
+                                                    PcModeCrashLogger.logError(
+                                                        phase = "pc_geckoview_factory",
+                                                        message = "Failed constructing or attaching PcModeGeckoView",
+                                                        throwable = t
+                                                    )
+                                                    mainHandler.post {
+                                                        onPcModeFatalError("pc_geckoview_factory", t)
+                                                    }
+                                                    android.view.View(ctx)
+                                                }
+                                            },
+                                            update = { view ->
+                                                val gv = view as? PcModeGeckoView ?: return@AndroidView
+                                                try {
                                                     val policy = inputCoordinator.currentPolicy()
                                                     gv.suppressSystemIme = policy.suppressSystemIme
                                                     gv.allowPinchZoom = policy.allowNativePinchZoomOnWebpage
                                                     gv.allowDirectTouchLongPress = policy.allowDirectTouchOnWebpage
-                                                    gv.setOnTouchListener { _, ev ->
-                                                        if (ev.actionMasked == MotionEvent.ACTION_CANCEL) {
-                                                            inputCoordinator.handlePointerCancel(cursorEngine)
-                                                            return@setOnTouchListener false
-                                                        }
-                                                        !inputCoordinator.shouldPassMotionEventNativelyToGecko(ev, ev.eventTime)
-                                                    }
-                                                    gv.setOnGenericMotionListener { _, ev ->
-                                                        if (ExternalMouseDetector.isPhysicalMouseMotionEvent(ev)) {
-                                                            inputCoordinator.onPhysicalMouseEventObserved(ev.eventTime)
-                                                            // Always pass physical USB/Bluetooth mouse hover, scroll wheel & Ctrl+Wheel natively!
-                                                            false
-                                                        } else {
-                                                            !SyntheticPointerDispatch.isActive &&
-                                                                ev.action == MotionEvent.ACTION_SCROLL &&
-                                                                (ev.metaState and (KeyEvent.META_CTRL_ON or KeyEvent.META_META_ON)) != 0
-                                                        }
-                                                    }
                                                     GeckoViewAuthConfigurator.configureForAuthAndAutofill(
                                                         geckoView = gv,
-                                                        hostContext = ctx,
+                                                        hostContext = context,
                                                         isIncognito = currentTab.isIncognito
                                                     )
-                                                    gv.tag = currentTab.id
-                                                    onAttachGeckoView(currentTab.id, gv)
                                                     if (attachedGeckoView !== gv) {
-                                                        attachedGeckoView = gv
+                                                        mainHandler.post {
+                                                            if (attachedGeckoView !== gv) {
+                                                                attachedGeckoView = gv
+                                                            }
+                                                        }
                                                     }
+                                                    if (gv.tag != currentTab.id || gv.session == null) {
+                                                        gv.tag = currentTab.id
+                                                        onAttachGeckoView(currentTab.id, gv)
+                                                    }
+                                                } catch (t: Throwable) {
+                                                    PcModeCrashLogger.logError(
+                                                        phase = "pc_geckoview_update",
+                                                        message = "Failed updating PcModeGeckoView surface",
+                                                        throwable = t
+                                                    )
                                                 }
                                             },
-                                            update = { gv ->
-                                                val policy = inputCoordinator.currentPolicy()
-                                                gv.suppressSystemIme = policy.suppressSystemIme
-                                                gv.allowPinchZoom = policy.allowNativePinchZoomOnWebpage
-                                                gv.allowDirectTouchLongPress = policy.allowDirectTouchOnWebpage
-                                                GeckoViewAuthConfigurator.configureForAuthAndAutofill(
-                                                    geckoView = gv,
-                                                    hostContext = context,
-                                                    isIncognito = currentTab.isIncognito
-                                                )
-                                                if (attachedGeckoView !== gv) {
-                                                    attachedGeckoView = gv
+                                            onRelease = { view ->
+                                                val gv = view as? PcModeGeckoView ?: return@AndroidView
+                                                runCatching {
+                                                    gv.setOnTouchListener(null)
+                                                    gv.setOnGenericMotionListener(null)
+                                                    gv.tag = null
+                                                    if (attachedGeckoView === gv) {
+                                                        mainHandler.post {
+                                                            if (attachedGeckoView === gv) attachedGeckoView = null
+                                                        }
+                                                    }
+                                                    GeckoViewAuthConfigurator.clearActivityContextDelegate(gv)
+                                                    onDetachGeckoView(gv)
+                                                }.onFailure { err ->
+                                                    PcModeCrashLogger.logWarning(
+                                                        phase = "pc_geckoview_release",
+                                                        message = "Error releasing PcModeGeckoView during teardown",
+                                                        throwable = err
+                                                    )
                                                 }
-                                                if (gv.tag != currentTab.id || gv.session == null) {
-                                                    gv.tag = currentTab.id
-                                                    onAttachGeckoView(currentTab.id, gv)
-                                                }
-                                            },
-                                            onRelease = { gv ->
-                                                gv.setOnTouchListener(null)
-                                                gv.setOnGenericMotionListener(null)
-                                                gv.tag = null
-                                                if (attachedGeckoView === gv) attachedGeckoView = null
-                                                GeckoViewAuthConfigurator.clearActivityContextDelegate(gv)
-                                                onDetachGeckoView(gv)
                                             }
                                         )
 

@@ -509,29 +509,39 @@ fun FullScreenVirtualTouchpadOverlay(
     // Unlock both Portrait & Landscape orientations while Full-Screen Touchpad is active,
     // keep immersive system bars hidden, and restore exact previous orientation on exit.
     DisposableEffect(hostActivity, rootView) {
-        val previousOrientation = runCatching { hostActivity?.requestedOrientation }.getOrNull()
-        if (hostActivity != null && !hostActivity.isFinishing && !hostActivity.isDestroyed) {
-            runCatching {
-                hostActivity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
-            }
-            hostActivity.window?.let { win ->
-                runCatching {
-                    val controller = WindowCompat.getInsetsController(win, win.decorView)
-                    controller.systemBarsBehavior =
-                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                    controller.hide(WindowInsetsCompat.Type.systemBars())
-                }
-            }
+        val liveActivity = PcModeActivationManager.findValidHostActivity(context) ?: hostActivity
+        val caps = PcModeActivationManager.inspectCapabilities(liveActivity, context)
+        val previousOrientation = runCatching { liveActivity?.requestedOrientation }.getOrNull()
+        if (liveActivity != null && !liveActivity.isFinishing && !liveActivity.isDestroyed) {
+            PcModeActivationManager.applySystemWindowState(
+                activity = liveActivity,
+                pcModeEnabled = true,
+                fullScreenTouchpadActive = true,
+                capabilities = caps
+            )
         }
         onDispose {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                runCatching { rootView.systemGestureExclusionRects = emptyList() }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && rootView.isAttachedToWindow) {
+                runCatching { rootView.systemGestureExclusionRects = emptyList() }.onFailure { err ->
+                    PcModeCrashLogger.logWarning(
+                        phase = "touchpad_clear_gesture_exclusion",
+                        message = "Failed clearing systemGestureExclusionRects on touchpad exit",
+                        throwable = err
+                    )
+                }
             }
-            if (hostActivity != null && previousOrientation != null &&
-                !hostActivity.isFinishing && !hostActivity.isDestroyed
+            val restoreActivity = PcModeActivationManager.findValidHostActivity(context)
+            if (restoreActivity != null && previousOrientation != null &&
+                PcModeActivationManager.inspectCapabilities(restoreActivity, context).canRequestOrientationLock
             ) {
                 runCatching {
-                    hostActivity.requestedOrientation = previousOrientation
+                    restoreActivity.requestedOrientation = previousOrientation
+                }.onFailure { err ->
+                    PcModeCrashLogger.logWarning(
+                        phase = "touchpad_restore_orientation",
+                        message = "Failed restoring orientation after touchpad exit",
+                        throwable = err
+                    )
                 }
             }
         }
@@ -625,20 +635,35 @@ fun FullScreenVirtualTouchpadOverlay(
             .onGloballyPositioned { coords ->
                 if (!coords.isAttached) return@onGloballyPositioned
                 // Prevent accidental Android edge-back gestures within Android's permitted 200dp edge cap
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && rootView.isAttachedToWindow) {
                     val w = coords.size.width
                     val h = coords.size.height
-                    if (w > 0 && h > 0 && (w != lastExclusionW || h != lastExclusionH)) {
+                    if (w >= 8 && h >= 8 && (w != lastExclusionW || h != lastExclusionH)) {
                         lastExclusionW = w
                         lastExclusionH = h
-                        val exclH = minOf(h, maxAndroidEdgeExclusionHeightPx)
-                        val topY = ((h - exclH) / 2).coerceAtLeast(0)
-                        val bottomY = (topY + exclH).coerceAtMost(h)
-                        runCatching {
-                            rootView.systemGestureExclusionRects = listOf(
-                                AndroidRect(0, topY, edgeStripWidthPx.coerceAtMost(w / 4), bottomY),
-                                AndroidRect((w - edgeStripWidthPx).coerceAtLeast(w * 3 / 4), topY, w, bottomY)
-                            )
+                        val exclH = minOf(h, maxAndroidEdgeExclusionHeightPx).coerceAtLeast(1)
+                        val topY = ((h - exclH) / 2).coerceIn(0, h - 1)
+                        val bottomY = (topY + exclH).coerceIn(topY + 1, h)
+                        val leftRight = edgeStripWidthPx.coerceIn(1, (w / 4).coerceAtLeast(1))
+                        val rightLeft = (w - edgeStripWidthPx).coerceIn((w * 3 / 4).coerceAtMost(w - 1), w - 1)
+                        val rects = buildList {
+                            if (leftRight > 0 && bottomY > topY) {
+                                add(AndroidRect(0, topY, leftRight, bottomY))
+                            }
+                            if (w > rightLeft && bottomY > topY) {
+                                add(AndroidRect(rightLeft, topY, w, bottomY))
+                            }
+                        }
+                        if (rects.isNotEmpty()) {
+                            runCatching {
+                                rootView.systemGestureExclusionRects = rects
+                            }.onFailure { err ->
+                                PcModeCrashLogger.logWarning(
+                                    phase = "touchpad_gesture_exclusion",
+                                    message = "Failed setting systemGestureExclusionRects for w=$w h=$h",
+                                    throwable = err
+                                )
+                            }
                         }
                     }
                 }

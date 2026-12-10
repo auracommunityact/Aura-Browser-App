@@ -5,8 +5,8 @@ import android.app.Activity
 import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
@@ -87,6 +87,9 @@ import com.example.ui.notifications.NotificationCenterScreen
 import com.example.ui.notifications.NotificationSettingsScreen
 import com.example.ui.onboarding.VeyraOnboardingScreen
 import com.example.ui.pcmode.DesktopWindowClosePolicy
+import com.example.ui.pcmode.PcModeActivationManager
+import com.example.ui.pcmode.PcModeCrashLogger
+import com.example.ui.pcmode.PcModeLogContext
 import com.example.ui.pcmode.PcModeRelaunchDialog
 import com.example.ui.pcmode.UbuntuBootSplashScreen
 import com.example.ui.pcmode.UbuntuDesktopShell
@@ -111,6 +114,7 @@ import java.util.Locale
 class MainActivity : FragmentActivity() {
 
     private var activeViewModel: BrowserViewModel? = null
+    private val pcModeActivationManager = PcModeActivationManager()
     private var pcModeHardwareKeyHandler: ((KeyEvent) -> Boolean)? = null
     private var mobileHardwareKeyHandler: ((KeyEvent) -> Boolean)? = null
     private val pendingNotificationUrl = MutableStateFlow<String?>(null)
@@ -182,6 +186,7 @@ class MainActivity : FragmentActivity() {
             VeyraBrowserApp(
                 initialPcMode = initialPcMode,
                 playUbuntuBootSplash = playUbuntuBootSplash,
+                pcModeActivationManager = pcModeActivationManager,
                 pendingNotificationUrl = notifUrl,
                 onConsumeNotificationUrl = { pendingNotificationUrl.value = null },
                 pendingOAuthCallbackUri = oauthCallback,
@@ -212,29 +217,27 @@ class MainActivity : FragmentActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val pcActive = PcModeStore.isPcModeEnabled(this)
+        PcModeCrashLogger.logInfo(
+            phase = "activity_config_changed",
+            message = "Configuration changed (orientation=${newConfig.orientation}, sw=${newConfig.smallestScreenWidthDp}dp, pcMode=$pcActive, touchpadOverride=${pcModeActivationManager.isFullScreenTouchpadOrientationOverrideActive})",
+            logContext = PcModeLogContext.from(
+                context = this,
+                isMultiWindow = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) isInMultiWindowMode else false,
+                activeTabCount = activeViewModel?.tabs?.value?.size ?: 0
+            )
+        )
+        applyPcModeSystemWindowState(pcActive)
+    }
+
     private fun applyPcModeSystemWindowState(enabled: Boolean) {
-        if (isFinishing || isDestroyed) return
-        val targetOrientation = if (enabled) {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        } else {
-            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        }
-        runCatching {
-            if (requestedOrientation != targetOrientation) {
-                requestedOrientation = targetOrientation
-            }
-        }
-        runCatching {
-            val decor = window?.decorView ?: return@runCatching
-            val controller = WindowCompat.getInsetsController(window, decor)
-            if (enabled) {
-                controller.systemBarsBehavior =
-                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                controller.hide(WindowInsetsCompat.Type.systemBars())
-            } else {
-                controller.show(WindowInsetsCompat.Type.systemBars())
-            }
-        }
+        PcModeActivationManager.applySystemWindowState(
+            activity = this,
+            pcModeEnabled = enabled,
+            fullScreenTouchpadActive = pcModeActivationManager.isFullScreenTouchpadOrientationOverrideActive
+        )
     }
 
     private fun scheduleFirstLaunchPromptsIfNeeded() {
@@ -395,6 +398,7 @@ class MainActivity : FragmentActivity() {
 private fun VeyraBrowserApp(
     initialPcMode: Boolean,
     playUbuntuBootSplash: Boolean,
+    pcModeActivationManager: PcModeActivationManager,
     pendingNotificationUrl: String?,
     onConsumeNotificationUrl: () -> Unit,
     pendingOAuthCallbackUri: Uri?,
@@ -496,7 +500,16 @@ private fun VeyraBrowserApp(
     var splashDone by remember { mutableStateOf(false) }
     var pendingPcModeRelaunchTarget by remember { mutableStateOf<Boolean?>(null) }
     var isPcModeSession by remember { mutableStateOf(initialPcMode) }
+    var activePcInputModeOverride by remember { mutableStateOf<BrowserInputMode?>(null) }
     val consumedMobileShortcutKeys = remember { mutableSetOf<Int>() }
+
+    LaunchedEffect(preferences.pcModeEnabled, preferences.inputMode, isPcModeSession) {
+        if (!isPcModeSession) {
+            activePcInputModeOverride = null
+        } else if (preferences.pcModeEnabled && preferences.inputMode.requiresPcMode) {
+            activePcInputModeOverride = null
+        }
+    }
 
     LaunchedEffect(isPcModeSession) {
         onApplyPcModeWindowState(isPcModeSession)
@@ -568,7 +581,7 @@ private fun VeyraBrowserApp(
                     true
                 }
                 VeyraShortcutAction.CLOSE_WINDOW_SAFE -> {
-                    val host = context as? Activity
+                    val host = PcModeActivationManager.findValidHostActivity(context)
                     if (DesktopWindowClosePolicy.canSafelyCloseActivity(host)) {
                         host?.finishAndRemoveTask()
                     } else {
@@ -600,22 +613,90 @@ private fun VeyraBrowserApp(
         }
     }
 
+    fun fallbackToMobileBrowserSafely(userMessage: String) {
+        activePcInputModeOverride = null
+        pcModeActivationManager.setFullScreenTouchpadOrientationOverride(false)
+        isPcModeSession = false
+        onApplyPcModeWindowState(false)
+        viewModel.showMessage(userMessage)
+    }
+
     fun switchPcModeSeamlessly(targetEnabled: Boolean) {
         pendingPcModeRelaunchTarget = null
-        if (targetEnabled == isPcModeSession) return
-        isPcModeSession = targetEnabled
-        viewModel.setPcModeInstant(targetEnabled)
-        viewModel.returnToMainView()
+        pcModeActivationManager.executeTransition(
+            context = context,
+            targetEnabled = targetEnabled,
+            currentPcModeActive = isPcModeSession,
+            requestedInputMode = null,
+            activeTabId = activeTab?.id,
+            activeTabIsHomePage = activeTab?.isHomePage ?: true,
+            tabCount = tabs.size,
+            currentDestination = destination,
+            onPersistAndSyncEngine = { enabled, resolvedInputMode ->
+                viewModel.setPcModeInstant(enabled, resolvedInputMode)
+            },
+            onApplyWindowState = { act, enabled, caps ->
+                PcModeActivationManager.applySystemWindowState(
+                    activity = act,
+                    pcModeEnabled = enabled,
+                    fullScreenTouchpadActive = pcModeActivationManager.isFullScreenTouchpadOrientationOverrideActive,
+                    capabilities = caps
+                )
+            },
+            onCommitUiState = { enabled, resolvedInputMode ->
+                activePcInputModeOverride = if (enabled) resolvedInputMode else null
+                isPcModeSession = enabled
+                viewModel.returnToMainView()
+            },
+            onFallbackToMobileUi = ::fallbackToMobileBrowserSafely
+        )
     }
 
     fun selectBrowserInputMode(mode: BrowserInputMode) {
         pendingPcModeRelaunchTarget = null
         val targetPc = mode.requiresPcMode
-        viewModel.selectInputMode(mode)
-        if (isPcModeSession != targetPc) {
-            isPcModeSession = targetPc
-            viewModel.returnToMainView()
+        if (isPcModeSession == targetPc) {
+            runCatching {
+                activePcInputModeOverride = if (targetPc) mode else null
+                viewModel.selectInputMode(mode)
+            }.onFailure { err ->
+                pcModeActivationManager.reportRuntimeFailureAndFallback(
+                    context = context,
+                    phase = "select_input_mode",
+                    throwable = err,
+                    tabCount = tabs.size,
+                    onFallbackToMobileUi = ::fallbackToMobileBrowserSafely
+                )
+            }
+            return
         }
+        pcModeActivationManager.executeTransition(
+            context = context,
+            targetEnabled = targetPc,
+            currentPcModeActive = isPcModeSession,
+            requestedInputMode = mode,
+            activeTabId = activeTab?.id,
+            activeTabIsHomePage = activeTab?.isHomePage ?: true,
+            tabCount = tabs.size,
+            currentDestination = destination,
+            onPersistAndSyncEngine = { _, resolvedMode ->
+                viewModel.selectInputMode(resolvedMode)
+            },
+            onApplyWindowState = { act, enabled, caps ->
+                PcModeActivationManager.applySystemWindowState(
+                    activity = act,
+                    pcModeEnabled = enabled,
+                    fullScreenTouchpadActive = pcModeActivationManager.isFullScreenTouchpadOrientationOverrideActive,
+                    capabilities = caps
+                )
+            },
+            onCommitUiState = { enabled, resolvedMode ->
+                activePcInputModeOverride = if (enabled) resolvedMode else null
+                isPcModeSession = enabled
+                viewModel.returnToMainView()
+            },
+            onFallbackToMobileUi = ::fallbackToMobileBrowserSafely
+        )
     }
 
     fun requestPcModeToggle(targetEnabled: Boolean) {
@@ -833,7 +914,7 @@ private fun VeyraBrowserApp(
 
     val isPrivateActive = activeTab?.isIncognito == true
     val incognitoTabCount = remember(tabs) { tabs.count { it.isIncognito } }
-    val hostWindow = (context as? Activity)?.window
+    val hostWindow = PcModeActivationManager.findValidHostActivity(context)?.window
 
     val shouldSecureWindow = (isPrivateActive && (ghostSecurityConfig.flagSecureEnabled || ghostSecurityConfig.hideFromRecents)) ||
         destination == AuraDestination.PrivateStorage ||
@@ -876,10 +957,17 @@ private fun VeyraBrowserApp(
                     Box(modifier = Modifier.fillMaxSize()) {
                         val dest = destination
                         if (isPcModeSession && (dest == AuraDestination.Home || dest == AuraDestination.Browser)) {
+                            val effectivePcInputMode = activePcInputModeOverride
+                                ?.takeIf { it.requiresPcMode }
+                                ?: preferences.inputMode.takeIf { it.requiresPcMode }
+                                ?: PcModeStore.getLastPcInputMode(context)
                             UbuntuDesktopShell(
                                 tabs = tabs,
                                 activeTab = activeTab,
-                                preferences = preferences,
+                                preferences = preferences.copy(
+                                    pcModeEnabled = true,
+                                    inputMode = effectivePcInputMode
+                                ),
                                 isBookmarked = isBookmarked,
                                 recentSearches = recentSearches,
                                 history = history,
@@ -894,7 +982,7 @@ private fun VeyraBrowserApp(
                                     "Off"
                                 },
                                 pointerMode = preferences.pcPointerMode,
-                                inputMode = preferences.inputMode,
+                                inputMode = effectivePcInputMode,
                                 touchpadSettings = preferences.touchpadSettings,
                                 cursorSensitivity = preferences.pcCursorSensitivity,
                                 cursorSizePx = preferences.pcCursorSizePx,
@@ -965,7 +1053,20 @@ private fun VeyraBrowserApp(
                                 onOpenGhostControlCenter = { viewModel.openGhostControlCenter() },
                                 onExecuteGhostPanic = { viewModel.executeGhostPanic() },
                                 onOpenPrivateStorage = { viewModel.openPrivateStorage() },
-                                onSavePageToPrivateStorage = { viewModel.saveActiveWebpageToPrivateStorage() }
+                                onSavePageToPrivateStorage = { viewModel.saveActiveWebpageToPrivateStorage() },
+                                onFullScreenTouchpadActiveChanged = { touchpadActive ->
+                                    pcModeActivationManager.setFullScreenTouchpadOrientationOverride(touchpadActive)
+                                    onApplyPcModeWindowState(isPcModeSession)
+                                },
+                                onPcModeFatalError = { phase, err ->
+                                    pcModeActivationManager.reportRuntimeFailureAndFallback(
+                                        context = context,
+                                        phase = phase,
+                                        throwable = err,
+                                        tabCount = tabs.size,
+                                        onFallbackToMobileUi = ::fallbackToMobileBrowserSafely
+                                    )
+                                }
                             )
                         } else when (dest) {
 
