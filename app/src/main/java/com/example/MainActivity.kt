@@ -914,14 +914,21 @@ private fun VeyraBrowserApp(
 
     val isPrivateActive = activeTab?.isIncognito == true
     val incognitoTabCount = remember(tabs) { tabs.count { it.isIncognito } }
-    val hostWindow = PcModeActivationManager.findValidHostActivity(context)?.window
+    val hostActivity = PcModeActivationManager.findValidHostActivity(context)
 
-    val shouldSecureWindow = (isPrivateActive && (ghostSecurityConfig.flagSecureEnabled || ghostSecurityConfig.hideFromRecents)) ||
+    val shouldFlagSecure = (isPrivateActive && ghostSecurityConfig.flagSecureEnabled) ||
+        destination == AuraDestination.PrivateStorage ||
+        destination == AuraDestination.GhostControlCenter
+    val shouldHideFromRecents = (isPrivateActive && ghostSecurityConfig.hideFromRecents) ||
         destination == AuraDestination.PrivateStorage ||
         destination == AuraDestination.GhostControlCenter
 
-    LaunchedEffect(hostWindow, shouldSecureWindow) {
-        IncognitoSessionPrivacy.applyWindowPrivacyFlag(hostWindow, shouldSecureWindow)
+    LaunchedEffect(hostActivity, shouldFlagSecure, shouldHideFromRecents) {
+        IncognitoSessionPrivacy.applyGhostScreenProtection(
+            activity = hostActivity,
+            flagSecure = shouldFlagSecure,
+            hideFromRecents = shouldHideFromRecents
+        )
     }
 
     VeyraBrowserTheme(
@@ -1563,6 +1570,9 @@ private fun VeyraBrowserApp(
                                                 }
                                         }
                                     },
+                                    onExportGhostDownload = { entry, uri ->
+                                        viewModel.exportGhostDownloadToUri(entry, uri)
+                                    },
                                     onPromoteGhostDownloadToPrivateStorage = { entry ->
                                         viewModel.promoteGhostDownloadToPrivateStorage(entry)
                                     },
@@ -1584,7 +1594,10 @@ private fun VeyraBrowserApp(
                                     isUnlocked = isPrivateStorageUnlocked,
                                     nodesMap = privateStorageNodes,
                                     usageSummary = privateStorageUsage,
-                                    onUnlocked = { viewModel.unlockPrivateStorage() },
+                                    onUnlocked = {
+                                        viewModel.unlockPrivateStorage()
+                                        hostActivity?.setResult(Activity.RESULT_OK)
+                                    },
                                     onLockVault = { viewModel.lockPrivateStorage() },
                                     onImportUris = { uris, targetFolderId ->
                                         viewModel.importUrisToPrivateStorage(uris, targetFolderId)
@@ -1595,14 +1608,22 @@ private fun VeyraBrowserApp(
                                     onPrepareAuthorizedIntent = { docId, forShare ->
                                         viewModel.prepareAuthorizedPrivateFileIntent(docId, forShare)
                                     },
+                                    onOpenUrlInGhostMode = { targetUrl ->
+                                        viewModel.openUrlInGhostMode(targetUrl)
+                                    },
                                     onShowMessage = { msg -> viewModel.showMessage(msg) },
                                     onBack = { viewModel.returnToMainView() }
                                 )
                             }
                         }
 
-                        // Ghost Lock Full-Screen Security Gate (preserves open Ghost web tabs without unloading)
-                        if (isPrivateActive && ghostSession.isLocked && dest != AuraDestination.PrivateStorage) {
+                        // Ghost Lock Full-Screen Security Gate (preserves open Ghost web tabs without unloading
+                        // and also protects GhostControlCenter temporary downloads/identities when locked)
+                        if (ghostSession.isActive &&
+                            ghostSession.isLocked &&
+                            (isPrivateActive || dest == AuraDestination.GhostControlCenter) &&
+                            dest != AuraDestination.PrivateStorage
+                        ) {
                             GhostSecurityLockOverlay(
                                 title = "VEYRA Ghost Mode Locked",
                                 subtitle = "Authenticate to resume your active private session without reloading pages.",
@@ -1613,7 +1634,9 @@ private fun VeyraBrowserApp(
                                 secondaryActionLabel = "Switch to Normal Mode",
                                 onAuthenticated = { viewModel.unlockGhostMode() },
                                 onGhostPanic = { viewModel.executeGhostPanic() },
-                                onSecondaryAction = { viewModel.setPrivateIncognitoMode(false) }
+                                onSecondaryAction = {
+                                    viewModel.setPrivateIncognitoMode(false)
+                                }
                             )
                         }
                     }

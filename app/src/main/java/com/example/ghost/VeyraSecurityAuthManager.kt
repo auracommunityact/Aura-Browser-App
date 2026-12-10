@@ -274,11 +274,13 @@ class VeyraSecurityAuthManager(
     fun markPrivateStorageUnlocked() {
         VaultAuthGate.markPrivateStorageUnlocked(nowMs = clock())
         _isPrivateStorageUnlocked.value = true
+        com.example.privatestorage.VeyraPrivateDocumentsProvider.notifyRootsChanged(appContext)
     }
 
     fun lockPrivateStorage() {
         VaultAuthGate.lockPrivateStorageNow()
         _isPrivateStorageUnlocked.value = false
+        com.example.privatestorage.VeyraPrivateDocumentsProvider.notifyRootsChanged(appContext)
     }
 
     fun checkPrivateStorageUnlocked(): Boolean {
@@ -305,6 +307,7 @@ class VeyraSecurityAuthManager(
         val requiresLock = hasAnyAuthenticationMethod()
         VaultAuthGate.setLockRequired(requiresLock)
         _isPrivateStorageUnlocked.value = VaultAuthGate.isPrivateStorageUnlocked(nowMs = clock())
+        com.example.privatestorage.VeyraPrivateDocumentsProvider.notifyRootsChanged(appContext)
     }
 
     private fun loadConfig(): GhostSecurityConfig {
@@ -348,5 +351,26 @@ class VeyraSecurityAuthManager(
 
         private const val BIOMETRIC_AUTHENTICATORS =
             BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.BIOMETRIC_WEAK
+
+        /**
+         * Synchronizes [VaultAuthGate] if the process cold-starts directly inside
+         * [com.example.privatestorage.VeyraPrivateDocumentsProvider] before MainActivity starts.
+         * Remains fail-closed whenever PIN or Biometric/Device Credential protection is active.
+         */
+        fun syncColdStartAuthGate(context: Context) {
+            runCatching {
+                val appCtx = context.applicationContext
+                val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val hasPin = !prefs.getString(KEY_PIN_HASH, null).isNullOrBlank() &&
+                    !prefs.getString(KEY_PIN_SALT, null).isNullOrBlank()
+                val bioEnabled = prefs.getBoolean(KEY_BIOMETRIC_ENABLED, true)
+                val manager = BiometricManager.from(appCtx)
+                val bioOrCredReady = bioEnabled && (
+                    manager.canAuthenticate(BIOMETRIC_AUTHENTICATORS) == BiometricManager.BIOMETRIC_SUCCESS ||
+                        manager.canAuthenticate(BiometricManager.Authenticators.DEVICE_CREDENTIAL) == BiometricManager.BIOMETRIC_SUCCESS
+                    )
+                VaultAuthGate.setLockRequired(hasPin || bioOrCredReady)
+            }
+        }
     }
 }

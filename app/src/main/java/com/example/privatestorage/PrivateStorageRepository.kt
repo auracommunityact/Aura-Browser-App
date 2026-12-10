@@ -399,6 +399,12 @@ class PrivateStorageRepository(
         }
     }
 
+    suspend fun copyNode(sourceDocumentId: String, targetParentId: String): Result<PrivateVaultNode> =
+        withContext(Dispatchers.IO) { copyNodeSync(sourceDocumentId, targetParentId) }
+
+    suspend fun moveNode(sourceDocumentId: String, targetParentId: String): Result<PrivateVaultNode> =
+        withContext(Dispatchers.IO) { moveNodeSync(sourceDocumentId, targetParentId) }
+
     /**
      * Permanently saves an encrypted HTML webpage snapshot from Ghost Mode (or Standard Mode)
      * into `VeyraPrivateStorage/SavedPages/`.
@@ -637,6 +643,7 @@ class PrivateStorageRepository(
         }
         _nodes.value = map.toMap()
         _usageSummary.value = computeUsageSummaryLocked(map)
+        VeyraPrivateDocumentsProvider.notifyRootsChanged(appContext)
     }
 
     private fun computeUsageSummaryLocked(map: Map<String, PrivateVaultNode>): PrivateStorageUsageSummary {

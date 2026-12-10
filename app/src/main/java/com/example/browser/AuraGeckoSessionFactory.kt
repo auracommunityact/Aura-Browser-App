@@ -62,7 +62,8 @@ interface GeckoSessionEventCallbacks {
         session: GeckoSession,
         initialUri: String,
         isIncognito: Boolean,
-        isDesktopMode: Boolean
+        isDesktopMode: Boolean,
+        ghostContextId: String? = null
     ) {}
     fun onContextMenuRequested(request: WebContextMenuRequest) {}
     fun onPromptRequested(prompt: PendingGeckoPrompt)
@@ -134,6 +135,7 @@ object AuraGeckoSessionFactory {
             popupId = null,
             isIncognito = isIncognito,
             initialDesktopMode = effectiveDesktop,
+            sessionContextId = sessionContextId,
             currentUrlProvider = { currentUrl },
             onCurrentUrlUpdated = { currentUrl = it },
             preferencesProvider = preferencesProvider,
@@ -159,6 +161,7 @@ object AuraGeckoSessionFactory {
         childTabId: String,
         isIncognito: Boolean,
         isDesktopMode: Boolean,
+        sessionContextId: String? = null,
         initialUri: String,
         preferencesProvider: () -> BrowserPreferences,
         isPopupsAllowedForOrigin: (String) -> Boolean,
@@ -172,7 +175,8 @@ object AuraGeckoSessionFactory {
         val settings = buildSessionSettings(
             isIncognito = isIncognito,
             isDesktopMode = effectiveDesktop,
-            trackingProtection = isIncognito || preferencesProvider().trackingProtectionEnabled
+            trackingProtection = isIncognito || preferencesProvider().trackingProtectionEnabled,
+            sessionContextId = sessionContextId
         )
         val childSession = GeckoSession(settings)
         var childUrl = initialUri
@@ -184,6 +188,7 @@ object AuraGeckoSessionFactory {
             popupId = null,
             isIncognito = isIncognito,
             initialDesktopMode = effectiveDesktop,
+            sessionContextId = sessionContextId,
             currentUrlProvider = { childUrl },
             onCurrentUrlUpdated = { childUrl = it },
             preferencesProvider = preferencesProvider,
@@ -206,6 +211,7 @@ object AuraGeckoSessionFactory {
         parentTabId: String,
         isIncognito: Boolean,
         isDesktopMode: Boolean,
+        sessionContextId: String? = null,
         initialUri: String,
         preferencesProvider: () -> BrowserPreferences,
         isPopupsAllowedForOrigin: (String) -> Boolean,
@@ -220,7 +226,8 @@ object AuraGeckoSessionFactory {
         val settings = buildSessionSettings(
             isIncognito = isIncognito,
             isDesktopMode = effectiveDesktop,
-            trackingProtection = isIncognito || preferencesProvider().trackingProtectionEnabled
+            trackingProtection = isIncognito || preferencesProvider().trackingProtectionEnabled,
+            sessionContextId = sessionContextId
         )
         val childSession = GeckoSession(settings)
         var popupUrl = initialUri
@@ -232,6 +239,7 @@ object AuraGeckoSessionFactory {
             popupId = popupId,
             isIncognito = isIncognito,
             initialDesktopMode = effectiveDesktop,
+            sessionContextId = sessionContextId,
             currentUrlProvider = { popupUrl },
             onCurrentUrlUpdated = { popupUrl = it },
             preferencesProvider = preferencesProvider,
@@ -273,6 +281,7 @@ object AuraGeckoSessionFactory {
         popupId: String?,
         isIncognito: Boolean,
         initialDesktopMode: Boolean,
+        sessionContextId: String? = null,
         currentUrlProvider: () -> String,
         onCurrentUrlUpdated: (String) -> Unit,
         preferencesProvider: () -> BrowserPreferences,
@@ -283,6 +292,7 @@ object AuraGeckoSessionFactory {
     ) {
         val isPopup = popupId != null
         val rewrittenMobileHosts = HashSet<String>()
+        fun diagUrl(raw: String?): String? = if (isIncognito) null else raw
 
         fun isGlobalPcModeActive(): Boolean {
             return preferencesProvider().pcModeEnabled || PcModeStore.isPcModeEnabled(context)
@@ -340,7 +350,7 @@ object AuraGeckoSessionFactory {
 
                 // Handle Aura Browser's own OAuth PKCE callback URI
                 if (parsed != null && WebAuthDetector.isAppOAuthCallbackUri(parsed)) {
-                    WebAuthDiagnostics.logAuthEvent("OAuthCallback", "Handled app OAuth callback", targetUri)
+                    WebAuthDiagnostics.logAuthEvent("OAuthCallback", "Handled app OAuth callback", diagUrl(targetUri))
                     callbacks.onOAuthCallbackRedirect(tabId, parsed)
                     return GeckoResult.fromValue(AllowOrDeny.DENY)
                 }
@@ -371,7 +381,7 @@ object AuraGeckoSessionFactory {
                                 WebAuthDiagnostics.logAuthEvent(
                                     "PcModeDesktopLock",
                                     "Rewriting mobile subdomain to desktop URL",
-                                    rewritten
+                                    diagUrl(rewritten)
                                 )
                                 session.loadUri(rewritten)
                                 return GeckoResult.fromValue(AllowOrDeny.DENY)
@@ -390,7 +400,7 @@ object AuraGeckoSessionFactory {
                         !WebAuthDetector.isLocalOrLoopbackHost(parsed?.host)
                     ) {
                         val upgraded = targetUri.replaceFirst("http://", "https://", ignoreCase = true)
-                        WebAuthDiagnostics.logAuthEvent("Navigation", "Upgrading HTTP request to HTTPS", upgraded)
+                        WebAuthDiagnostics.logAuthEvent("Navigation", "Upgrading HTTP request to HTTPS", diagUrl(upgraded))
                         session.loadUri(upgraded)
                         return GeckoResult.fromValue(AllowOrDeny.DENY)
                     }
@@ -401,7 +411,7 @@ object AuraGeckoSessionFactory {
                 if (scheme == "intent") {
                     val fallback = WebAuthDetector.extractSafeIntentFallbackUrl(targetUri)
                     if (!fallback.isNullOrBlank()) {
-                        WebAuthDiagnostics.logAuthEvent("Navigation", "Using safe intent fallback URL", fallback)
+                        WebAuthDiagnostics.logAuthEvent("Navigation", "Using safe intent fallback URL", diagUrl(fallback))
                         session.loadUri(fallback)
                         return GeckoResult.fromValue(AllowOrDeny.DENY)
                     }
@@ -418,7 +428,7 @@ object AuraGeckoSessionFactory {
                     return GeckoResult.fromValue(AllowOrDeny.DENY)
                 }
 
-                WebAuthDiagnostics.logAuthEvent("Navigation", "Blocked unsupported URI scheme: $scheme", targetUri)
+                WebAuthDiagnostics.logAuthEvent("Navigation", "Blocked unsupported URI scheme: $scheme", diagUrl(targetUri))
                 return GeckoResult.fromValue(AllowOrDeny.DENY)
             }
 
@@ -432,7 +442,7 @@ object AuraGeckoSessionFactory {
                 WebAuthDiagnostics.logAuthError(
                     category = "GeckoLoadError",
                     message = "category=${error.category} code=${error.code}: $friendlyMessage",
-                    url = failingUrl
+                    url = diagUrl(failingUrl)
                 )
                 if (!isPopup) {
                     callbacks.onLoadError(
@@ -470,6 +480,7 @@ object AuraGeckoSessionFactory {
                         childTabId = newTabId,
                         isIncognito = isIncognito,
                         isDesktopMode = true,
+                        sessionContextId = sessionContextId,
                         initialUri = desktopUri,
                         preferencesProvider = preferencesProvider,
                         isPopupsAllowedForOrigin = isPopupsAllowedForOrigin,
@@ -482,7 +493,8 @@ object AuraGeckoSessionFactory {
                         session = childTabSession,
                         initialUri = desktopUri,
                         isIncognito = isIncognito,
-                        isDesktopMode = true
+                        isDesktopMode = true,
+                        ghostContextId = sessionContextId
                     )
                     // IMPORTANT: Do NOT call childTabSession.open(runtime) — GeckoView opens it automatically
                     return GeckoResult.fromValue(childTabSession)
@@ -491,7 +503,7 @@ object AuraGeckoSessionFactory {
                 WebAuthDiagnostics.logAuthEvent(
                     category = "GeckoPopup",
                     message = "Opening child GeckoSession (auth=$isAuthPopup, originAllowed=$originAllowed, desktop=$inheritDesktop)",
-                    url = safeUri
+                    url = diagUrl(safeUri)
                 )
 
                 val (childPopupId, childSession) = createPopupSession(
@@ -499,6 +511,7 @@ object AuraGeckoSessionFactory {
                     parentTabId = tabId,
                     isIncognito = isIncognito,
                     isDesktopMode = inheritDesktop,
+                    sessionContextId = sessionContextId,
                     initialUri = safeUri,
                     preferencesProvider = preferencesProvider,
                     isPopupsAllowedForOrigin = isPopupsAllowedForOrigin,
@@ -615,7 +628,7 @@ object AuraGeckoSessionFactory {
 
             override fun onCloseRequest(session: GeckoSession) {
                 if (isPopup) {
-                    WebAuthDiagnostics.logAuthEvent("GeckoPopup", "Popup closed via window.close()", currentUrlProvider())
+                    WebAuthDiagnostics.logAuthEvent("GeckoPopup", "Popup closed via window.close()", diagUrl(currentUrlProvider()))
                     callbacks.onPopupWindowClosed(popupId!!)
                 } else {
                     callbacks.onCloseTabRequested(tabId)
@@ -697,7 +710,7 @@ object AuraGeckoSessionFactory {
             }
 
             override fun onCrash(session: GeckoSession) {
-                WebAuthDiagnostics.logAuthError("GeckoContent", "Content process crashed", currentUrlProvider())
+                WebAuthDiagnostics.logAuthError("GeckoContent", "Content process crashed", diagUrl(currentUrlProvider()))
                 if (isPopup) {
                     callbacks.onPopupWindowClosed(popupId!!)
                 } else {
@@ -706,7 +719,7 @@ object AuraGeckoSessionFactory {
             }
 
             override fun onKill(session: GeckoSession) {
-                WebAuthDiagnostics.logAuthError("GeckoContent", "Content process killed by OS", currentUrlProvider())
+                WebAuthDiagnostics.logAuthError("GeckoContent", "Content process killed by OS", diagUrl(currentUrlProvider()))
                 if (isPopup) {
                     callbacks.onPopupWindowClosed(popupId!!)
                 } else {
@@ -882,7 +895,7 @@ object AuraGeckoSessionFactory {
                     WebAuthDetector.isGoogleOAuthOrSignInUrl(targetUri)
 
                 if (autoAllow) {
-                    WebAuthDiagnostics.logAuthEvent("GeckoPopup", "Auto-allowing login/permitted popup", targetUri)
+                    WebAuthDiagnostics.logAuthEvent("GeckoPopup", "Auto-allowing login/permitted popup", diagUrl(targetUri))
                     return GeckoResult.fromValue(prompt.confirm(AllowOrDeny.ALLOW))
                 }
 
@@ -1011,7 +1024,7 @@ object AuraGeckoSessionFactory {
                 if (providers.isEmpty()) {
                     return GeckoResult.fromValue(prompt.dismiss())
                 }
-                WebAuthDiagnostics.logAuthEvent("FedCM", "Identity provider selector requested", currentUrlProvider())
+                WebAuthDiagnostics.logAuthEvent("FedCM", "Identity provider selector requested", diagUrl(currentUrlProvider()))
                 callbacks.onPromptRequested(
                     PendingGeckoPrompt.FedCmProviderSelector(
                         originHost = hostLabel(),
@@ -1051,7 +1064,7 @@ object AuraGeckoSessionFactory {
                 }
                 val providerDomain = prompt.provider?.domain.orEmpty()
                 val providerName = prompt.provider?.name.orEmpty().ifBlank { providerDomain.ifBlank { "Identity Provider" } }
-                WebAuthDiagnostics.logAuthEvent("FedCM", "Identity account selector requested", currentUrlProvider())
+                WebAuthDiagnostics.logAuthEvent("FedCM", "Identity account selector requested", diagUrl(currentUrlProvider()))
                 callbacks.onPromptRequested(
                     PendingGeckoPrompt.FedCmAccountSelector(
                         originHost = hostLabel(),
@@ -1083,7 +1096,7 @@ object AuraGeckoSessionFactory {
                 val resolved = AtomicBoolean(false)
                 val targetHost = prompt.host?.takeIf { it.isNotBlank() } ?: hostLabel()
                 val providerDomain = prompt.providerDomain.orEmpty()
-                WebAuthDiagnostics.logAuthEvent("FedCM", "Identity privacy confirmation requested", currentUrlProvider())
+                WebAuthDiagnostics.logAuthEvent("FedCM", "Identity privacy confirmation requested", diagUrl(currentUrlProvider()))
                 callbacks.onPromptRequested(
                     PendingGeckoPrompt.FedCmPrivacyPolicy(
                         originHost = targetHost,

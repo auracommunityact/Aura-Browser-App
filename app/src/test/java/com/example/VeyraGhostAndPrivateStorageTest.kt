@@ -3,6 +3,7 @@ package com.example
 import android.app.AuthenticationRequiredException
 import android.content.Context
 import android.content.pm.ProviderInfo
+import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -276,6 +277,23 @@ class VeyraGhostAndPrivateStorageTest {
             privateStorageRepo.searchNodes("temp_ghost_file").isEmpty()
         )
 
+        // Ghost Download open & export are strictly blocked while session is locked
+        controller.onAppEnteredBackground(hasOpenGhostTabs = true)
+        assertTrue(controller.session.value.isLocked)
+        val lockedOpenResult = controller.prepareAuthenticatedGhostDownloadOpenIntent(tempGhostDownload)
+        assertTrue("Locked session must block opening Ghost downloads", lockedOpenResult.isFailure)
+        val exportFile = File(context.cacheDir, "ghost_export_test.txt").apply { delete() }
+        val lockedExportResult = controller.exportGhostDownloadToUri(tempGhostDownload, Uri.fromFile(exportFile))
+        assertTrue("Locked session must block exporting Ghost downloads", lockedExportResult.isFailure)
+        assertFalse(exportFile.exists())
+
+        // Unlocking allows exporting Ghost download directly via destination URI
+        controller.markGhostSessionUnlocked()
+        val unlockedExportResult = controller.exportGhostDownloadToUri(tempGhostDownload, Uri.fromFile(exportFile))
+        assertTrue("Unlocked session should allow exporting Ghost download", unlockedExportResult.isSuccess)
+        assertEquals("Temporary ghost payload", exportFile.readText())
+        exportFile.delete()
+
         // Execute GHOST PANIC
         controller.executeGhostPanic()
 
@@ -472,9 +490,15 @@ class VeyraGhostAndPrivateStorageTest {
         assertEquals("VEYRA Private Storage", rootsCursor.getString(titleIdx))
         rootsCursor.close()
 
-        // 2. When vault is LOCKED, querying children throws AuthenticationRequiredException
+        // 2. When vault is LOCKED, querying children, non-root documents, and isChildDocument throw AuthenticationRequiredException
         VaultAuthGate.setLockRequired(true)
         VaultAuthGate.lockPrivateStorageNow()
+
+        // Root document metadata remains queryable so Android Files can show the locked root node
+        val lockedRootDocCursor = provider.queryDocument(PrivateStorageFolder.ROOT_DOCUMENT_ID, null)
+        assertTrue(lockedRootDocCursor.moveToFirst())
+        lockedRootDocCursor.close()
+
         var authRequiredThrown = false
         try {
             provider.queryChildDocuments(PrivateStorageFolder.ROOT_DOCUMENT_ID, null, null as String?)
@@ -484,7 +508,28 @@ class VeyraGhostAndPrivateStorageTest {
         }
         assertTrue("Expected AuthenticationRequiredException when locked", authRequiredThrown)
 
-        // 3. Unlock vault -> full DocumentsProvider CRUD + reliable pipe encryption/decryption
+        var lockedDocThrown = false
+        try {
+            provider.queryDocument(PrivateStorageFolder.DOCUMENTS.folderId, null)
+            fail("Locked queryDocument for non-root doc MUST throw AuthenticationRequiredException")
+        } catch (_: AuthenticationRequiredException) {
+            lockedDocThrown = true
+        }
+        assertTrue("Expected AuthenticationRequiredException for locked non-root queryDocument", lockedDocThrown)
+
+        var lockedIsChildThrown = false
+        try {
+            provider.isChildDocument(
+                PrivateStorageFolder.ROOT_DOCUMENT_ID,
+                PrivateStorageFolder.DOCUMENTS.folderId
+            )
+            fail("Locked isChildDocument MUST throw AuthenticationRequiredException")
+        } catch (_: AuthenticationRequiredException) {
+            lockedIsChildThrown = true
+        }
+        assertTrue("Expected AuthenticationRequiredException for locked isChildDocument", lockedIsChildThrown)
+
+        // 3. Unlock vault -> full DocumentsProvider CRUD + zero-disk reliable pipe encryption/decryption
         VaultAuthGate.markPrivateStorageUnlocked()
         val childrenCursor = provider.queryChildDocuments(
             PrivateStorageFolder.ROOT_DOCUMENT_ID,
@@ -501,7 +546,7 @@ class VeyraGhostAndPrivateStorageTest {
         )
         assertNotNull(createdDocId)
 
-        // Verify writable ParcelFileDescriptor opens cleanly for Android Files app writes
+        // Write through Android Files zero-disk reliable pipe (no temp plaintext file created on disk)
         val writePayload = "Written from Android Files app and encrypted transparently!"
         val writePfd = provider.openDocument(createdDocId, "w", null)
         FileOutputStream(writePfd.fileDescriptor).use { out ->
@@ -510,10 +555,20 @@ class VeyraGhostAndPrivateStorageTest {
         }
         writePfd.close()
 
-        // Robolectric's ShadowParcelFileDescriptor does not dispatch OnCloseListener, so commit
-        // encrypted payload to the provider's repository and verify on-the-fly decrypted read pipe
+        // Wait briefly for the background reliable-pipe reader to complete AES-256-GCM encryption
         val providerRepo = PrivateStorageRepository.getInstance(context)
-        providerRepo.overwriteDocumentBytesSync(createdDocId, writePayload.toByteArray()).getOrThrow()
+        val deadlineMs = System.currentTimeMillis() + 3_000L
+        while (System.currentTimeMillis() < deadlineMs) {
+            if (providerRepo.getNode(createdDocId)?.plaintextSizeBytes == writePayload.toByteArray().size.toLong()) {
+                break
+            }
+            Thread.sleep(25L)
+        }
+        assertEquals(
+            "Reliable write pipe should encrypt and persist payload automatically",
+            writePayload.toByteArray().size.toLong(),
+            providerRepo.getNode(createdDocId)?.plaintextSizeBytes
+        )
 
         val readPfd = provider.openDocument(createdDocId, "r", null)
         val readBack = FileInputStream(readPfd.fileDescriptor).use { input ->
@@ -654,6 +709,37 @@ class VeyraGhostAndPrivateStorageTest {
         // When locked, Private Storage shows security overlay and does NOT reveal folders
         composeRule.onNodeWithTag("ghost_security_lock_overlay").assertIsDisplayed()
         composeRule.onNodeWithText("Unlock VEYRA Private Storage").assertIsDisplayed()
+    }
+
+    @Test
+    fun privateStorageScreen_whenUnlockedDisplaysFolderUsageStripAndPermanentFolders() {
+        composeRule.setContent {
+            VeyraBrowserTheme(isPrivate = true) {
+                PrivateStorageScreen(
+                    repository = privateStorageRepo,
+                    authManager = authManager,
+                    securityConfig = GhostSecurityConfig(biometricLockEnabled = false, pinConfigured = false),
+                    isUnlocked = true,
+                    nodesMap = privateStorageRepo.nodes.value,
+                    usageSummary = privateStorageRepo.usageSummary.value,
+                    onUnlocked = {},
+                    onLockVault = {},
+                    onImportUris = { _, _ -> },
+                    onExportNodeToUri = { _, _ -> },
+                    onPrepareAuthorizedIntent = { _, _ -> Result.failure(IllegalStateException()) },
+                    onShowMessage = {},
+                    onBack = {}
+                )
+            }
+        }
+
+        val topRootFolder = privateStorageRepo
+            .listChildren(PrivateStorageFolder.ROOT_DOCUMENT_ID, PrivateStorageSortOrder.DATE_DESC)
+            .first()
+        composeRule.onNodeWithTag("private_storage_folder_usage_strip").assertIsDisplayed()
+        composeRule.onNodeWithTag("private_storage_open_files_app_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("private_storage_search_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("private_node_${topRootFolder.documentId}").assertIsDisplayed()
     }
 
     companion object {

@@ -398,6 +398,9 @@ class GhostModeController(
     suspend fun prepareAuthenticatedGhostDownloadOpenIntent(entry: GhostDownloadEntry): Result<Intent> =
         withContext(Dispatchers.IO) {
             runCatching {
+                require(!_session.value.isLocked) {
+                    "Unlock VEYRA Ghost Mode before opening encrypted temporary downloads."
+                }
                 val decrypted = downloadVault.decryptBytes(entry).getOrThrow()
                 val tmpDir = File(appContext.cacheDir, "veyra_private_share_tmp").apply { mkdirs() }
                 val tmpFile = File(tmpDir, "${entry.id.take(8)}_${entry.fileName}")
@@ -414,6 +417,24 @@ class GhostModeController(
                 Intent(Intent.ACTION_VIEW).apply {
                     setDataAndType(uri, entry.mimeType)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+        }
+
+    /**
+     * Exports a decrypted copy of an authenticated temporary Ghost download to a user-selected
+     * SAF [destinationUri] without leaving any plaintext files in app cache.
+     */
+    suspend fun exportGhostDownloadToUri(entry: GhostDownloadEntry, destinationUri: android.net.Uri): Result<Long> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                require(!_session.value.isLocked) {
+                    "Unlock VEYRA Ghost Mode before exporting temporary downloads."
+                }
+                val out = appContext.contentResolver.openOutputStream(destinationUri)
+                    ?: error("Cannot open selected export destination.")
+                out.use { stream ->
+                    downloadVault.decryptToStream(entry, stream).getOrThrow()
                 }
             }
         }

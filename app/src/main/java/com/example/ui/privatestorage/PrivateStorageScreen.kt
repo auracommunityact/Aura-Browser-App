@@ -55,6 +55,8 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
@@ -73,6 +75,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -134,6 +137,7 @@ fun PrivateStorageScreen(
     onImportUris: (uris: List<Uri>, targetFolderId: String) -> Unit,
     onExportNodeToUri: (documentId: String, destinationUri: Uri) -> Unit,
     onPrepareAuthorizedIntent: suspend (documentId: String, forShare: Boolean) -> Result<Intent>,
+    onOpenUrlInGhostMode: (String) -> Unit = {},
     onShowMessage: (String) -> Unit,
     onBack: () -> Unit
 ) {
@@ -167,6 +171,7 @@ fun PrivateStorageScreen(
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var renamingNode by remember { mutableStateOf<PrivateVaultNode?>(null) }
     var deletingNode by remember { mutableStateOf<PrivateVaultNode?>(null) }
+    var movingOrCopyingNode by remember { mutableStateOf<Pair<PrivateVaultNode, Boolean>?>(null) }
     var previewingNode by remember { mutableStateOf<PrivateVaultNode?>(null) }
     var sharingConfirmNode by remember { mutableStateOf<PrivateVaultNode?>(null) }
     var pendingExportNode by remember { mutableStateOf<PrivateVaultNode?>(null) }
@@ -307,6 +312,42 @@ fun PrivateStorageScreen(
                             accent = VeyraPrivateOnSurface,
                             modifier = Modifier.weight(0.75f)
                         )
+                    }
+
+                    // Folder-wise storage usage breakdown
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("private_storage_folder_usage_strip")
+                    ) {
+                        items(PrivateStorageFolder.entries) { folder ->
+                            val count = usageSummary.folderFileCounts[folder.folderId] ?: 0
+                            val bytes = usageSummary.folderUsageBytes[folder.folderId] ?: 0L
+                            Surface(
+                                onClick = {
+                                    searchQuery = ""
+                                    currentFolderId = folder.folderId
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (currentFolderId == folder.folderId) {
+                                    VeyraElectricCyan.copy(alpha = 0.2f)
+                                } else {
+                                    VeyraPrivateSurfaceHigh
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (currentFolderId == folder.folderId) VeyraElectricCyan else VeyraPrivateBorder
+                                )
+                            ) {
+                                Text(
+                                    text = "${folder.displayTitle}: $count (${formatStorageBytes(bytes)})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (currentFolderId == folder.folderId) VeyraElectricCyan else VeyraPrivateOnSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
                     }
 
                     Row(
@@ -670,6 +711,10 @@ fun PrivateStorageScreen(
         PrivateFilePreviewDialog(
             node = target,
             repository = repository,
+            onOpenInGhostMode = { targetUrl ->
+                previewingNode = null
+                onOpenUrlInGhostMode(targetUrl)
+            },
             onOpenExternal = {
                 scope.launch {
                     onPrepareAuthorizedIntent(target.documentId, false)
@@ -680,12 +725,95 @@ fun PrivateStorageScreen(
                         .onFailure { onShowMessage(it.message ?: "Unable to open file") }
                 }
             },
+            onMove = if (!target.isSystemFolder && !target.isRoot) {
+                {
+                    previewingNode = null
+                    movingOrCopyingNode = target to true
+                }
+            } else null,
+            onCopy = if (!target.isRoot) {
+                {
+                    previewingNode = null
+                    movingOrCopyingNode = target to false
+                }
+            } else null,
             onExport = {
                 previewingNode = null
                 pendingExportNode = target
                 exportDocumentLauncher.launch(target.displayName)
             },
             onDismiss = { previewingNode = null }
+        )
+    }
+
+    movingOrCopyingNode?.let { (target, isMove) ->
+        val folderChoices = remember(nodesMap, target.documentId) {
+            nodesMap.values
+                .filter { it.isDirectory && it.documentId != target.documentId && it.documentId != target.parentId }
+                .sortedWith(compareByDescending<PrivateVaultNode> { it.isSystemFolder }.thenBy { it.displayName })
+        }
+        AlertDialog(
+            onDismissRequest = { movingOrCopyingNode = null },
+            containerColor = VeyraPrivateSurface,
+            title = {
+                Text(
+                    text = if (isMove) "Move \"${target.displayName}\"" else "Copy \"${target.displayName}\"",
+                    color = VeyraPrivateOnSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 280.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Select destination encrypted folder:",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = VeyraPrivateOnSurfaceVariant
+                    )
+                    folderChoices.forEach { folder ->
+                        Surface(
+                            onClick = {
+                                movingOrCopyingNode = null
+                                scope.launch {
+                                    val res = if (isMove) {
+                                        repository.moveNode(target.documentId, folder.documentId)
+                                    } else {
+                                        repository.copyNode(target.documentId, folder.documentId)
+                                    }
+                                    res.onSuccess {
+                                        val verb = if (isMove) "Moved" else "Copied"
+                                        onShowMessage("$verb \"${it.displayName}\" to ${folder.displayName}")
+                                    }.onFailure { err ->
+                                        onShowMessage(err.message ?: "Operation failed")
+                                    }
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = VeyraPrivateSurfaceHigh,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(iconForNode(folder), contentDescription = null, tint = VeyraElectricCyan, modifier = Modifier.size(20.dp))
+                                Text(folder.displayName, color = VeyraPrivateOnSurface, style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { movingOrCopyingNode = null }) { Text("Cancel") }
+            }
         )
     }
 }
@@ -847,7 +975,10 @@ private fun PrivateNodeGridCard(
 private fun PrivateFilePreviewDialog(
     node: PrivateVaultNode,
     repository: PrivateStorageRepository,
+    onOpenInGhostMode: (String) -> Unit,
     onOpenExternal: () -> Unit,
+    onMove: (() -> Unit)?,
+    onCopy: (() -> Unit)?,
     onExport: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -859,6 +990,37 @@ private fun PrivateFilePreviewDialog(
             repository.decryptDocumentBytes(node.documentId)
                 .onSuccess { previewBytes = it }
                 .onFailure { errorMsg = it.message ?: "Unable to decrypt preview" }
+        }
+    }
+
+    // Securely zero decrypted preview buffer from memory when dialog closes
+    DisposableEffect(previewBytes) {
+        val buf = previewBytes
+        onDispose {
+            buf?.fill(0)
+        }
+    }
+
+    val decodedBitmap = remember(previewBytes, node.isImage) {
+        if (node.isImage) {
+            previewBytes?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size) }.getOrNull() }
+        } else null
+    }
+    DisposableEffect(decodedBitmap) {
+        onDispose {
+            decodedBitmap?.takeIf { !it.isRecycled }?.recycle()
+        }
+    }
+
+    val bookmarkUrl = remember(previewBytes, node.displayName) {
+        if (node.displayName.endsWith(".veyra-bookmark.json", ignoreCase = true) && previewBytes != null) {
+            runCatching {
+                org.json.JSONObject(String(previewBytes!!, Charsets.UTF_8)).optString("url").takeIf { it.startsWith("http") }
+            }.getOrNull()
+        } else if (node.mimeType.equals("text/html", ignoreCase = true) && node.sourceOrigin.startsWith("http")) {
+            node.sourceOrigin
+        } else {
+            null
         }
     }
 
@@ -888,20 +1050,15 @@ private fun PrivateFilePreviewDialog(
                 )
                 if (!errorMsg.isNullOrBlank()) {
                     Text(errorMsg.orEmpty(), color = VeyraErrorRed, style = MaterialTheme.typography.bodySmall)
-                } else if (node.isImage && previewBytes != null) {
-                    val bmp = remember(previewBytes) {
-                        previewBytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
-                    }
-                    if (bmp != null) {
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = node.displayName,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 260.dp)
-                        )
-                    }
+                } else if (node.isImage && decodedBitmap != null && !decodedBitmap.isRecycled) {
+                    Image(
+                        bitmap = decodedBitmap.asImageBitmap(),
+                        contentDescription = node.displayName,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                    )
                 } else if (node.isTextOrHtml && previewBytes != null) {
                     val textSnippet = remember(previewBytes) {
                         previewBytes?.let { String(it, Charsets.UTF_8).take(4000) }.orEmpty()
@@ -924,6 +1081,57 @@ private fun PrivateFilePreviewDialog(
                         style = MaterialTheme.typography.bodySmall,
                         color = VeyraPrivateOnSurfaceVariant
                     )
+                }
+
+                if (bookmarkUrl != null) {
+                    OutlinedButton(
+                        onClick = { onOpenInGhostMode(bookmarkUrl) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("private_preview_open_in_ghost"),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, VeyraPrivateAccent.copy(alpha = 0.65f))
+                    ) {
+                        Icon(Icons.Default.Shield, contentDescription = null, tint = VeyraPrivateAccent, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open Source URL in Ghost Mode", color = VeyraPrivateAccent)
+                    }
+                }
+
+                if (onMove != null || onCopy != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (onMove != null) {
+                            OutlinedButton(
+                                onClick = onMove,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("private_preview_move_button"),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, VeyraPrivateBorder)
+                            ) {
+                                Icon(Icons.Default.DriveFileMove, contentDescription = null, tint = VeyraPrivateOnSurface, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("Move", color = VeyraPrivateOnSurface)
+                            }
+                        }
+                        if (onCopy != null) {
+                            OutlinedButton(
+                                onClick = onCopy,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("private_preview_copy_button"),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, VeyraPrivateBorder)
+                            ) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = null, tint = VeyraPrivateOnSurface, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("Copy", color = VeyraPrivateOnSurface)
+                            }
+                        }
+                    }
                 }
             }
         },

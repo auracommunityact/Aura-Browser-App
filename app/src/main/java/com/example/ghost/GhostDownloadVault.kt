@@ -146,7 +146,7 @@ class GhostDownloadVault(
             val tmpFile = File(dir, "$entryId.genc.tmp")
             val finalFile = File(dir, "$entryId.genc")
 
-            val plaintext = inputStream.use { it.readBytes() }
+            val plaintext = inputStream.use { readStreamBytesCapped(it) }
             try {
                 val key = keyProvider.getOrCreateSessionKey(sessionId)
                 val cipher = Cipher.getInstance(CIPHER_TRANSFORMATION)
@@ -277,10 +277,19 @@ class GhostDownloadVault(
             }
             ghostDir.deleteRecursively()
         }
-        // Also sweep ephemeral share preview temp dir
-        val shareTmp = File(appContext.cacheDir, "veyra_private_share_tmp")
-        if (shareTmp.exists()) {
-            shareTmp.deleteRecursively()
+        // Also securely overwrite and sweep ephemeral share/SAF preview temp dirs
+        listOf("veyra_private_share_tmp", "veyra_private_saf_tmp").forEach { tmpName ->
+            val tmpDir = File(appContext.cacheDir, tmpName)
+            if (tmpDir.exists()) {
+                tmpDir.walkBottomUp().forEach { file ->
+                    if (file.isFile) {
+                        secureDeleteFile(file)
+                    } else if (file != tmpDir) {
+                        file.delete()
+                    }
+                }
+                tmpDir.deleteRecursively()
+            }
         }
         keyProvider.destroyAllGhostKeys()
     }

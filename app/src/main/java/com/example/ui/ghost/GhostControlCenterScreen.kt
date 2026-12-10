@@ -1,6 +1,9 @@
 package com.example.ui.ghost
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -104,6 +107,7 @@ fun GhostControlCenterScreen(
     onSavePin: (String) -> Result<Unit>,
     onClearPin: () -> Unit,
     onOpenGhostDownload: (GhostDownloadEntry) -> Unit,
+    onExportGhostDownload: (GhostDownloadEntry, Uri) -> Unit = { _, _ -> },
     onPromoteGhostDownloadToPrivateStorage: (GhostDownloadEntry) -> Unit,
     onDeleteGhostDownload: (String) -> Unit,
     onOpenPrivateStorage: () -> Unit,
@@ -111,6 +115,16 @@ fun GhostControlCenterScreen(
 ) {
     BackHandler(onBack = onBack)
     var showPinDialog by remember { mutableStateOf(false) }
+    var pendingExportGhostEntry by remember { mutableStateOf<GhostDownloadEntry?>(null) }
+    val exportGhostDownloadLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("*/*")
+    ) { uri ->
+        val entry = pendingExportGhostEntry
+        pendingExportGhostEntry = null
+        if (uri != null && entry != null) {
+            onExportGhostDownload(entry, uri)
+        }
+    }
 
     Scaffold(
         containerColor = VeyraPrivateBackground,
@@ -592,8 +606,20 @@ fun GhostControlCenterScreen(
                                         color = VeyraPrivateOnSurfaceVariant
                                     )
                                 }
-                                IconButton(onClick = { onOpenGhostDownload(entry) }) {
+                                IconButton(
+                                    onClick = { onOpenGhostDownload(entry) },
+                                    modifier = Modifier.testTag("ghost_download_open_${entry.id}")
+                                ) {
                                     Icon(Icons.Default.OpenInNew, contentDescription = "Open encrypted download", tint = VeyraElectricCyan)
+                                }
+                                IconButton(
+                                    onClick = {
+                                        pendingExportGhostEntry = entry
+                                        exportGhostDownloadLauncher.launch(entry.fileName)
+                                    },
+                                    modifier = Modifier.testTag("ghost_download_export_${entry.id}")
+                                ) {
+                                    Icon(Icons.Default.Download, contentDescription = "Export encrypted download", tint = VeyraPrivateAccent)
                                 }
                                 IconButton(onClick = { onDeleteGhostDownload(entry.id) }) {
                                     Icon(Icons.Default.DeleteOutline, contentDescription = "Delete temporary download", tint = VeyraErrorRed)

@@ -60,6 +60,31 @@ object IncognitoSessionPrivacy {
         }.getOrDefault(false)
     }
 
+    /**
+     * Applies full Ghost Screen / Private Storage OS-level visual privacy:
+     * - [WindowManager.LayoutParams.FLAG_SECURE] to block screenshots & screen recordings.
+     * - [android.app.Activity.setRecentsScreenshotEnabled] (API 33+) to block Recents snapshots.
+     * - [android.app.ActivityManager.AppTask.setExcludeFromRecents] when hide-from-recents is enabled.
+     */
+    fun applyGhostScreenProtection(
+        activity: android.app.Activity?,
+        flagSecure: Boolean,
+        hideFromRecents: Boolean
+    ): Boolean {
+        if (activity == null || activity.isFinishing || activity.isDestroyed) return false
+        val windowApplied = applyWindowPrivacyFlag(activity.window, flagSecure || hideFromRecents)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            runCatching {
+                activity.setRecentsScreenshotEnabled(!(flagSecure || hideFromRecents))
+            }
+        }
+        runCatching {
+            val am = activity.getSystemService(android.app.ActivityManager::class.java)
+            am?.appTasks?.firstOrNull()?.setExcludeFromRecents(hideFromRecents)
+        }
+        return windowApplied
+    }
+
     fun isWindowFlagSecureSet(window: Window?): Boolean {
         if (window == null) return false
         return (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0

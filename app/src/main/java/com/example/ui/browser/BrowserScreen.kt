@@ -335,7 +335,6 @@ fun BrowserScreen(
                         Surface(
                             onClick = {
                                 onExecuteGhostPanic()
-                                onEndIncognitoSession()
                             },
                             shape = RoundedCornerShape(999.dp),
                             color = VeyraErrorRed.copy(alpha = 0.18f),
@@ -792,7 +791,6 @@ fun BrowserScreen(
                     ) {
                         isMenuOpen = false
                         onExecuteGhostPanic()
-                        onEndIncognitoSession()
                     }
                 }
                 BrowserMenuRow(

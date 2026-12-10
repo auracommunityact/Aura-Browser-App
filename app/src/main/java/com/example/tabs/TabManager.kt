@@ -288,7 +288,8 @@ class TabManager(
             session: GeckoSession,
             initialUri: String,
             isIncognito: Boolean,
-            isDesktopMode: Boolean
+            isDesktopMode: Boolean,
+            ghostContextId: String?
         ) {
             runOnMainThread {
                 val now = System.currentTimeMillis()
@@ -304,6 +305,7 @@ class TabManager(
                     isSecure = SearchUrlResolver.isSecureUrl(safeUrl),
                     isHomePage = false,
                     isSuspended = false,
+                    ghostContextId = if (isIncognito) ghostContextId else null,
                     lastUpdatedAt = now,
                     lastAccessedAt = now
                 )

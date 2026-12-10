@@ -12,7 +12,6 @@ import android.graphics.Point
 import android.net.Uri
 import android.os.CancellationSignal
 import android.os.Handler
-import android.os.HandlerThread
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
@@ -27,7 +26,6 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
-import java.util.UUID
 import java.util.concurrent.Executors
 
 /**
@@ -46,8 +44,6 @@ class VeyraPrivateDocumentsProvider : DocumentsProvider() {
 
     private val ioExecutor = Executors.newCachedThreadPool()
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val closeHandlerThread = HandlerThread("VeyraSafCloseThread").apply { start() }
-    private val closeHandler = Handler(closeHandlerThread.looper)
 
     private fun repository(): PrivateStorageRepository {
         val ctx = context ?: throw IllegalStateException("DocumentsProvider context unavailable.")
@@ -56,6 +52,7 @@ class VeyraPrivateDocumentsProvider : DocumentsProvider() {
 
     override fun onCreate(): Boolean {
         val ctx = context ?: return false
+        com.example.ghost.VeyraSecurityAuthManager.syncColdStartAuthGate(ctx)
         // Sweep any orphaned temporary SAF write staging files from previous interrupted sessions
         runCatching {
             File(ctx.cacheDir, SAF_WRITE_TMP_DIR).listFiles()?.forEach { file ->
@@ -97,6 +94,9 @@ class VeyraPrivateDocumentsProvider : DocumentsProvider() {
     }
 
     override fun queryDocument(documentId: String, projection: Array<out String>?): Cursor {
+        if (documentId != PrivateStorageFolder.ROOT_DOCUMENT_ID) {
+            requireVaultUnlocked()
+        }
         val cols = projection ?: DEFAULT_DOCUMENT_PROJECTION
         val cursor = MatrixCursor(cols)
         val node = repository().getNode(documentId)
@@ -265,6 +265,7 @@ class VeyraPrivateDocumentsProvider : DocumentsProvider() {
     }
 
     override fun isChildDocument(parentDocumentId: String, documentId: String): Boolean {
+        requireVaultUnlocked()
         val ancestors = repository().getAncestors(documentId)
         return ancestors.any { it.documentId == parentDocumentId }
     }
@@ -313,31 +314,28 @@ class VeyraPrivateDocumentsProvider : DocumentsProvider() {
         repo: PrivateStorageRepository,
         documentId: String
     ): ParcelFileDescriptor {
-        val ctx = context ?: throw FileNotFoundException("Provider context unavailable")
-        val stagingDir = File(ctx.cacheDir, SAF_WRITE_TMP_DIR).apply { mkdirs() }
-        val stagingFile = File(stagingDir, "saf_${UUID.randomUUID()}.tmp")
-        stagingFile.createNewFile()
         val parentId = repo.getNode(documentId)?.parentId
-        val pfdMode = ParcelFileDescriptor.MODE_WRITE_ONLY or
-            ParcelFileDescriptor.MODE_CREATE or
-            ParcelFileDescriptor.MODE_TRUNCATE
-        return ParcelFileDescriptor.open(stagingFile, pfdMode, closeHandler) { closeError ->
+        val pipe = ParcelFileDescriptor.createReliablePipe()
+        val readEnd = pipe[0]
+        val writeEnd = pipe[1]
+        ioExecutor.execute {
             try {
-                if (closeError == null && stagingFile.exists()) {
-                    val bytes = stagingFile.readBytes()
-                    try {
-                        repo.overwriteDocumentBytesSync(documentId, bytes).getOrThrow()
-                    } finally {
-                        bytes.fill(0)
-                    }
-                    if (!parentId.isNullOrBlank()) {
-                        mainHandler.post { notifyRootsAndChildrenChanged(parentId) }
-                    }
+                val bytes = ParcelFileDescriptor.AutoCloseInputStream(readEnd).use { input ->
+                    GhostDownloadVault.readStreamBytesCapped(input, maxBytes = MAX_SAF_WRITE_BYTES)
                 }
-            } finally {
-                GhostDownloadVault.secureDeleteFile(stagingFile)
+                try {
+                    repo.overwriteDocumentBytesSync(documentId, bytes).getOrThrow()
+                } finally {
+                    bytes.fill(0)
+                }
+                if (!parentId.isNullOrBlank()) {
+                    mainHandler.post { notifyRootsAndChildrenChanged(parentId) }
+                }
+            } catch (e: Throwable) {
+                runCatching { readEnd.closeWithError(e.message ?: "Encrypted write stream failed") }
             }
         }
+        return writeEnd
     }
 
     private fun requireVaultUnlocked() {
@@ -402,11 +400,19 @@ class VeyraPrivateDocumentsProvider : DocumentsProvider() {
         const val EXTRA_UNLOCK_PRIVATE_STORAGE = "extra_unlock_private_storage"
         private const val REQUEST_CODE_UNLOCK = 9401
         private const val SAF_WRITE_TMP_DIR = "veyra_private_saf_tmp"
+        private const val MAX_SAF_WRITE_BYTES = 64 * 1024 * 1024
 
         fun authorityFor(packageName: String): String = "$packageName.private.documents"
 
         fun buildRootTreeUri(packageName: String): Uri {
             return DocumentsContract.buildRootsUri(authorityFor(packageName))
+        }
+
+        fun notifyRootsChanged(context: android.content.Context) {
+            runCatching {
+                val rootsUri = DocumentsContract.buildRootsUri(authorityFor(context.packageName))
+                context.contentResolver.notifyChange(rootsUri, null)
+            }
         }
 
         private val DEFAULT_ROOT_PROJECTION = arrayOf(

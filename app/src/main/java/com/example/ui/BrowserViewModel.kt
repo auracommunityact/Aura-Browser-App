@@ -684,18 +684,27 @@ class BrowserViewModel(
                     if (!SearchManager.isNetworkAvailable(appContext)) {
                         showMessage("You appear to be offline. Check your internet connection and try again.")
                     }
-                    val activeIsIncognito = tabManager.getActiveTab()?.isIncognito == true
+                    val currentActiveTab = tabManager.getActiveTab()
+                    val activeIsIncognito = currentActiveTab?.isIncognito == true
                     if (!activeIsIncognito && !resolution.isDirectUrl) {
                         recentSearchesStore.recordSearch(resolution.normalizedInput)
                     }
                     if (openInNewTab) {
+                        val ghostId = if (activeIsIncognito) {
+                            currentActiveTab?.ghostIdentityId ?: ghostController.getActiveGhostIdentity().id
+                        } else null
+                        val ghostCtx = if (activeIsIncognito) {
+                            currentActiveTab?.ghostContextId ?: ghostController.getActiveGhostIdentity().contextId
+                        } else null
                         tabManager.createTab(
                             initialUrl = resolution.targetUrl,
                             isIncognito = activeIsIncognito,
-                            switchToNewTab = true
+                            switchToNewTab = true,
+                            ghostIdentityId = ghostId,
+                            ghostContextId = ghostCtx
                         )
                     } else {
-                        val active = tabManager.getActiveTab() ?: tabManager.createTab()
+                        val active = currentActiveTab ?: tabManager.createTab()
                         tabManager.loadUrlInTab(active.id, resolution.targetUrl)
                     }
                     _currentDestination.value = AuraDestination.Browser
@@ -731,8 +740,17 @@ class BrowserViewModel(
         }
         try {
             if (inNewTab) {
-                val isPrivate = tabManager.getActiveTab()?.isIncognito == true
-                tabManager.createTab(initialUrl = resolved, isIncognito = isPrivate, switchToNewTab = true)
+                val activeTabNow = tabManager.getActiveTab()
+                val isPrivate = activeTabNow?.isIncognito == true
+                val ghostId = if (isPrivate) activeTabNow?.ghostIdentityId ?: ghostController.getActiveGhostIdentity().id else null
+                val ghostCtx = if (isPrivate) activeTabNow?.ghostContextId ?: ghostController.getActiveGhostIdentity().contextId else null
+                tabManager.createTab(
+                    initialUrl = resolved,
+                    isIncognito = isPrivate,
+                    switchToNewTab = true,
+                    ghostIdentityId = ghostId,
+                    ghostContextId = ghostCtx
+                )
             } else {
                 val active = tabManager.getActiveTab() ?: tabManager.createTab()
                 tabManager.loadUrlInTab(active.id, resolved)
@@ -742,6 +760,23 @@ class BrowserViewModel(
             Log.e("VeyraBrowserVM", "openUrl failed safely", e)
             showMessage("Unable to open that link right now.")
         }
+    }
+
+    fun openUrlInGhostMode(url: String) {
+        val clean = url.trim()
+        if (!OriginNormalizer.isSafeNavigationUrl(clean)) {
+            showMessage("Blocked unsafe URL")
+            return
+        }
+        val identity = ghostController.ensureGhostSessionStarted()
+        tabManager.createTab(
+            initialUrl = clean,
+            isIncognito = true,
+            switchToNewTab = true,
+            ghostIdentityId = identity.id,
+            ghostContextId = identity.contextId
+        )
+        _currentDestination.value = AuraDestination.Browser
     }
 
     fun openExternalLink(url: String) {
@@ -928,6 +963,18 @@ class BrowserViewModel(
     fun promoteGhostDownloadToPrivateStorage(entry: GhostDownloadEntry) {
         viewModelScope.launch {
             ghostController.promoteGhostDownloadToPrivateStorage(entry)
+        }
+    }
+
+    fun exportGhostDownloadToUri(entry: GhostDownloadEntry, destinationUri: Uri) {
+        viewModelScope.launch {
+            ghostController.exportGhostDownloadToUri(entry, destinationUri)
+                .onSuccess {
+                    showMessage("Exported Ghost download safely to selected destination")
+                }
+                .onFailure { err ->
+                    showMessage("Export failed: ${err.message ?: "Write error"}")
+                }
         }
     }
 
@@ -1655,7 +1702,9 @@ class BrowserViewModel(
         tabManager.createTab(
             initialUrl = sourceUrl,
             isIncognito = active.isIncognito,
-            switchToNewTab = true
+            switchToNewTab = true,
+            ghostIdentityId = active.ghostIdentityId,
+            ghostContextId = active.ghostContextId
         )
         _currentDestination.value = AuraDestination.Browser
     }
