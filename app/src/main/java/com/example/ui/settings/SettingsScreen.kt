@@ -110,6 +110,8 @@ import com.example.ui.pcmode.drawDesktopArrowPointer
 import com.example.designsystem.VeyraPrimaryButton
 import com.example.designsystem.VeyraSettingsItem
 import com.example.designsystem.VeyraTopBar
+import com.example.premium.PremiumEntitlementSnapshot
+import com.example.premium.PremiumFeature
 import com.example.privacy.ClearDataOptions
 import com.example.search.SearchEngineType
 import com.example.settings.AccentPreset
@@ -120,6 +122,8 @@ import com.example.settings.PcModeStore
 import com.example.settings.PcPointerMode
 import com.example.settings.StartupBehavior
 import com.example.settings.ThemeMode
+import com.example.ui.premium.PremiumCrownBadge
+import com.example.ui.premium.VeyraPremiumEntryCard
 import com.example.ui.theme.AccentAzureDark
 import com.example.ui.theme.AccentCyanDark
 import com.example.ui.theme.AccentTealDark
@@ -223,8 +227,11 @@ fun SettingsScreen(
     privateStorageSummary: String = "Permanent AES-256 encrypted storage • Android Files integrated",
     onOpenGhostControlCenter: () -> Unit = {},
     onOpenPrivateStorage: () -> Unit = {},
+    premiumEntitlement: PremiumEntitlementSnapshot = PremiumEntitlementSnapshot(),
+    onOpenPremium: (PremiumFeature?) -> Unit = {},
     onBack: () -> Unit
 ) {
+    val isPremiumLocked = !premiumEntitlement.isPremiumUnlocked()
     val focusManager = LocalFocusManager.current
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var activeDialog by remember { mutableStateOf(SettingsDialogType.NONE) }
@@ -384,6 +391,39 @@ fun SettingsScreen(
                 )
             }
         )
+        add(
+            SearchableSettingRow(
+                entry = SettingsSearchEntry(
+                    id = "veyra_premium",
+                    section = "ACCOUNT",
+                    title = "VEYRA Premium",
+                    subtitle = if (isPremiumLocked) {
+                        "Monthly & Yearly Razorpay LIVE plans • Ghost Pro, Encrypted Vault & Private DNS"
+                    } else {
+                        "Active • ${premiumEntitlement.activePlan?.displayTitle ?: "Premium"} subscription verified"
+                    },
+                    keywords = "premium subscription razorpay pro crown upgrade billing monthly yearly restore"
+                )
+            ) {
+                VeyraSettingsItem(
+                    icon = Icons.Default.Security,
+                    title = "VEYRA Premium",
+                    subtitle = if (isPremiumLocked) {
+                        "Upgrade for Ghost Pro, Encrypted Vault & Private DNS"
+                    } else {
+                        "Verified ${premiumEntitlement.activePlan?.displayTitle ?: "Premium"} plan active"
+                    },
+                    trailingBadge = {
+                        PremiumCrownBadge(
+                            isLocked = isPremiumLocked,
+                            testTagName = "settings_premium_row_crown_badge"
+                        )
+                    },
+                    onClick = { onOpenPremium(null) },
+                    modifier = Modifier.testTag("settings_veyra_premium_row")
+                )
+            }
+        )
 
         // 2. GENERAL
         add(
@@ -496,7 +536,20 @@ fun SettingsScreen(
                     title = "Accent Color",
                     subtitle = "Highlight tone across controls and indicators",
                     trailingText = preferences.accentPreset.label,
-                    onClick = { activeDialog = SettingsDialogType.ACCENT_COLOR }
+                    trailingBadge = {
+                        PremiumCrownBadge(
+                            isLocked = isPremiumLocked,
+                            testTagName = "settings_accent_crown_badge"
+                        )
+                    },
+                    onClick = {
+                        if (isPremiumLocked) {
+                            onOpenPremium(PremiumFeature.PRO_APPEARANCE)
+                        } else {
+                            activeDialog = SettingsDialogType.ACCENT_COLOR
+                        }
+                    },
+                    modifier = Modifier.testTag("settings_accent_color_row")
                 )
             }
         )
@@ -515,7 +568,20 @@ fun SettingsScreen(
                     title = "Homepage Background",
                     subtitle = "Start Page visual backdrop style",
                     trailingText = preferences.homeWallpaper.label,
-                    onClick = { activeDialog = SettingsDialogType.WALLPAPER }
+                    trailingBadge = {
+                        PremiumCrownBadge(
+                            isLocked = isPremiumLocked,
+                            testTagName = "settings_wallpaper_crown_badge"
+                        )
+                    },
+                    onClick = {
+                        if (isPremiumLocked) {
+                            onOpenPremium(PremiumFeature.PRO_APPEARANCE)
+                        } else {
+                            activeDialog = SettingsDialogType.WALLPAPER
+                        }
+                    },
+                    modifier = Modifier.testTag("settings_wallpaper_row")
                 )
             }
         )
@@ -572,6 +638,12 @@ fun SettingsScreen(
                     title = privateDnsTitle,
                     subtitle = adBlockerStatusSummary,
                     trailingText = adBlockerTrailingBadge,
+                    trailingBadge = {
+                        PremiumCrownBadge(
+                            isLocked = isPremiumLocked,
+                            testTagName = "settings_private_dns_crown_badge"
+                        )
+                    },
                     onClick = onOpenPrivateDnsAdBlocker
                 )
             }
@@ -768,6 +840,12 @@ fun SettingsScreen(
                     title = "VEYRA Ghost Mode Control Center",
                     subtitle = ghostModeSummary,
                     trailingText = if (isPrivateModeActive) "Active" else "Manage",
+                    trailingBadge = {
+                        PremiumCrownBadge(
+                            isLocked = isPremiumLocked,
+                            testTagName = "settings_ghost_crown_badge"
+                        )
+                    },
                     onClick = onOpenGhostControlCenter,
                     modifier = Modifier.testTag("settings_ghost_control_center")
                 )
@@ -788,6 +866,12 @@ fun SettingsScreen(
                     title = "VEYRA Private Storage",
                     subtitle = privateStorageSummary,
                     trailingText = "Vault",
+                    trailingBadge = {
+                        PremiumCrownBadge(
+                            isLocked = isPremiumLocked,
+                            testTagName = "settings_private_storage_crown_badge"
+                        )
+                    },
                     onClick = onOpenPrivateStorage,
                     modifier = Modifier.testTag("settings_private_storage")
                 )
@@ -1424,6 +1508,16 @@ fun SettingsScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
+                if (searchQuery.isBlank()) {
+                    item(key = "settings_premium_hero_card") {
+                        VeyraPremiumEntryCard(
+                            entitlement = premiumEntitlement,
+                            onClick = { onOpenPremium(null) },
+                            testTagName = "settings_premium_entry_card"
+                        )
+                    }
+                }
+
                 if (searchQuery.isNotBlank()) {
                     item(key = "search_summary") {
                         Text(

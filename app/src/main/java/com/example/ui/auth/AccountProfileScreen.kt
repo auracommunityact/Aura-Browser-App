@@ -57,6 +57,8 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.auth.AuthUserProfile
 import com.example.designsystem.VeyraTopBar
+import com.example.premium.PremiumEntitlementSnapshot
+import com.example.ui.premium.VeyraPremiumEntryCard
 import com.example.ui.theme.VeyraErrorRed
 import com.example.ui.theme.VeyraSuccessGreen
 
@@ -68,7 +70,9 @@ fun AccountProfileScreen(
     requiresRecentLogin: Boolean,
     onLogout: () -> Unit,
     onDeleteAccount: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    premiumEntitlement: PremiumEntitlementSnapshot = PremiumEntitlementSnapshot(),
+    onOpenPremium: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
@@ -187,6 +191,13 @@ fun AccountProfileScreen(
                 if (!errorMessage.isNullOrBlank()) {
                     AuthErrorCard(message = errorMessage)
                 }
+
+                // VEYRA Premium Subscription Status Card
+                VeyraPremiumEntryCard(
+                    entitlement = premiumEntitlement,
+                    onClick = onOpenPremium,
+                    testTagName = "profile_premium_entry_card"
+                )
 
                 // Account Details Card
                 Surface(

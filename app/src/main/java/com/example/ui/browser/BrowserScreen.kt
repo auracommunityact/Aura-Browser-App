@@ -102,7 +102,11 @@ import androidx.compose.ui.text.font.FontWeight
 import com.example.ghost.GhostSessionSnapshot
 import com.example.ghost.GhostShieldState
 import com.example.navigation.LibrarySection
+import com.example.premium.PremiumEntitlementSnapshot
+import com.example.premium.PremiumFeature
 import com.example.tabs.BrowserTab
+import com.example.ui.premium.PremiumCrownBadge
+import com.example.ui.premium.VeyraPremiumEntryCard
 import com.example.ui.theme.VeyraErrorRed
 import org.mozilla.geckoview.GeckoView
 
@@ -169,7 +173,9 @@ fun BrowserScreen(
     onSavePageToPrivateStorage: () -> Unit = {},
     onSaveBookmarkToPrivateStorage: () -> Unit = {},
     onOpenPrivateStorage: () -> Unit = {},
-    onLockGhostNow: () -> Unit = {}
+    onLockGhostNow: () -> Unit = {},
+    premiumEntitlement: PremiumEntitlementSnapshot = PremiumEntitlementSnapshot(),
+    onOpenPremium: (PremiumFeature?) -> Unit = {}
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -628,6 +634,16 @@ fun BrowserScreen(
 
                 Spacer(Modifier.height(6.dp))
 
+                VeyraPremiumEntryCard(
+                    entitlement = premiumEntitlement,
+                    onClick = {
+                        isMenuOpen = false
+                        onOpenPremium(null)
+                    },
+                    modifier = Modifier.padding(vertical = 4.dp),
+                    testTagName = "browser_menu_premium_entry_card"
+                )
+
                 // PC Mode (Ubuntu / Xfce Desktop Environment) featured toggle card
                 if (com.example.FeatureFlags.isPcModeEnabled) {
                     Surface(
@@ -795,10 +811,17 @@ fun BrowserScreen(
                         onExecuteGhostPanic()
                     }
                 }
+                val isPremiumLocked = !premiumEntitlement.isPremiumUnlocked()
                 BrowserMenuRow(
                     icon = Icons.Default.Security,
                     label = stringResource(R.string.ghost_control_center_title),
-                    testTag = "browser_menu_ghost_control"
+                    testTag = "browser_menu_ghost_control",
+                    trailingBadge = {
+                        PremiumCrownBadge(
+                            isLocked = isPremiumLocked,
+                            testTagName = "browser_menu_ghost_crown_badge"
+                        )
+                    }
                 ) {
                     isMenuOpen = false
                     onOpenGhostControlCenter()
@@ -806,7 +829,13 @@ fun BrowserScreen(
                 BrowserMenuRow(
                     icon = Icons.Default.Folder,
                     label = stringResource(R.string.private_storage_title),
-                    testTag = "browser_menu_private_storage"
+                    testTag = "browser_menu_private_storage",
+                    trailingBadge = {
+                        PremiumCrownBadge(
+                            isLocked = isPremiumLocked,
+                            testTagName = "browser_menu_private_storage_crown_badge"
+                        )
+                    }
                 ) {
                     isMenuOpen = false
                     onOpenPrivateStorage()
@@ -814,7 +843,10 @@ fun BrowserScreen(
                 BrowserMenuRow(
                     icon = Icons.Default.SaveAlt,
                     label = "Save Page to VEYRA Private Storage",
-                    testTag = "browser_menu_save_page_private"
+                    testTag = "browser_menu_save_page_private",
+                    trailingBadge = {
+                        PremiumCrownBadge(isLocked = isPremiumLocked)
+                    }
                 ) {
                     isMenuOpen = false
                     onSavePageToPrivateStorage()
@@ -822,7 +854,10 @@ fun BrowserScreen(
                 BrowserMenuRow(
                     icon = Icons.Default.Bookmark,
                     label = "Save Bookmark to Private Storage",
-                    testTag = "browser_menu_save_bookmark_private"
+                    testTag = "browser_menu_save_bookmark_private",
+                    trailingBadge = {
+                        PremiumCrownBadge(isLocked = isPremiumLocked)
+                    }
                 ) {
                     isMenuOpen = false
                     onSaveBookmarkToPrivateStorage()
@@ -842,7 +877,13 @@ fun BrowserScreen(
                     } else {
                         stringResource(R.string.menu_private_dns_adblocker)
                     },
-                    testTag = "menu_private_dns_item"
+                    testTag = "menu_private_dns_item",
+                    trailingBadge = {
+                        PremiumCrownBadge(
+                            isLocked = isPremiumLocked,
+                            testTagName = "browser_menu_private_dns_crown_badge"
+                        )
+                    }
                 ) {
                     isMenuOpen = false
                     onOpenPrivateDnsAdBlocker()
@@ -925,6 +966,7 @@ private fun BrowserMenuRow(
     icon: ImageVector,
     label: String,
     testTag: String? = null,
+    trailingBadge: (@Composable () -> Unit)? = null,
     onClick: () -> Unit
 ) {
     Row(
@@ -946,7 +988,13 @@ private fun BrowserMenuRow(
         Text(
             text = label,
             style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurface
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
+        if (trailingBadge != null) {
+            trailingBadge()
+        }
     }
 }

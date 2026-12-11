@@ -38,3 +38,12 @@
 -keep class org.mozilla.gecko.util.WebAuthnUtils { *; }
 -keep class org.mozilla.gecko.util.WebAuthnUtils$* { *; }
 
+# Preserve Razorpay Android Checkout SDK & PaymentResultWithDataListener callbacks
+-keepclassmembers class * implements com.razorpay.PaymentResultWithDataListener {
+    public void onPaymentSuccess(java.lang.String, com.razorpay.PaymentData);
+    public void onPaymentError(int, java.lang.String, com.razorpay.PaymentData);
+}
+-keep class com.razorpay.** { *; }
+-dontwarn com.razorpay.**
+
+

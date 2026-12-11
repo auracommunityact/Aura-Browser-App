@@ -106,9 +106,13 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Warning
 import com.example.ghost.GhostSessionSnapshot
 import com.example.ghost.GhostShieldState
+import com.example.premium.PremiumEntitlementSnapshot
+import com.example.premium.PremiumFeature
 import com.example.settings.BrowserPreferences
 import com.example.settings.HomeShortcut
 import com.example.settings.HomeWallpaper
+import com.example.ui.premium.PremiumCrownBadge
+import com.example.ui.premium.VeyraPremiumEntryCard
 import com.example.ui.theme.VeyraErrorRed
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -148,7 +152,9 @@ fun HomeScreen(
     privateStorageFileCount: Int = 0,
     onOpenGhostControlCenter: () -> Unit = {},
     onExecuteGhostPanic: () -> Unit = {},
-    onOpenPrivateStorage: () -> Unit = {}
+    onOpenPrivateStorage: () -> Unit = {},
+    premiumEntitlement: PremiumEntitlementSnapshot = PremiumEntitlementSnapshot(),
+    onOpenPremium: (PremiumFeature?) -> Unit = {}
 ) {
     val focusManager = LocalFocusManager.current
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -1016,6 +1022,15 @@ fun HomeScreen(
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(bottom = 8.dp)
                 )
+                VeyraPremiumEntryCard(
+                    entitlement = premiumEntitlement,
+                    onClick = {
+                        isMenuOpen = false
+                        onOpenPremium(null)
+                    },
+                    modifier = Modifier.padding(bottom = 8.dp),
+                    testTagName = "home_menu_premium_entry_card"
+                )
                 if (com.example.FeatureFlags.isPcModeEnabled) {
                     Surface(
                         onClick = {
@@ -1148,19 +1163,32 @@ fun HomeScreen(
                         onEndIncognitoSession()
                     }
                 }
+                val isPremiumLocked = !premiumEntitlement.isPremiumUnlocked()
                 HomeMenuRow(
-                    Icons.Default.Security,
-                    stringResource(R.string.ghost_control_center_title)
+                    icon = Icons.Default.Security,
+                    label = stringResource(R.string.ghost_control_center_title),
+                    trailingBadge = {
+                        PremiumCrownBadge(
+                            isLocked = isPremiumLocked,
+                            testTagName = "home_menu_ghost_crown_badge"
+                        )
+                    }
                 ) {
                     isMenuOpen = false
                     onOpenGhostControlCenter()
                 }
                 HomeMenuRow(
-                    Icons.Default.Folder,
-                    if (privateStorageFileCount > 0) {
+                    icon = Icons.Default.Folder,
+                    label = if (privateStorageFileCount > 0) {
                         "${stringResource(R.string.private_storage_title)} ($privateStorageFileCount)"
                     } else {
                         stringResource(R.string.private_storage_title)
+                    },
+                    trailingBadge = {
+                        PremiumCrownBadge(
+                            isLocked = isPremiumLocked,
+                            testTagName = "home_menu_private_storage_crown_badge"
+                        )
                     }
                 ) {
                     isMenuOpen = false
@@ -1358,6 +1386,7 @@ private fun BrowsingStatColumn(
 private fun HomeMenuRow(
     icon: ImageVector,
     label: String,
+    trailingBadge: (@Composable () -> Unit)? = null,
     onClick: () -> Unit
 ) {
     Row(
@@ -1378,7 +1407,13 @@ private fun HomeMenuRow(
         Text(
             text = label,
             style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurface
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
+        if (trailingBadge != null) {
+            trailingBadge()
+        }
     }
 }

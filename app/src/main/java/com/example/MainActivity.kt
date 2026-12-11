@@ -99,21 +99,28 @@ import com.example.ui.permissions.SiteSettingsSheet
 import com.example.ui.permissions.WebsitePermissionDialog
 import com.example.ui.permissions.WebsitePermissionsScreen
 import com.example.privatestorage.VeyraPrivateDocumentsProvider
+import com.example.premium.PremiumFeature
+import com.example.premium.PremiumViewModel
+import com.example.premium.RazorpayCheckoutLauncher
 import com.example.ui.ghost.GhostControlCenterScreen
 import com.example.ui.ghost.GhostSecurityLockOverlay
 import com.example.ui.ghost.formatStorageBytes
+import com.example.ui.premium.VeyraPremiumScreen
 import com.example.ui.privatestorage.PrivateStorageScreen
 import com.example.ui.settings.SettingsScreen
 import com.example.ui.splash.VeyraSplashScreen
 import com.example.ui.tabs.TabManagerScreen
 import com.example.ui.theme.VeyraBrowserTheme
+import com.razorpay.PaymentData
+import com.razorpay.PaymentResultWithDataListener
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-class MainActivity : FragmentActivity() {
+class MainActivity : FragmentActivity(), PaymentResultWithDataListener {
 
     private var activeViewModel: BrowserViewModel? = null
+    private var activePremiumViewModel: PremiumViewModel? = null
     private val pcModeActivationManager = PcModeActivationManager()
     private var pcModeHardwareKeyHandler: ((KeyEvent) -> Boolean)? = null
     private var mobileHardwareKeyHandler: ((KeyEvent) -> Boolean)? = null
@@ -130,6 +137,9 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Preload official Razorpay Checkout SDK assets cleanly on app start
+        RazorpayCheckoutLauncher.preloadSafely(applicationContext)
 
         // Register first-launch native permission/role launchers before STARTED
         firstLaunchNotificationPermissionLauncher = registerForActivityResult(
@@ -206,6 +216,7 @@ class MainActivity : FragmentActivity() {
                 pendingOpenPrivateStorageUnlock = openPrivateStorageUnlock,
                 onConsumePrivateStorageUnlock = { pendingOpenPrivateStorageUnlock.value = false },
                 onBindViewModel = { vm -> activeViewModel = vm },
+                onBindPremiumViewModel = { pvm -> activePremiumViewModel = pvm },
                 onRegisterPcHardwareKeyHandler = { handler -> pcModeHardwareKeyHandler = handler },
                 onRegisterMobileHardwareKeyHandler = { handler -> mobileHardwareKeyHandler = handler },
                 onApplyPcModeWindowState = { enabled -> applyPcModeSystemWindowState(enabled) }
@@ -213,6 +224,25 @@ class MainActivity : FragmentActivity() {
         }
 
         scheduleFirstLaunchPromptsIfNeeded()
+    }
+
+    override fun onPaymentSuccess(razorpayPaymentId: String?, paymentData: PaymentData?) {
+        val pvm = activePremiumViewModel ?: return
+        val callback = RazorpayCheckoutLauncher.parseSuccessCallback(
+            razorpayPaymentId = razorpayPaymentId,
+            paymentData = paymentData,
+            expectedSubscriptionId = pvm.currentExpectedCheckoutSubscriptionId()
+        )
+        pvm.handleRazorpayCallback(callback)
+    }
+
+    override fun onPaymentError(code: Int, response: String?, paymentData: PaymentData?) {
+        val pvm = activePremiumViewModel ?: return
+        val callback = RazorpayCheckoutLauncher.parseErrorCallback(
+            code = code,
+            rawResponse = response
+        )
+        pvm.handleRazorpayCallback(callback)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -420,6 +450,7 @@ private fun VeyraBrowserApp(
     pendingOpenPrivateStorageUnlock: Boolean,
     onConsumePrivateStorageUnlock: () -> Unit,
     onBindViewModel: (BrowserViewModel?) -> Unit,
+    onBindPremiumViewModel: (PremiumViewModel?) -> Unit,
     onRegisterPcHardwareKeyHandler: (((KeyEvent) -> Boolean)?) -> Unit,
     onRegisterMobileHardwareKeyHandler: (((KeyEvent) -> Boolean)?) -> Unit,
     onApplyPcModeWindowState: (Boolean) -> Unit
@@ -442,9 +473,22 @@ private fun VeyraBrowserApp(
         }
     )
 
+    val premiumViewModel: PremiumViewModel = viewModel(
+        factory = viewModelFactory {
+            initializer {
+                PremiumViewModel(appContext = context.applicationContext)
+            }
+        }
+    )
+
     DisposableEffect(viewModel) {
         onBindViewModel(viewModel)
         onDispose { onBindViewModel(null) }
+    }
+
+    DisposableEffect(premiumViewModel) {
+        onBindPremiumViewModel(premiumViewModel)
+        onDispose { onBindPremiumViewModel(null) }
     }
 
     val tabs by viewModel.tabs.collectAsStateWithLifecycle()
@@ -499,11 +543,21 @@ private fun VeyraBrowserApp(
     val isPrivateStorageUnlocked by viewModel.isPrivateStorageUnlocked.collectAsStateWithLifecycle()
     val privateStorageNodes by viewModel.privateStorageNodes.collectAsStateWithLifecycle()
     val privateStorageUsage by viewModel.privateStorageUsage.collectAsStateWithLifecycle()
+    val premiumUiState by premiumViewModel.uiState.collectAsStateWithLifecycle()
 
-    LaunchedEffect(pendingOpenPrivateStorageUnlock) {
+    LaunchedEffect(signedInUser?.uid) {
+        premiumViewModel.syncForUser(signedInUser)
+    }
+
+    LaunchedEffect(pendingOpenPrivateStorageUnlock, premiumUiState.isPremiumActive) {
         if (pendingOpenPrivateStorageUnlock) {
             onConsumePrivateStorageUnlock()
-            viewModel.openPrivateStorage()
+            if (premiumUiState.isPremiumActive) {
+                viewModel.openPrivateStorage()
+            } else {
+                premiumViewModel.setHighlightedFeature(PremiumFeature.PRIVATE_STORAGE)
+                viewModel.navigateTo(AuraDestination.Premium(PremiumFeature.PRIVATE_STORAGE))
+            }
         }
     }
 
@@ -928,6 +982,36 @@ private fun VeyraBrowserApp(
     val incognitoTabCount = remember(tabs) { tabs.count { it.isIncognito } }
     val hostActivity = PcModeActivationManager.findValidHostActivity(context)
 
+    LaunchedEffect(premiumUiState.pendingCheckoutLaunch, hostActivity) {
+        val launchRequest = premiumUiState.pendingCheckoutLaunch ?: return@LaunchedEffect
+        premiumViewModel.consumePendingCheckoutLaunch()
+        val activity = hostActivity
+        if (activity == null || activity.isFinishing || activity.isDestroyed) {
+            premiumViewModel.onCheckoutLaunchFailed(
+                "Unable to open Razorpay Checkout because the browser screen is no longer active."
+            )
+            return@LaunchedEffect
+        }
+        RazorpayCheckoutLauncher.openCheckout(activity, launchRequest).onFailure { err ->
+            premiumViewModel.onCheckoutLaunchFailed(
+                err.message ?: "Unable to start Razorpay LIVE Checkout."
+            )
+        }
+    }
+
+    fun openPremiumScreen(highlightedFeature: PremiumFeature? = null) {
+        premiumViewModel.setHighlightedFeature(highlightedFeature)
+        viewModel.navigateTo(AuraDestination.Premium(highlightedFeature))
+    }
+
+    fun requirePremiumOrRun(feature: PremiumFeature, action: () -> Unit) {
+        if (premiumUiState.isPremiumActive) {
+            action()
+        } else {
+            openPremiumScreen(feature)
+        }
+    }
+
     val shouldFlagSecure = (isPrivateActive && ghostSecurityConfig.flagSecureEnabled) ||
         destination == AuraDestination.PrivateStorage ||
         destination == AuraDestination.GhostControlCenter
@@ -1138,9 +1222,19 @@ private fun VeyraBrowserApp(
                                     ghostSession = ghostSession,
                                     ghostShield = ghostShield,
                                     privateStorageFileCount = privateStorageUsage.totalFileCount,
-                                    onOpenGhostControlCenter = { viewModel.openGhostControlCenter() },
+                                    onOpenGhostControlCenter = {
+                                        requirePremiumOrRun(PremiumFeature.GHOST_CONTROL_CENTER) {
+                                            viewModel.openGhostControlCenter()
+                                        }
+                                    },
                                     onExecuteGhostPanic = { viewModel.executeGhostPanic() },
-                                    onOpenPrivateStorage = { viewModel.openPrivateStorage() }
+                                    onOpenPrivateStorage = {
+                                        requirePremiumOrRun(PremiumFeature.PRIVATE_STORAGE) {
+                                            viewModel.openPrivateStorage()
+                                        }
+                                    },
+                                    premiumEntitlement = premiumUiState.entitlement,
+                                    onOpenPremium = { feature -> openPremiumScreen(feature) }
                                 )
                             }
 
@@ -1188,7 +1282,9 @@ private fun VeyraBrowserApp(
                                             else -> adBlockerUiState.config.mode.displayName
                                         },
                                         onOpenPrivateDnsAdBlocker = {
-                                            viewModel.navigateTo(AuraDestination.PrivateDnsAdBlocker)
+                                            requirePremiumOrRun(PremiumFeature.PRIVATE_DNS_AD_BLOCKER) {
+                                                viewModel.navigateTo(AuraDestination.PrivateDnsAdBlocker)
+                                            }
                                         },
                                         searchEngineName = preferences.searchEngine.displayName,
                                         recentSearches = recentSearches,
@@ -1205,12 +1301,30 @@ private fun VeyraBrowserApp(
                                         onEndIncognitoSession = { viewModel.endIncognitoSession() },
                                         ghostSession = ghostSession,
                                         ghostShield = ghostShield,
-                                        onOpenGhostControlCenter = { viewModel.openGhostControlCenter() },
+                                        onOpenGhostControlCenter = {
+                                            requirePremiumOrRun(PremiumFeature.GHOST_CONTROL_CENTER) {
+                                                viewModel.openGhostControlCenter()
+                                            }
+                                        },
                                         onExecuteGhostPanic = { viewModel.executeGhostPanic() },
-                                        onSavePageToPrivateStorage = { viewModel.saveActiveWebpageToPrivateStorage() },
-                                        onSaveBookmarkToPrivateStorage = { viewModel.saveActiveBookmarkToPrivateStorage() },
-                                        onOpenPrivateStorage = { viewModel.openPrivateStorage() },
-                                        onLockGhostNow = { viewModel.lockGhostModeManually() }
+                                        onSavePageToPrivateStorage = {
+                                            requirePremiumOrRun(PremiumFeature.PRIVATE_STORAGE) {
+                                                viewModel.saveActiveWebpageToPrivateStorage()
+                                            }
+                                        },
+                                        onSaveBookmarkToPrivateStorage = {
+                                            requirePremiumOrRun(PremiumFeature.PRIVATE_STORAGE) {
+                                                viewModel.saveActiveBookmarkToPrivateStorage()
+                                            }
+                                        },
+                                        onOpenPrivateStorage = {
+                                            requirePremiumOrRun(PremiumFeature.PRIVATE_STORAGE) {
+                                                viewModel.openPrivateStorage()
+                                            }
+                                        },
+                                        onLockGhostNow = { viewModel.lockGhostModeManually() },
+                                        premiumEntitlement = premiumUiState.entitlement,
+                                        onOpenPremium = { feature -> openPremiumScreen(feature) }
                                     )
                                 }
                             }
@@ -1267,7 +1381,9 @@ private fun VeyraBrowserApp(
                                     onOpenSettings = { viewModel.navigateTo(AuraDestination.Settings) },
                                     onBack = { viewModel.returnToMainView() },
                                     onSaveDownloadToPrivateStorage = { item ->
-                                        viewModel.saveNormalDownloadToPrivateStorage(item)
+                                        requirePremiumOrRun(PremiumFeature.PRIVATE_STORAGE) {
+                                            viewModel.saveNormalDownloadToPrivateStorage(item)
+                                        }
                                     }
                                 )
                             }
@@ -1348,7 +1464,9 @@ private fun VeyraBrowserApp(
                                         "Off"
                                     },
                                     onOpenPrivateDnsAdBlocker = {
-                                        viewModel.navigateTo(AuraDestination.PrivateDnsAdBlocker)
+                                        requirePremiumOrRun(PremiumFeature.PRIVATE_DNS_AD_BLOCKER) {
+                                            viewModel.navigateTo(AuraDestination.PrivateDnsAdBlocker)
+                                        }
                                     },
                                     ghostModeSummary = if (ghostSession.isActive) {
                                         "Active • ${ghostShield.sessionTrackersBlocked} blocked • ${ghostSession.identities.size} identity"
@@ -1360,8 +1478,18 @@ private fun VeyraBrowserApp(
                                     } else {
                                         "Permanent AES-256 encrypted storage • Android Files integrated"
                                     },
-                                    onOpenGhostControlCenter = { viewModel.openGhostControlCenter() },
-                                    onOpenPrivateStorage = { viewModel.openPrivateStorage() },
+                                    onOpenGhostControlCenter = {
+                                        requirePremiumOrRun(PremiumFeature.GHOST_CONTROL_CENTER) {
+                                            viewModel.openGhostControlCenter()
+                                        }
+                                    },
+                                    onOpenPrivateStorage = {
+                                        requirePremiumOrRun(PremiumFeature.PRIVATE_STORAGE) {
+                                            viewModel.openPrivateStorage()
+                                        }
+                                    },
+                                    premiumEntitlement = premiumUiState.entitlement,
+                                    onOpenPremium = { feature -> openPremiumScreen(feature) },
                                     onBack = { viewModel.returnToMainView() }
                                 )
                             }
@@ -1525,7 +1653,9 @@ private fun VeyraBrowserApp(
                                                 viewModel.returnToMainView()
                                             }
                                         },
-                                        onBack = { viewModel.returnToMainView() }
+                                        onBack = { viewModel.returnToMainView() },
+                                        premiumEntitlement = premiumUiState.entitlement,
+                                        onOpenPremium = { openPremiumScreen(null) }
                                     )
                                 } else {
                                     AuthLoginScreen(
@@ -1627,6 +1757,35 @@ private fun VeyraBrowserApp(
                                     onBack = { viewModel.returnToMainView() }
                                 )
                             }
+
+                            is AuraDestination.Premium -> {
+                                VeyraPremiumScreen(
+                                    uiState = premiumUiState,
+                                    signedInUser = signedInUser,
+                                    onBack = { viewModel.returnToMainView() },
+                                    onSelectPlan = { plan -> premiumViewModel.selectPlan(plan) },
+                                    onRequestSubscribe = { plan ->
+                                        premiumViewModel.requestSubscribeConfirmation(plan, signedInUser)
+                                    },
+                                    onConfirmLiveSubscribe = {
+                                        premiumViewModel.confirmAndCreateLiveSubscription(signedInUser)
+                                    },
+                                    onDismissSubscribeConfirmation = {
+                                        premiumViewModel.dismissCheckoutConfirmation()
+                                    },
+                                    onCheckOrRestoreStatus = {
+                                        premiumViewModel.refreshSubscriptionAndPlans(
+                                            user = signedInUser,
+                                            userInitiated = true
+                                        )
+                                    },
+                                    onOpenSignIn = {
+                                        authViewModel.clearFormError()
+                                        viewModel.navigateTo(AuraDestination.Login)
+                                    },
+                                    onClearNotice = { premiumViewModel.clearStatusNotice() }
+                                )
+                            }
                         }
 
                         // Ghost Lock Full-Screen Security Gate (preserves open Ghost web tabs without unloading
@@ -1694,7 +1853,12 @@ private fun VeyraBrowserApp(
                         onPauseAdBlockForSite = { viewModel.pauseAdBlockForSite(currentTab.url) },
                         onAllowlistSite = { viewModel.addAdBlockWhitelistDomain(currentTab.url) },
                         onRestoreAdBlockForSite = { viewModel.restoreAdBlockForSite(currentTab.url) },
-                        onOpenPrivateDnsSettings = { viewModel.navigateTo(AuraDestination.PrivateDnsAdBlocker) },
+                        onOpenPrivateDnsSettings = {
+                            viewModel.closeSiteSettingsSheet()
+                            requirePremiumOrRun(PremiumFeature.PRIVATE_DNS_AD_BLOCKER) {
+                                viewModel.navigateTo(AuraDestination.PrivateDnsAdBlocker)
+                            }
+                        },
                         onDismiss = { viewModel.closeSiteSettingsSheet() }
                     )
                 }

@@ -23,6 +23,7 @@ sealed interface AuraDestination {
     data object PrivateDnsAdBlocker : AuraDestination
     data object PrivateStorage : AuraDestination
     data object GhostControlCenter : AuraDestination
+    data class Premium(val highlightedFeature: com.example.premium.PremiumFeature? = null) : AuraDestination
 }
 
 object AuraRoutes {
@@ -41,4 +42,5 @@ object AuraRoutes {
     const val ROUTE_PRIVATE_DNS_AD_BLOCKER = "private_dns_ad_blocker"
     const val ROUTE_PRIVATE_STORAGE = "private_storage"
     const val ROUTE_GHOST_CONTROL_CENTER = "ghost_control_center"
+    const val ROUTE_PREMIUM = "premium"
 }
