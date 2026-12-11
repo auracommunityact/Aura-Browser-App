@@ -471,46 +471,48 @@ fun HomeScreen(
                                 }
                             }
 
-                            Surface(
-                                onClick = { onTogglePcMode(!preferences.pcModeEnabled) },
-                                shape = RoundedCornerShape(999.dp),
-                                color = if (preferences.pcModeEnabled) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerLow
-                                },
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (preferences.pcModeEnabled) {
-                                        MaterialTheme.colorScheme.primary
+                            if (com.example.FeatureFlags.isPcModeEnabled) {
+                                Surface(
+                                    onClick = { onTogglePcMode(!preferences.pcModeEnabled) },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (preferences.pcModeEnabled) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
                                     } else {
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                                    }
-                                ),
-                                modifier = Modifier.testTag("home_pc_mode_chip")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        MaterialTheme.colorScheme.surfaceContainerLow
+                                    },
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (preferences.pcModeEnabled) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                        }
+                                    ),
+                                    modifier = Modifier.testTag("home_pc_mode_chip")
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Computer,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Text(
-                                        text = stringResource(
-                                            if (preferences.pcModeEnabled) {
-                                                R.string.pc_mode_active_chip_label
-                                            } else {
-                                                R.string.pc_mode_chip_label
-                                            }
-                                        ),
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Computer,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Text(
+                                            text = stringResource(
+                                                if (preferences.pcModeEnabled) {
+                                                    R.string.pc_mode_active_chip_label
+                                                } else {
+                                                    R.string.pc_mode_chip_label
+                                                }
+                                            ),
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                 }
                             }
 
@@ -1014,49 +1016,51 @@ fun HomeScreen(
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(bottom = 8.dp)
                 )
-                Surface(
-                    onClick = {
-                        isMenuOpen = false
-                        onTogglePcMode(!preferences.pcModeEnabled)
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 6.dp)
-                        .testTag("home_menu_pc_mode_card")
-                ) {
-                    Row(
+                if (com.example.FeatureFlags.isPcModeEnabled) {
+                    Surface(
+                        onClick = {
+                            isMenuOpen = false
+                            onTogglePcMode(!preferences.pcModeEnabled)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            .padding(bottom = 6.dp)
+                            .testTag("home_menu_pc_mode_card")
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Computer,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (preferences.pcModeEnabled) {
-                                    "Exit PC Mode (Ubuntu Desktop)"
-                                } else {
-                                    stringResource(R.string.pc_mode_title)
-                                },
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Computer,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp)
                             )
-                            Text(
-                                text = stringResource(R.string.pc_mode_subtitle),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (preferences.pcModeEnabled) {
+                                        "Exit PC Mode (Ubuntu Desktop)"
+                                    } else {
+                                        stringResource(R.string.pc_mode_title)
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = stringResource(R.string.pc_mode_subtitle),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }

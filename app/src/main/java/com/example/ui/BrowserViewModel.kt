@@ -1622,6 +1622,7 @@ class BrowserViewModel(
         enabled: Boolean,
         resolvedInputMode: com.example.settings.BrowserInputMode? = null
     ) {
+        if (enabled && !com.example.FeatureFlags.isPcModeEnabled) return
         com.example.settings.PcModeStore.setPcModeEnabledSeamlessly(
             context = appContext,
             enabled = enabled,
@@ -1709,6 +1710,7 @@ class BrowserViewModel(
         _currentDestination.value = AuraDestination.Browser
     }
     fun selectInputMode(mode: com.example.settings.BrowserInputMode) {
+        if (mode.requiresPcMode && !com.example.FeatureFlags.isPcModeEnabled) return
         val wasPcEnabled = com.example.settings.PcModeStore.isPcModeEnabled(appContext)
         val willBePcEnabled = mode.requiresPcMode
         com.example.settings.PcModeStore.setInputMode(appContext, mode)
@@ -1746,6 +1748,7 @@ class BrowserViewModel(
     }
 
     fun completePcOnboarding(selectedMode: com.example.settings.BrowserInputMode) {
+        if (!com.example.FeatureFlags.isPcModeEnabled) return
         val resolvedMode = if (selectedMode.requiresPcMode) {
             selectedMode
         } else {

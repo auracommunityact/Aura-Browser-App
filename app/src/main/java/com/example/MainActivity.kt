@@ -172,8 +172,16 @@ class MainActivity : FragmentActivity() {
             window.isNavigationBarContrastEnforced = false
         }
 
-        val initialPcMode = PcModeStore.isPcModeEnabled(this)
-        val playUbuntuBootSplash = PcModeStore.consumePendingBootSplash(this) || initialPcMode
+        val initialPcMode = if (FeatureFlags.isPcModeEnabled) {
+            PcModeStore.isPcModeEnabled(this)
+        } else {
+            false
+        }
+        val playUbuntuBootSplash = if (FeatureFlags.isPcModeEnabled) {
+            PcModeStore.consumePendingBootSplash(this) || initialPcMode
+        } else {
+            false
+        }
         applyPcModeSystemWindowState(initialPcMode)
 
         setContent {
@@ -208,7 +216,7 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (pcModeHardwareKeyHandler?.invoke(event) == true) {
+        if (FeatureFlags.isPcModeEnabled && pcModeHardwareKeyHandler?.invoke(event) == true) {
             return true
         }
         if (mobileHardwareKeyHandler?.invoke(event) == true) {
@@ -219,7 +227,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        val pcActive = PcModeStore.isPcModeEnabled(this)
+        val pcActive = FeatureFlags.isPcModeEnabled && PcModeStore.isPcModeEnabled(this)
         PcModeCrashLogger.logInfo(
             phase = "activity_config_changed",
             message = "Configuration changed (orientation=${newConfig.orientation}, sw=${newConfig.smallestScreenWidthDp}dp, pcMode=$pcActive, touchpadOverride=${pcModeActivationManager.isFullScreenTouchpadOrientationOverrideActive})",
@@ -233,10 +241,12 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun applyPcModeSystemWindowState(enabled: Boolean) {
+        val effectiveEnabled = FeatureFlags.isPcModeEnabled && enabled
         PcModeActivationManager.applySystemWindowState(
             activity = this,
-            pcModeEnabled = enabled,
-            fullScreenTouchpadActive = pcModeActivationManager.isFullScreenTouchpadOrientationOverrideActive
+            pcModeEnabled = effectiveEnabled,
+            fullScreenTouchpadActive = effectiveEnabled &&
+                pcModeActivationManager.isFullScreenTouchpadOrientationOverrideActive
         )
     }
 
@@ -499,7 +509,7 @@ private fun VeyraBrowserApp(
 
     var splashDone by remember { mutableStateOf(false) }
     var pendingPcModeRelaunchTarget by remember { mutableStateOf<Boolean?>(null) }
-    var isPcModeSession by remember { mutableStateOf(initialPcMode) }
+    var isPcModeSession by remember { mutableStateOf(FeatureFlags.isPcModeEnabled && initialPcMode) }
     var activePcInputModeOverride by remember { mutableStateOf<BrowserInputMode?>(null) }
     val consumedMobileShortcutKeys = remember { mutableSetOf<Int>() }
 
@@ -623,6 +633,7 @@ private fun VeyraBrowserApp(
 
     fun switchPcModeSeamlessly(targetEnabled: Boolean) {
         pendingPcModeRelaunchTarget = null
+        if (targetEnabled && !FeatureFlags.isPcModeEnabled) return
         pcModeActivationManager.executeTransition(
             context = context,
             targetEnabled = targetEnabled,
@@ -654,6 +665,7 @@ private fun VeyraBrowserApp(
 
     fun selectBrowserInputMode(mode: BrowserInputMode) {
         pendingPcModeRelaunchTarget = null
+        if (mode.requiresPcMode && !FeatureFlags.isPcModeEnabled) return
         val targetPc = mode.requiresPcMode
         if (isPcModeSession == targetPc) {
             runCatching {
@@ -938,7 +950,7 @@ private fun VeyraBrowserApp(
     ) {
         when {
             !splashDone || !preferencesLoaded -> {
-                if (playUbuntuBootSplash || isPcModeSession) {
+                if (FeatureFlags.isPcModeEnabled && (playUbuntuBootSplash || isPcModeSession)) {
                     UbuntuBootSplashScreen(onFinished = { splashDone = true })
                 } else {
                     VeyraSplashScreen(onFinished = { splashDone = true })
@@ -963,7 +975,7 @@ private fun VeyraBrowserApp(
                 ) { _ ->
                     Box(modifier = Modifier.fillMaxSize()) {
                         val dest = destination
-                        if (isPcModeSession && (dest == AuraDestination.Home || dest == AuraDestination.Browser)) {
+                        if (FeatureFlags.isPcModeEnabled && isPcModeSession && (dest == AuraDestination.Home || dest == AuraDestination.Browser)) {
                             val effectivePcInputMode = activePcInputModeOverride
                                 ?.takeIf { it.requiresPcMode }
                                 ?: preferences.inputMode.takeIf { it.requiresPcMode }
@@ -1762,12 +1774,14 @@ private fun VeyraBrowserApp(
                 }
 
                 // Relaunch Browser Confirmation Dialog for Ubuntu PC Mode toggle
-                pendingPcModeRelaunchTarget?.let { enablingTarget ->
-                    PcModeRelaunchDialog(
-                        enablingPcMode = enablingTarget,
-                        onConfirmRelaunch = { confirmPcModeRelaunch(enablingTarget) },
-                        onDismiss = { pendingPcModeRelaunchTarget = null }
-                    )
+                if (FeatureFlags.isPcModeEnabled) {
+                    pendingPcModeRelaunchTarget?.let { enablingTarget ->
+                        PcModeRelaunchDialog(
+                            enablingPcMode = enablingTarget,
+                            onConfirmRelaunch = { confirmPcModeRelaunch(enablingTarget) },
+                            onDismiss = { pendingPcModeRelaunchTarget = null }
+                        )
+                    }
                 }
             }
         }

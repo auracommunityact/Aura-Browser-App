@@ -575,10 +575,11 @@ class TabManager(
         reloadActiveWebTab: Boolean = true,
         deferReloadUntilNextAttach: Boolean = false
     ) {
-        currentPreferences = currentPreferences.copy(pcModeEnabled = enabled)
+        val effectiveEnabled = enabled && com.example.FeatureFlags.isPcModeEnabled
+        currentPreferences = currentPreferences.copy(pcModeEnabled = effectiveEnabled)
         runOnMainThread {
             GeckoRuntimeProvider.applyPreferences(currentPreferences)
-            val targetDesktop = enabled || currentPreferences.desktopModeDefault
+            val targetDesktop = effectiveEnabled || currentPreferences.desktopModeDefault
             _tabs.update { list -> list.map { it.copy(isDesktopMode = targetDesktop) } }
             sessions.values.toList().forEach { session ->
                 runCatching {

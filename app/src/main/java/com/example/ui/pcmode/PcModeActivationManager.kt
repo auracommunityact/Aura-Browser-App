@@ -12,6 +12,7 @@ import android.view.Window
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.example.FeatureFlags
 import com.example.navigation.AuraDestination
 import com.example.settings.BrowserInputMode
 import com.example.settings.PcModeStore
@@ -131,6 +132,11 @@ class PcModeActivationManager(
         onCommitUiState: (enabled: Boolean, resolvedInputMode: BrowserInputMode) -> Unit,
         onFallbackToMobileUi: (userMessage: String) -> Unit
     ): PcModeTransitionResult {
+        // Step 0: Respect centralized v1.0.0 release feature flag (temporarily hidden PC Mode)
+        if (targetEnabled && !FeatureFlags.isPcModeEnabled) {
+            return PcModeTransitionResult.IgnoredDuplicate("PC Mode is temporarily disabled by feature flag")
+        }
+
         // Step 1: Reject no-op transitions when mode & input mode already match
         if (targetEnabled == currentPcModeActive && requestedInputMode == null) {
             return PcModeTransitionResult.IgnoredDuplicate("PC Mode is already ${if (targetEnabled) "active" else "inactive"}")

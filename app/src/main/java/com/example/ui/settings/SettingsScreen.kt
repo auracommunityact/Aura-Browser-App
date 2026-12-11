@@ -260,107 +260,109 @@ fun SettingsScreen(
     }
 
     val allSettings = buildList {
-        // 0. PC MODE (Featured at top for immediate visibility)
-        add(
-            SearchableSettingRow(
-                entry = SettingsSearchEntry(
-                    id = "pc_mode",
-                    section = "PC MODE",
-                    title = pcModeTitle,
-                    subtitle = pcModeSubtitle,
-                    keywords = "pc mode pcmode ubuntu desktop xfce linux computer virtual mouse cursor trackpad landscape 1280px fullscreen"
-                )
-            ) {
-                VeyraSettingsItem(
-                    icon = Icons.Default.Computer,
-                    title = pcModeTitle,
-                    subtitle = pcModeSubtitle,
-                    checked = preferences.pcModeEnabled,
-                    onCheckedChange = onPcModeToggled,
-                    modifier = Modifier.testTag("settings_pc_mode_toggle")
-                )
-            }
-        )
-        add(
-            SearchableSettingRow(
-                entry = SettingsSearchEntry(
-                    id = "browser_input_mode",
-                    section = "PC MODE",
-                    title = "Input Control Mode",
-                    subtitle = preferences.inputMode.shortDescription,
-                    keywords = "input mode touch pc touchscreen virtual touchpad external mouse bluetooth usb four mode"
-                )
-            ) {
-                VeyraSettingsItem(
-                    icon = Icons.Default.Mouse,
-                    title = "Input Control Mode",
-                    subtitle = preferences.inputMode.shortDescription,
-                    trailingText = preferences.inputMode.shortLabel,
-                    onClick = { activeDialog = SettingsDialogType.BROWSER_INPUT_MODE },
-                    modifier = Modifier.testTag("settings_browser_input_mode")
-                )
-            }
-        )
-        add(
-            SearchableSettingRow(
-                entry = SettingsSearchEntry(
-                    id = "pc_pointer_mode",
-                    section = "PC MODE",
-                    title = "PC Pointer / Cursor Mode",
-                    subtitle = preferences.pcPointerMode.shortDescription,
-                    keywords = "pointer cursor mode normal classic advance trackpad mouse touchpad gesture"
-                )
-            ) {
-                VeyraSettingsItem(
-                    icon = Icons.Default.Mouse,
-                    title = "PC Pointer / Cursor Mode",
-                    subtitle = preferences.pcPointerMode.shortDescription,
-                    trailingText = preferences.pcPointerMode.label,
-                    onClick = { activeDialog = SettingsDialogType.PC_POINTER_MODE },
-                    modifier = Modifier.testTag("settings_pc_pointer_mode")
-                )
-            }
-        )
-        add(
-            SearchableSettingRow(
-                entry = SettingsSearchEntry(
-                    id = "pc_cursor_size",
-                    section = "PC MODE",
-                    title = "PC Arrow Size",
-                    subtitle = "Virtual cursor scale (16px – 48px, default 24px) with live preview",
-                    keywords = "pc arrow size cursor scale pointer size mouse arrow 16px 24px 48px"
-                )
-            ) {
-                VeyraSettingsItem(
-                    icon = Icons.Default.Mouse,
-                    title = "PC Arrow Size",
-                    subtitle = "Virtual cursor scale (16px – 48px • Default 24px)",
-                    trailingText = "${preferences.pcCursorSizePx}px",
-                    onClick = { activeDialog = SettingsDialogType.PC_CURSOR_SIZE },
-                    modifier = Modifier.testTag("settings_pc_arrow_size")
-                )
-            }
-        )
-        add(
-            SearchableSettingRow(
-                entry = SettingsSearchEntry(
-                    id = "pc_cursor_sensitivity",
-                    section = "PC MODE",
-                    title = "PC Cursor Sensitivity",
-                    subtitle = "Speed multiplier for Classic Trackpad & Advance full-screen touchpad",
-                    keywords = "cursor sensitivity speed mouse trackpad touchpad pointer"
-                )
-            ) {
-                VeyraSettingsItem(
-                    icon = Icons.Default.Tune,
-                    title = "PC Cursor Sensitivity",
-                    subtitle = "Speed multiplier for Classic Trackpad & Advance full-screen touchpad",
-                    trailingText = String.format(Locale.US, "%.2fx", preferences.pcCursorSensitivity),
-                    onClick = { activeDialog = SettingsDialogType.PC_CURSOR_SENSITIVITY },
-                    modifier = Modifier.testTag("settings_pc_cursor_sensitivity")
-                )
-            }
-        )
+        // 0. PC MODE (Temporarily hidden for v1.0.0 release via FeatureFlags.PC_MODE_ENABLED)
+        if (com.example.FeatureFlags.isPcModeEnabled) {
+            add(
+                SearchableSettingRow(
+                    entry = SettingsSearchEntry(
+                        id = "pc_mode",
+                        section = "PC MODE",
+                        title = pcModeTitle,
+                        subtitle = pcModeSubtitle,
+                        keywords = "pc mode pcmode ubuntu desktop xfce linux computer virtual mouse cursor trackpad landscape 1280px fullscreen"
+                    )
+                ) {
+                    VeyraSettingsItem(
+                        icon = Icons.Default.Computer,
+                        title = pcModeTitle,
+                        subtitle = pcModeSubtitle,
+                        checked = preferences.pcModeEnabled,
+                        onCheckedChange = onPcModeToggled,
+                        modifier = Modifier.testTag("settings_pc_mode_toggle")
+                    )
+                }
+            )
+            add(
+                SearchableSettingRow(
+                    entry = SettingsSearchEntry(
+                        id = "browser_input_mode",
+                        section = "PC MODE",
+                        title = "Input Control Mode",
+                        subtitle = preferences.inputMode.shortDescription,
+                        keywords = "input mode touch pc touchscreen virtual touchpad external mouse bluetooth usb four mode"
+                    )
+                ) {
+                    VeyraSettingsItem(
+                        icon = Icons.Default.Mouse,
+                        title = "Input Control Mode",
+                        subtitle = preferences.inputMode.shortDescription,
+                        trailingText = preferences.inputMode.shortLabel,
+                        onClick = { activeDialog = SettingsDialogType.BROWSER_INPUT_MODE },
+                        modifier = Modifier.testTag("settings_browser_input_mode")
+                    )
+                }
+            )
+            add(
+                SearchableSettingRow(
+                    entry = SettingsSearchEntry(
+                        id = "pc_pointer_mode",
+                        section = "PC MODE",
+                        title = "PC Pointer / Cursor Mode",
+                        subtitle = preferences.pcPointerMode.shortDescription,
+                        keywords = "pointer cursor mode normal classic advance trackpad mouse touchpad gesture"
+                    )
+                ) {
+                    VeyraSettingsItem(
+                        icon = Icons.Default.Mouse,
+                        title = "PC Pointer / Cursor Mode",
+                        subtitle = preferences.pcPointerMode.shortDescription,
+                        trailingText = preferences.pcPointerMode.label,
+                        onClick = { activeDialog = SettingsDialogType.PC_POINTER_MODE },
+                        modifier = Modifier.testTag("settings_pc_pointer_mode")
+                    )
+                }
+            )
+            add(
+                SearchableSettingRow(
+                    entry = SettingsSearchEntry(
+                        id = "pc_cursor_size",
+                        section = "PC MODE",
+                        title = "PC Arrow Size",
+                        subtitle = "Virtual cursor scale (16px – 48px, default 24px) with live preview",
+                        keywords = "pc arrow size cursor scale pointer size mouse arrow 16px 24px 48px"
+                    )
+                ) {
+                    VeyraSettingsItem(
+                        icon = Icons.Default.Mouse,
+                        title = "PC Arrow Size",
+                        subtitle = "Virtual cursor scale (16px – 48px • Default 24px)",
+                        trailingText = "${preferences.pcCursorSizePx}px",
+                        onClick = { activeDialog = SettingsDialogType.PC_CURSOR_SIZE },
+                        modifier = Modifier.testTag("settings_pc_arrow_size")
+                    )
+                }
+            )
+            add(
+                SearchableSettingRow(
+                    entry = SettingsSearchEntry(
+                        id = "pc_cursor_sensitivity",
+                        section = "PC MODE",
+                        title = "PC Cursor Sensitivity",
+                        subtitle = "Speed multiplier for Classic Trackpad & Advance full-screen touchpad",
+                        keywords = "cursor sensitivity speed mouse trackpad touchpad pointer"
+                    )
+                ) {
+                    VeyraSettingsItem(
+                        icon = Icons.Default.Tune,
+                        title = "PC Cursor Sensitivity",
+                        subtitle = "Speed multiplier for Classic Trackpad & Advance full-screen touchpad",
+                        trailingText = String.format(Locale.US, "%.2fx", preferences.pcCursorSensitivity),
+                        onClick = { activeDialog = SettingsDialogType.PC_CURSOR_SENSITIVITY },
+                        modifier = Modifier.testTag("settings_pc_cursor_sensitivity")
+                    )
+                }
+            )
+        }
 
         // 1. ACCOUNT
         add(
@@ -1722,34 +1724,45 @@ fun SettingsScreen(
         }
 
         SettingsDialogType.BROWSER_INPUT_MODE -> {
-            SingleChoiceDialog(
-                title = "Input Control Mode",
-                options = BrowserInputMode.entries,
-                selected = preferences.inputMode,
-                labelOf = { "${it.label} — ${it.shortDescription}" },
-                onSelect = {
-                    onInputModeSelected(it)
-                    activeDialog = SettingsDialogType.NONE
-                },
-                onDismiss = { activeDialog = SettingsDialogType.NONE }
-            )
+            if (!com.example.FeatureFlags.isPcModeEnabled) {
+                activeDialog = SettingsDialogType.NONE
+            } else {
+                SingleChoiceDialog(
+                    title = "Input Control Mode",
+                    options = BrowserInputMode.entries,
+                    selected = preferences.inputMode,
+                    labelOf = { "${it.label} — ${it.shortDescription}" },
+                    onSelect = {
+                        onInputModeSelected(it)
+                        activeDialog = SettingsDialogType.NONE
+                    },
+                    onDismiss = { activeDialog = SettingsDialogType.NONE }
+                )
+            }
         }
 
         SettingsDialogType.PC_POINTER_MODE -> {
-            SingleChoiceDialog(
-                title = "PC Pointer / Cursor Mode",
-                options = PcPointerMode.entries,
-                selected = preferences.pcPointerMode,
-                labelOf = { "${it.label} — ${it.shortDescription}" },
-                onSelect = {
-                    onPcPointerModeSelected(it)
-                    activeDialog = SettingsDialogType.NONE
-                },
-                onDismiss = { activeDialog = SettingsDialogType.NONE }
-            )
+            if (!com.example.FeatureFlags.isPcModeEnabled) {
+                activeDialog = SettingsDialogType.NONE
+            } else {
+                SingleChoiceDialog(
+                    title = "PC Pointer / Cursor Mode",
+                    options = PcPointerMode.entries,
+                    selected = preferences.pcPointerMode,
+                    labelOf = { "${it.label} — ${it.shortDescription}" },
+                    onSelect = {
+                        onPcPointerModeSelected(it)
+                        activeDialog = SettingsDialogType.NONE
+                    },
+                    onDismiss = { activeDialog = SettingsDialogType.NONE }
+                )
+            }
         }
 
         SettingsDialogType.PC_CURSOR_SIZE -> {
+            if (!com.example.FeatureFlags.isPcModeEnabled) {
+                activeDialog = SettingsDialogType.NONE
+            } else {
             var sizePxSlider by remember { mutableStateOf(preferences.pcCursorSizePx) }
             val previewScale = PcModeStore.cursorSizePxToScale(sizePxSlider)
             AlertDialog(
@@ -1834,9 +1847,13 @@ fun SettingsScreen(
                     TextButton(onClick = { activeDialog = SettingsDialogType.NONE }) { Text("Cancel") }
                 }
             )
+            }
         }
 
         SettingsDialogType.PC_CURSOR_SENSITIVITY -> {
+            if (!com.example.FeatureFlags.isPcModeEnabled) {
+                activeDialog = SettingsDialogType.NONE
+            } else {
             var sensSlider by remember { mutableStateOf(preferences.pcCursorSensitivity) }
             AlertDialog(
                 onDismissRequest = { activeDialog = SettingsDialogType.NONE },
@@ -1873,6 +1890,7 @@ fun SettingsScreen(
                     TextButton(onClick = { activeDialog = SettingsDialogType.NONE }) { Text("Cancel") }
                 }
             )
+            }
         }
 
         SettingsDialogType.DOWNLOAD_LOCATION -> {

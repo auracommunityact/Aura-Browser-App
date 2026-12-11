@@ -223,9 +223,16 @@ class BrowserPreferencesRepository(private val context: Context) {
             httpsOnly = prefs[Keys.HTTPS_ONLY] ?: true,
             askBeforeDownload = prefs[Keys.ASK_BEFORE_DOWNLOAD] ?: false,
             desktopModeDefault = prefs[Keys.DESKTOP_MODE_DEFAULT] ?: false,
-            pcModeEnabled = prefs[Keys.PC_MODE_ENABLED] ?: PcModeStore.isPcModeEnabled(context),
+            pcModeEnabled = if (com.example.FeatureFlags.isPcModeEnabled) {
+                prefs[Keys.PC_MODE_ENABLED] ?: PcModeStore.isPcModeEnabled(context)
+            } else {
+                false
+            },
             pcOnboardingCompleted = prefs[Keys.PC_ONBOARDING_COMPLETED] ?: PcModeStore.isPcOnboardingCompleted(context),
             inputMode = run {
+                if (!com.example.FeatureFlags.isPcModeEnabled) {
+                    return@run BrowserInputMode.TOUCH_MOBILE
+                }
                 val pcEnabled = prefs[Keys.PC_MODE_ENABLED] ?: PcModeStore.isPcModeEnabled(context)
                 val ptrMode = prefs[Keys.PC_POINTER_MODE]?.let { PcPointerMode.fromRaw(it) }
                     ?: PcModeStore.getPointerMode(context)

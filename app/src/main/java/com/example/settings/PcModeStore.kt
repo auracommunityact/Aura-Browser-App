@@ -1,6 +1,7 @@
 package com.example.settings
 
 import android.content.Context
+import com.example.FeatureFlags
 
 /**
  * Three-tier pointer / cursor control modes for VEYRA PC Mode:
@@ -215,6 +216,7 @@ object PcModeStore {
     }
 
     fun isPcModeEnabled(context: Context): Boolean {
+        if (!FeatureFlags.isPcModeEnabled) return false
         return context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getBoolean(KEY_PC_MODE, false)
@@ -267,6 +269,7 @@ object PcModeStore {
     }
 
     fun getInputMode(context: Context): BrowserInputMode {
+        if (!FeatureFlags.isPcModeEnabled) return BrowserInputMode.TOUCH_MOBILE
         val prefs = context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val pcEnabled = prefs.getBoolean(KEY_PC_MODE, false)
@@ -444,6 +447,6 @@ object PcModeStore {
         if (pending) {
             prefs.edit().putBoolean(KEY_PENDING_BOOT_SPLASH, false).apply()
         }
-        return pending
+        return FeatureFlags.isPcModeEnabled && pending
     }
 }
