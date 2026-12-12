@@ -207,6 +207,7 @@ object DesktopSpoofInjector {
 object SmartTabMemoryPolicy {
 
     const val MAX_WARM_SESSIONS = 5
+    const val DEFAULT_IDLE_SUSPEND_MS = 5L * 60L * 1000L // 5 minutes inactive
 
     data class TabSessionCandidate(
         val tabId: String,
@@ -218,19 +219,40 @@ object SmartTabMemoryPolicy {
 
     /**
      * Returns the list of background tab IDs that should be suspended/frozen to stay
-     * within [maxWarmSessions]. Never suspends the active tab, currently loading tabs,
-     * or explicitly protected tabs (such as the secondary Split-View pane).
+     * within [maxWarmSessions] or when inactive longer than [idleThresholdMs].
+     * Never suspends the active tab, currently loading tabs, or explicitly protected tabs.
      */
     fun selectTabIdsToSuspend(
         openSessions: List<TabSessionCandidate>,
-        maxWarmSessions: Int = MAX_WARM_SESSIONS
+        maxWarmSessions: Int = MAX_WARM_SESSIONS,
+        nowMs: Long = System.currentTimeMillis(),
+        idleThresholdMs: Long = Long.MAX_VALUE
     ): List<String> {
-        if (openSessions.size <= maxWarmSessions) return emptyList()
-        val excessCount = openSessions.size - maxWarmSessions
-        return openSessions
+        val eligible = openSessions
             .filter { !it.isActive && !it.isLoading && !it.isProtected }
             .sortedBy { it.lastAccessedAt }
-            .take(excessCount)
-            .map { it.tabId }
+
+        val toSuspend = LinkedHashSet<String>()
+
+        // 1. Suspend tabs that have been idle in the background past the idle threshold
+        if (idleThresholdMs < Long.MAX_VALUE) {
+            eligible.forEach { candidate ->
+                if ((nowMs - candidate.lastAccessedAt) >= idleThresholdMs) {
+                    toSuspend.add(candidate.tabId)
+                }
+            }
+        }
+
+        // 2. Enforce strict warm session cap for RAM efficiency
+        val remainingOpen = openSessions.size - toSuspend.size
+        if (remainingOpen > maxWarmSessions) {
+            val excessCount = remainingOpen - maxWarmSessions
+            eligible
+                .filter { it.tabId !in toSuspend }
+                .take(excessCount)
+                .forEach { toSuspend.add(it.tabId) }
+        }
+
+        return toSuspend.toList()
     }
 }

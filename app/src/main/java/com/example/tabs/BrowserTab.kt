@@ -3,6 +3,9 @@ package com.example.tabs
 import android.graphics.Bitmap
 import android.net.Uri
 import android.webkit.SslErrorHandler
+import com.example.security.CertificateDetails
+import com.example.security.SiteSecurityState
+import com.example.security.WebErrorCategory
 import com.example.shortcuts.WebAppManifestInfo
 import org.mozilla.geckoview.GeckoSession
 import java.util.UUID
@@ -10,7 +13,12 @@ import java.util.UUID
 data class WebErrorState(
     val errorCode: Int,
     val description: String,
-    val failingUrl: String
+    val failingUrl: String,
+    val category: WebErrorCategory = WebErrorCategory.GENERIC_NETWORK,
+    val title: String = "Page Could Not Be Loaded",
+    val technicalDetails: String = "",
+    val threatType: String? = null,
+    val certificate: CertificateDetails? = null
 )
 
 data class PendingSslError(
@@ -40,7 +48,7 @@ data class ActivePopupWindow(
     val session: GeckoSession,
     val url: String = "",
     val title: String = "Sign-In Window",
-    val progress: Int = 15,
+    val progress: Int = 0,
     val isLoading: Boolean = true,
     val isSecure: Boolean = false,
     val canGoBack: Boolean = false
@@ -211,6 +219,7 @@ data class BrowserTab(
     val isLoading: Boolean = false,
     val progress: Int = 0,
     val isSecure: Boolean = false,
+    val securityState: SiteSecurityState = SiteSecurityState(),
     val canGoBack: Boolean = false,
     val canGoForward: Boolean = false,
     val isHomePage: Boolean = true,

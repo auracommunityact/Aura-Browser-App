@@ -28,7 +28,7 @@ class AuraGeckoMigrationTest {
             )
         )
         assertEquals(
-            ContentBlocking.CookieBehavior.ACCEPT_NON_TRACKERS,
+            ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS,
             GeckoRuntimeProvider.resolveCookieBehavior(
                 BrowserPreferences(acceptCookies = true, blockThirdPartyCookies = true)
             )

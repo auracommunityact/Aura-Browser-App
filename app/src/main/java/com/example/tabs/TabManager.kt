@@ -16,6 +16,9 @@ import com.example.permissions.OriginNormalizer
 import com.example.permissions.PermissionState
 import com.example.permissions.WebsitePermissionType
 import com.example.search.SearchUrlResolver
+import com.example.security.SafeBrowsingVerdict
+import com.example.security.SiteSecurityEvaluator
+import com.example.security.SiteSecurityState
 import com.example.settings.BrowserPreferences
 import com.example.settings.PcModeStore
 import com.example.shortcuts.WebAppManifestInspector
@@ -25,6 +28,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.UUID
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
@@ -72,7 +76,9 @@ class TabManager(
     private val onIncognitoSessionEnded: () -> Unit = {},
     private val onFaviconDiscovered: (pageUrl: String, iconUrl: String) -> Unit = { _, _ -> },
     private val evaluateNavigationRequest: (requestUrl: String, currentPageUrl: String?) -> BlockDecision = { _, _ -> BlockDecision.Allow },
+    private val evaluateSafeBrowsing: (requestUrl: String) -> SafeBrowsingVerdict = { SafeBrowsingVerdict.Safe },
     private val onContentBlocked: (uri: String, isAntiTrackingAdOrTracker: Boolean, isSafeBrowsingThreat: Boolean) -> Unit = { _, _, _ -> },
+    private val onLoadErrorObserved: (tabId: String, error: WebErrorState) -> Unit = { _, _ -> },
     private val onGeckoRuntimeReady: () -> Unit = {}
 ) {
     private val sessions = LinkedHashMap<String, GeckoSession>()
@@ -114,10 +120,16 @@ class TabManager(
                 onOriginNavigated(tabId, oldOrigin, newOrigin)
             }
             updateTab(tabId) { tab ->
+                val nextSecurity = if (originChanged || !tab.securityState.isGeckoVerified) {
+                    SiteSecurityEvaluator.initialStateForNavigation(url)
+                } else {
+                    tab.securityState
+                }
                 tab.copy(
                     url = url,
                     isHomePage = false,
-                    isSecure = SearchUrlResolver.isSecureUrl(url),
+                    isSecure = nextSecurity.isVerifiedHttps,
+                    securityState = nextSecurity,
                     errorState = null,
                     webAppManifest = if (originChanged) null else tab.webAppManifest,
                     lastUpdatedAt = System.currentTimeMillis()
@@ -136,14 +148,16 @@ class TabManager(
             if (originChanged) {
                 onOriginNavigated(tabId, oldOrigin, newOrigin)
             }
+            val initialSecurity = SiteSecurityEvaluator.initialStateForNavigation(url)
             updateTab(tabId) { tab ->
                 tab.copy(
                     url = url,
                     isHomePage = false,
                     isSuspended = false,
                     isLoading = true,
-                    progress = 12,
-                    isSecure = SearchUrlResolver.isSecureUrl(url),
+                    progress = 0,
+                    isSecure = false,
+                    securityState = initialSecurity,
                     errorState = null,
                     webAppManifest = if (originChanged) null else tab.webAppManifest,
                     lastUpdatedAt = System.currentTimeMillis()
@@ -152,10 +166,11 @@ class TabManager(
         }
 
         override fun onProgressChanged(tabId: String, progress: Int) {
+            val clamped = progress.coerceIn(0, 100)
             updateTab(tabId) { tab ->
                 tab.copy(
-                    progress = progress,
-                    isLoading = progress in 1..99
+                    progress = clamped,
+                    isLoading = clamped in 1..99
                 )
             }
         }
@@ -180,6 +195,15 @@ class TabManager(
 
         override fun onSecurityChanged(tabId: String, isSecure: Boolean) {
             updateTab(tabId) { tab -> tab.copy(isSecure = isSecure) }
+        }
+
+        override fun onSecurityStateChanged(tabId: String, securityState: SiteSecurityState) {
+            updateTab(tabId) { tab ->
+                tab.copy(
+                    isSecure = securityState.isVerifiedHttps,
+                    securityState = securityState
+                )
+            }
         }
 
         override fun onTitleChanged(tabId: String, title: String) {
@@ -221,6 +245,7 @@ class TabManager(
                     errorState = error
                 )
             }
+            onLoadErrorObserved(tabId, error)
         }
 
         override fun onSessionCrashed(tabId: String) {
@@ -301,11 +326,12 @@ class TabManager(
                     isIncognito = isIncognito,
                     isDesktopMode = isDesktopMode || currentPreferences.pcModeEnabled,
                     isLoading = true,
-                    progress = 14,
-                    isSecure = SearchUrlResolver.isSecureUrl(safeUrl),
+                    progress = 0,
+                    isSecure = false,
+                    securityState = SiteSecurityEvaluator.initialStateForNavigation(safeUrl),
                     isHomePage = false,
                     isSuspended = false,
-                    ghostContextId = if (isIncognito) ghostContextId else null,
+                    ghostContextId = if (isIncognito) (ghostContextId ?: generatePrivateContextId()) else null,
                     lastUpdatedAt = now,
                     lastAccessedAt = now
                 )
@@ -313,8 +339,9 @@ class TabManager(
                 pendingAutoOpenSessionIds.add(tabId)
                 val previousId = _activeTabId.value
                 if (previousId != null && previousId != tabId) {
-                    sessions[previousId]?.setActive(false)
+                    throttleBackgroundSession(sessions[previousId])
                 }
+                promoteActiveSession(session)
                 _tabs.update { it + newTab }
                 _activeTabId.value = tabId
                 enforceSmartTabMemoryLimit()
@@ -447,13 +474,7 @@ class TabManager(
                     )
                 }
             }
-            runCatching { session.setActive(true) }.onFailure { err ->
-                com.example.ui.pcmode.PcModeCrashLogger.logWarning(
-                    phase = "geckoview_set_active",
-                    message = "Unable to activate GeckoSession after surface attach",
-                    throwable = err
-                )
-            }
+            promoteActiveSession(session)
 
             // If a seamless Mobile <-> PC Mode switch deferred a desktop/mobile UA refresh until
             // the new GeckoView surface was cleanly bound, execute it safely on the next UI frame.
@@ -683,6 +704,7 @@ class TabManager(
                 },
                 callbacks = callbacks,
                 evaluateNavigationRequest = evaluateNavigationRequest,
+                evaluateSafeBrowsing = evaluateSafeBrowsing,
                 onContentBlocked = onContentBlocked
             )
             sessions[tabId] = created
@@ -716,14 +738,22 @@ class TabManager(
         val tab = _tabs.value.firstOrNull { it.id == tabId } ?: return
         if (!tab.isSuspended) return
         val session = getOrCreateSession(tabId)
-        session?.setActive(tabId == _activeTabId.value || tabId == protectedSplitTabId)
+        val shouldBeActive = tabId == _activeTabId.value || tabId == protectedSplitTabId
+        if (shouldBeActive) {
+            promoteActiveSession(session)
+        } else {
+            throttleBackgroundSession(session)
+        }
     }
 
     /**
-     * Automatically freezes/suspends idle background tabs when more than 5 live GeckoSessions
-     * are open, keeping RAM usage low while preserving URL/title/preview for instant wake.
+     * Suspends idle background tabs (beyond [SmartTabMemoryPolicy.MAX_WARM_SESSIONS] or
+     * inactive longer than [idleThresholdMs]) to keep CPU and RAM usage low while preserving
+     * URL/title/preview for smooth instant wake on focus.
      */
-    private fun enforceSmartTabMemoryLimit() {
+    fun enforceSmartTabMemoryLimit(
+        idleThresholdMs: Long = SmartTabMemoryPolicy.DEFAULT_IDLE_SUSPEND_MS
+    ) {
         val activeId = _activeTabId.value
         val splitId = protectedSplitTabId
         val tabMap = _tabs.value.associateBy { it.id }
@@ -737,12 +767,39 @@ class TabManager(
                 isProtected = id == splitId
             )
         }
-        val toSuspend = SmartTabMemoryPolicy.selectTabIdsToSuspend(candidates)
+        val toSuspend = SmartTabMemoryPolicy.selectTabIdsToSuspend(
+            openSessions = candidates,
+            idleThresholdMs = idleThresholdMs
+        )
         toSuspend.forEach { suspendId ->
             closeSession(suspendId)
             updateTab(suspendId) { it.copy(isSuspended = true, isLoading = false, progress = 0) }
         }
     }
+
+    private fun promoteActiveSession(session: GeckoSession?) {
+        if (session == null) return
+        runCatching {
+            session.setPriorityHint(GeckoSession.PRIORITY_HIGH)
+            session.setActive(true)
+        }.onFailure { err ->
+            com.example.ui.pcmode.PcModeCrashLogger.logWarning(
+                phase = "geckoview_set_active",
+                message = "Unable to activate GeckoSession",
+                throwable = err
+            )
+        }
+    }
+
+    private fun throttleBackgroundSession(session: GeckoSession?) {
+        if (session == null) return
+        runCatching {
+            session.setActive(false)
+            session.setPriorityHint(GeckoSession.PRIORITY_DEFAULT)
+        }
+    }
+
+    private fun generatePrivateContextId(): String = "veyra_private_${UUID.randomUUID()}"
 
     fun closeActivePopup() {
         val popup = _activePopupWindow.value ?: return
@@ -781,16 +838,25 @@ class TabManager(
             rawSafeUrl
         }
         val now = System.currentTimeMillis()
+        val resolvedPrivateContext = if (isIncognito) {
+            ghostContextId?.takeIf { it.isNotBlank() } ?: generatePrivateContextId()
+        } else null
+        val initialSecurity = if (safeUrl != null) {
+            SiteSecurityEvaluator.initialStateForNavigation(safeUrl)
+        } else {
+            SiteSecurityState()
+        }
         val tab = BrowserTab(
             url = safeUrl.orEmpty(),
             title = if (safeUrl != null) SearchUrlResolver.extractHost(safeUrl) else if (isIncognito) "Ghost Tab" else "New Tab",
             isIncognito = isIncognito,
             isDesktopMode = currentPreferences.desktopModeDefault || pcActive,
-            isSecure = safeUrl?.let { SearchUrlResolver.isSecureUrl(it) } == true,
+            isSecure = false,
+            securityState = initialSecurity,
             isHomePage = safeUrl == null,
             isSuspended = false,
             ghostIdentityId = if (isIncognito) ghostIdentityId else null,
-            ghostContextId = if (isIncognito) ghostContextId else null,
+            ghostContextId = resolvedPrivateContext,
             lastUpdatedAt = now,
             lastAccessedAt = now
         )
@@ -798,13 +864,17 @@ class TabManager(
         if (switchToNewTab || _activeTabId.value == null) {
             val prevId = _activeTabId.value
             if (prevId != null && prevId != tab.id && prevId != protectedSplitTabId) {
-                sessions[prevId]?.setActive(false)
+                throttleBackgroundSession(sessions[prevId])
             }
             _activeTabId.value = tab.id
         }
         if (safeUrl != null) {
             val session = getOrCreateSession(tab.id)
-            session?.setActive(switchToNewTab || _activeTabId.value == tab.id)
+            if (switchToNewTab || _activeTabId.value == tab.id) {
+                promoteActiveSession(session)
+            } else {
+                throttleBackgroundSession(session)
+            }
             session?.loadUri(safeUrl)
         }
         if (!isIncognito) notifyNormalSessionChanged()
@@ -821,7 +891,7 @@ class TabManager(
             onTabSwitchedCallback(previousId)
             captureActiveTabPreviewAsync(previousId)
             if (previousId != protectedSplitTabId) {
-                sessions[previousId]?.setActive(false)
+                throttleBackgroundSession(sessions[previousId])
             }
         }
         _activeTabId.value = tabId
@@ -829,7 +899,7 @@ class TabManager(
         if (target.isSuspended && !target.isHomePage && target.url.isNotBlank()) {
             wakeSuspendedTab(tabId)
         } else {
-            sessions[tabId]?.setActive(true)
+            promoteActiveSession(sessions[tabId])
         }
         enforceSmartTabMemoryLimit()
     }
@@ -885,16 +955,18 @@ class TabManager(
             lastOriginsByTab[tabId] = newOrigin
         }
         val now = System.currentTimeMillis()
+        val initialSecurity = SiteSecurityEvaluator.initialStateForNavigation(effectiveUrl)
         updateTab(tabId) {
             it.copy(
                 url = effectiveUrl,
                 isHomePage = false,
                 isSuspended = false,
                 isDesktopMode = it.isDesktopMode || pcActive,
-                isSecure = SearchUrlResolver.isSecureUrl(effectiveUrl),
+                isSecure = false,
+                securityState = initialSecurity,
                 errorState = null,
                 isLoading = true,
-                progress = 12,
+                progress = 0,
                 lastUpdatedAt = now,
                 lastAccessedAt = now
             )
@@ -905,7 +977,7 @@ class TabManager(
                 if (pcActive) {
                     AuraGeckoSessionFactory.applyDesktopMode(session, true)
                 }
-                session.setActive(true)
+                promoteActiveSession(session)
                 session.loadUri(effectiveUrl)
             } catch (t: Throwable) {
                 Log.e(TAG, "GeckoSession.loadUri failed for tab $tabId", t)
@@ -996,15 +1068,39 @@ class TabManager(
 
     fun reload(tabId: String) {
         val tab = _tabs.value.firstOrNull { it.id == tabId } ?: return
-        updateTab(tabId) { it.copy(errorState = null, isLoading = true, progress = 15) }
-        val existing = sessions[tabId]
-        if (existing != null && existing.isOpen && tab.url.isNotBlank()) {
-            existing.reload()
-        } else if (tab.url.isNotBlank()) {
-            val fresh = getOrCreateSession(tabId)
-            fresh?.setActive(true)
-            fresh?.loadUri(tab.url)
+        updateTab(tabId) {
+            it.copy(
+                errorState = null,
+                isLoading = true,
+                progress = 0,
+                securityState = SiteSecurityEvaluator.initialStateForNavigation(it.url),
+                isSecure = false
+            )
         }
+        runOnMainThread {
+            val existing = sessions[tabId]
+            if (existing != null && existing.isOpen && tab.url.isNotBlank()) {
+                existing.reload()
+            } else if (tab.url.isNotBlank()) {
+                val fresh = getOrCreateSession(tabId)
+                promoteActiveSession(fresh)
+                fresh?.loadUri(tab.url)
+            }
+        }
+    }
+
+    /**
+     * Automatically reloads the active tab when verified internet connectivity returns
+     * after a recoverable network / offline / captive-portal load failure.
+     * Never auto-bypasses SSL certificate errors or Safe Browsing blocks.
+     */
+    fun reloadActiveFailedTabOnConnectivityRestored(): Boolean {
+        val active = getActiveTab() ?: return false
+        val err = active.errorState ?: return false
+        if (active.isHomePage || active.url.isBlank()) return false
+        if (!err.category.isRecoverableNetworkError) return false
+        reload(active.id)
+        return true
     }
 
     fun stopLoading(tabId: String) {
@@ -1128,8 +1224,16 @@ class TabManager(
         closeSession(tabId)
 
         val remaining = list.filterNot { it.id == tabId }
-        if (removed.isIncognito && remaining.none { it.isIncognito }) {
-            onIncognitoSessionEnded()
+        if (removed.isIncognito) {
+            val removedCtx = removed.ghostContextId
+            val ctxStillInUse = !removedCtx.isNullOrBlank() &&
+                remaining.any { it.isIncognito && it.ghostContextId == removedCtx }
+            if (!removedCtx.isNullOrBlank() && !ctxStillInUse) {
+                GeckoRuntimeProvider.clearGhostSessionContexts(listOf(removedCtx))
+            }
+            if (remaining.none { it.isIncognito }) {
+                onIncognitoSessionEnded()
+            }
         }
 
         if (remaining.isEmpty()) {
@@ -1141,7 +1245,12 @@ class TabManager(
                 val nextIndex = (index - 1).coerceAtLeast(0).coerceAtMost(remaining.lastIndex)
                 val nextId = remaining[nextIndex].id
                 _activeTabId.value = nextId
-                sessions[nextId]?.setActive(true)
+                val nextTab = remaining[nextIndex]
+                if (nextTab.isSuspended && !nextTab.isHomePage && nextTab.url.isNotBlank()) {
+                    wakeSuspendedTab(nextId)
+                } else {
+                    promoteActiveSession(sessions[nextId])
+                }
             }
             if (!removed.isIncognito) notifyNormalSessionChanged()
         }
@@ -1150,6 +1259,9 @@ class TabManager(
     fun closeAllTabs(incognitoMode: Boolean) {
         closeActivePopup()
         val toClose = _tabs.value.filter { it.isIncognito == incognitoMode }
+        val closedPrivateContexts = if (incognitoMode) {
+            toClose.mapNotNull { it.ghostContextId?.takeIf { ctx -> ctx.isNotBlank() } }.distinct()
+        } else emptyList()
         toClose.forEach { tab ->
             onTabClosedCallback(tab.id)
             lastOriginsByTab.remove(tab.id)
@@ -1159,6 +1271,9 @@ class TabManager(
             closeSession(tab.id)
         }
         if (incognitoMode) {
+            if (closedPrivateContexts.isNotEmpty()) {
+                GeckoRuntimeProvider.clearGhostSessionContexts(closedPrivateContexts)
+            }
             onIncognitoSessionEnded()
         }
         val remaining = _tabs.value.filter { it.isIncognito != incognitoMode }
@@ -1168,9 +1283,13 @@ class TabManager(
         } else {
             _tabs.value = remaining
             if (_activeTabId.value !in remaining.map { it.id }) {
-                val nextId = remaining.first().id
-                _activeTabId.value = nextId
-                sessions[nextId]?.setActive(true)
+                val nextTab = remaining.first()
+                _activeTabId.value = nextTab.id
+                if (nextTab.isSuspended && !nextTab.isHomePage && nextTab.url.isNotBlank()) {
+                    wakeSuspendedTab(nextTab.id)
+                } else {
+                    promoteActiveSession(sessions[nextTab.id])
+                }
             }
             notifyNormalSessionChanged()
         }
@@ -1198,16 +1317,17 @@ class TabManager(
         if (GeckoRuntimeProvider.webAuthnActivityDelegate.hasPendingRequest()) {
             return
         }
-        sessions.values.forEach { runCatching { it.setActive(false) } }
-        _activePopupWindow.value?.session?.let { runCatching { it.setActive(false) } }
+        sessions.values.forEach { throttleBackgroundSession(it) }
+        _activePopupWindow.value?.session?.let { throttleBackgroundSession(it) }
+        enforceSmartTabMemoryLimit()
     }
 
     fun onResume() {
         val activeId = _activeTabId.value
         if (activeId != null) {
-            sessions[activeId]?.let { runCatching { it.setActive(true) } }
+            promoteActiveSession(sessions[activeId])
         }
-        _activePopupWindow.value?.session?.let { runCatching { it.setActive(true) } }
+        _activePopupWindow.value?.session?.let { promoteActiveSession(it) }
     }
 
     fun destroyAll() {

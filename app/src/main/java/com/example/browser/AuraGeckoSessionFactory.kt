@@ -9,6 +9,11 @@ import com.example.downloads.IncomingDownloadRequest
 import com.example.favicons.FaviconDomainKey
 import com.example.permissions.OriginNormalizer
 import com.example.search.SearchUrlResolver
+import com.example.security.SafeBrowsingVerdict
+import com.example.security.SiteSecurityEvaluator
+import com.example.security.SiteSecurityLevel
+import com.example.security.SiteSecurityState
+import com.example.security.WebErrorCategory
 import com.example.settings.BrowserPreferences
 import com.example.settings.PcModeStore
 import com.example.tabs.ActivePopupWindow
@@ -38,6 +43,9 @@ interface GeckoSessionEventCallbacks {
     fun onProgressChanged(tabId: String, progress: Int)
     fun onPageStopped(tabId: String, success: Boolean)
     fun onSecurityChanged(tabId: String, isSecure: Boolean)
+    fun onSecurityStateChanged(tabId: String, securityState: SiteSecurityState) {
+        onSecurityChanged(tabId, securityState.isVerifiedHttps)
+    }
     fun onTitleChanged(tabId: String, title: String)
     fun onFaviconDiscovered(tabId: String, pageUrl: String, iconUrl: String) {}
     fun onWebAppManifestDiscovered(tabId: String, pageUrl: String, manifest: JSONObject) {}
@@ -114,6 +122,7 @@ object AuraGeckoSessionFactory {
         isPopupsAllowedForOrigin: (String) -> Boolean,
         callbacks: GeckoSessionEventCallbacks,
         evaluateNavigationRequest: ((requestUrl: String, currentPageUrl: String?) -> BlockDecision)? = null,
+        evaluateSafeBrowsing: ((requestUrl: String) -> SafeBrowsingVerdict)? = null,
         onContentBlocked: ((uri: String, isAntiTrackingAdOrTracker: Boolean, isSafeBrowsingThreat: Boolean) -> Unit)? = null
     ): GeckoSession {
         val effectiveDesktop = isDesktopMode ||
@@ -142,6 +151,7 @@ object AuraGeckoSessionFactory {
             isPopupsAllowedForOrigin = isPopupsAllowedForOrigin,
             callbacks = callbacks,
             evaluateNavigationRequest = evaluateNavigationRequest,
+            evaluateSafeBrowsing = evaluateSafeBrowsing,
             onContentBlocked = onContentBlocked
         )
 
@@ -167,6 +177,7 @@ object AuraGeckoSessionFactory {
         isPopupsAllowedForOrigin: (String) -> Boolean,
         callbacks: GeckoSessionEventCallbacks,
         evaluateNavigationRequest: ((requestUrl: String, currentPageUrl: String?) -> BlockDecision)? = null,
+        evaluateSafeBrowsing: ((requestUrl: String) -> SafeBrowsingVerdict)? = null,
         onContentBlocked: ((uri: String, isAntiTrackingAdOrTracker: Boolean, isSafeBrowsingThreat: Boolean) -> Unit)? = null
     ): GeckoSession {
         val effectiveDesktop = isDesktopMode ||
@@ -195,6 +206,7 @@ object AuraGeckoSessionFactory {
             isPopupsAllowedForOrigin = isPopupsAllowedForOrigin,
             callbacks = callbacks,
             evaluateNavigationRequest = evaluateNavigationRequest,
+            evaluateSafeBrowsing = evaluateSafeBrowsing,
             onContentBlocked = onContentBlocked
         )
         return childSession
@@ -217,6 +229,7 @@ object AuraGeckoSessionFactory {
         isPopupsAllowedForOrigin: (String) -> Boolean,
         callbacks: GeckoSessionEventCallbacks,
         evaluateNavigationRequest: ((requestUrl: String, currentPageUrl: String?) -> BlockDecision)? = null,
+        evaluateSafeBrowsing: ((requestUrl: String) -> SafeBrowsingVerdict)? = null,
         onContentBlocked: ((uri: String, isAntiTrackingAdOrTracker: Boolean, isSafeBrowsingThreat: Boolean) -> Unit)? = null
     ): Pair<String, GeckoSession> {
         val popupId = UUID.randomUUID().toString()
@@ -246,6 +259,7 @@ object AuraGeckoSessionFactory {
             isPopupsAllowedForOrigin = isPopupsAllowedForOrigin,
             callbacks = callbacks,
             evaluateNavigationRequest = evaluateNavigationRequest,
+            evaluateSafeBrowsing = evaluateSafeBrowsing,
             onContentBlocked = onContentBlocked
         )
 
@@ -288,6 +302,7 @@ object AuraGeckoSessionFactory {
         isPopupsAllowedForOrigin: (String) -> Boolean,
         callbacks: GeckoSessionEventCallbacks,
         evaluateNavigationRequest: ((requestUrl: String, currentPageUrl: String?) -> BlockDecision)? = null,
+        evaluateSafeBrowsing: ((requestUrl: String) -> SafeBrowsingVerdict)? = null,
         onContentBlocked: ((uri: String, isAntiTrackingAdOrTracker: Boolean, isSafeBrowsingThreat: Boolean) -> Unit)? = null
     ) {
         val isPopup = popupId != null
@@ -319,7 +334,8 @@ object AuraGeckoSessionFactory {
                     callbacks.onPopupWindowUpdated(
                         popupId = popupId!!,
                         url = safeUrl,
-                        isSecure = SearchUrlResolver.isSecureUrl(safeUrl)
+                        // Never assume secure from URL string alone; await onSecurityChange
+                        isSecure = false
                     )
                 } else {
                     callbacks.onLocationChanged(tabId, safeUrl)
@@ -363,8 +379,57 @@ object AuraGeckoSessionFactory {
                         DesktopSpoofInjector.applyToLiveSession(session, true)
                     }
 
+                    // Pre-navigation Safe Browsing threat check BEFORE rendering
+                    if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_CURRENT) {
+                        val safeVerdict = evaluateSafeBrowsing?.invoke(targetUri)
+                        if (safeVerdict is SafeBrowsingVerdict.Threat) {
+                            onContentBlocked?.invoke(targetUri, false, true)
+                            if (!isPopup) {
+                                val threatHost = parsed?.host.orEmpty()
+                                val threatState = SiteSecurityState(
+                                    level = SiteSecurityLevel.SAFE_BROWSING_THREAT,
+                                    protocol = scheme.uppercase(),
+                                    domain = threatHost,
+                                    isGeckoVerified = false,
+                                    safeBrowsingStatus = safeVerdict.threatType,
+                                    errorReason = safeVerdict.description,
+                                    errorCode = safeVerdict.errorCode
+                                )
+                                callbacks.onSecurityStateChanged(tabId, threatState)
+                                callbacks.onLoadError(
+                                    tabId = tabId,
+                                    error = WebErrorState(
+                                        errorCode = safeVerdict.errorCode,
+                                        description = safeVerdict.description,
+                                        failingUrl = targetUri,
+                                        category = WebErrorCategory.SAFE_BROWSING_THREAT,
+                                        title = safeVerdict.title,
+                                        technicalDetails = "Matched Safe Browsing indicator: ${safeVerdict.matchedIndicator} (${safeVerdict.threatType})",
+                                        threatType = safeVerdict.threatType
+                                    )
+                                )
+                            }
+                            return GeckoResult.fromValue(AllowOrDeny.DENY)
+                        }
+                    }
+
                     if (scheme == "http" || scheme == "https") {
-                        val decision = evaluateNavigationRequest?.invoke(targetUri, currentUrlProvider())
+                        // Block active mixed-content subframes (http:// inside https:// page)
+                        val activePageUrl = currentUrlProvider()
+                        if (scheme == "http" &&
+                            activePageUrl.startsWith("https://", ignoreCase = true) &&
+                            request.target != GeckoSession.NavigationDelegate.TARGET_WINDOW_CURRENT &&
+                            !WebAuthDetector.isLocalOrLoopbackHost(parsed?.host)
+                        ) {
+                            WebAuthDiagnostics.logAuthEvent(
+                                "MixedContent",
+                                "Blocked insecure HTTP active subframe inside HTTPS page",
+                                diagUrl(targetUri)
+                            )
+                            return GeckoResult.fromValue(AllowOrDeny.DENY)
+                        }
+
+                        val decision = evaluateNavigationRequest?.invoke(targetUri, activePageUrl)
                         if (decision is BlockDecision.Block) {
                             return GeckoResult.fromValue(AllowOrDeny.DENY)
                         }
@@ -438,19 +503,51 @@ object AuraGeckoSessionFactory {
                 error: WebRequestError
             ): GeckoResult<String>? {
                 val failingUrl = uri.orEmpty()
-                val friendlyMessage = describeGeckoError(error)
+                val (errorCategory, friendlyMessage, errorSecurityState) =
+                    SiteSecurityEvaluator.classifyWebRequestError(
+                        failingUrl = failingUrl,
+                        category = error.category,
+                        code = error.code,
+                        certificate = error.certificate
+                    )
                 WebAuthDiagnostics.logAuthError(
                     category = "GeckoLoadError",
-                    message = "category=${error.category} code=${error.code}: $friendlyMessage",
+                    message = "category=${error.category} code=${error.code} classified=$errorCategory: $friendlyMessage",
                     url = diagUrl(failingUrl)
                 )
                 if (!isPopup) {
+                    if (errorSecurityState != null) {
+                        callbacks.onSecurityStateChanged(tabId, errorSecurityState)
+                    }
+                    val errorTitle = when (errorCategory) {
+                        WebErrorCategory.SSL_CERTIFICATE_ERROR -> "Your Connection Is Not Private"
+                        WebErrorCategory.SAFE_BROWSING_THREAT -> "Dangerous Site Ahead"
+                        WebErrorCategory.OFFLINE -> "No Internet Connection"
+                        WebErrorCategory.CAPTIVE_PORTAL_OR_UNSTABLE -> "Wi-Fi Sign-In Required or Unstable Network"
+                        WebErrorCategory.NETWORK_TIMEOUT -> "Connection Timed Out"
+                        WebErrorCategory.DNS_NOT_FOUND -> "Site Could Not Be Reached"
+                        else -> "Page Could Not Be Loaded"
+                    }
+                    val technicalSummary = buildString {
+                        append("GeckoView Error category=${error.category}, code=${error.code}")
+                        errorSecurityState?.certificate?.let { cert ->
+                            append("\nCertificate Subject: ${cert.subjectCommonName}")
+                            append("\nCertificate Issuer: ${cert.issuerCommonName}")
+                        }
+                    }
                     callbacks.onLoadError(
                         tabId = tabId,
                         error = WebErrorState(
                             errorCode = error.code,
                             description = friendlyMessage,
-                            failingUrl = failingUrl
+                            failingUrl = failingUrl,
+                            category = errorCategory,
+                            title = errorTitle,
+                            technicalDetails = technicalSummary,
+                            threatType = if (errorCategory == WebErrorCategory.SAFE_BROWSING_THREAT) {
+                                errorSecurityState?.safeBrowsingStatus
+                            } else null,
+                            certificate = errorSecurityState?.certificate
                         )
                     )
                 }
@@ -486,6 +583,7 @@ object AuraGeckoSessionFactory {
                         isPopupsAllowedForOrigin = isPopupsAllowedForOrigin,
                         callbacks = callbacks,
                         evaluateNavigationRequest = evaluateNavigationRequest,
+                        evaluateSafeBrowsing = evaluateSafeBrowsing,
                         onContentBlocked = onContentBlocked
                     )
                     callbacks.onOpenChildSessionInNewTab(
@@ -517,6 +615,7 @@ object AuraGeckoSessionFactory {
                     isPopupsAllowedForOrigin = isPopupsAllowedForOrigin,
                     callbacks = callbacks,
                     evaluateNavigationRequest = evaluateNavigationRequest,
+                    evaluateSafeBrowsing = evaluateSafeBrowsing,
                     onContentBlocked = onContentBlocked
                 )
 
@@ -528,9 +627,9 @@ object AuraGeckoSessionFactory {
                         session = childSession,
                         url = safeUri,
                         title = hostTitle,
-                        progress = 15,
+                        progress = 0,
                         isLoading = true,
-                        isSecure = SearchUrlResolver.isSecureUrl(safeUri),
+                        isSecure = false,
                         canGoBack = false
                     )
                 )
@@ -540,7 +639,7 @@ object AuraGeckoSessionFactory {
             }
         }
 
-        // 2. ProgressDelegate — page load progress bar, start/stop events, HTTPS lock status
+        // 2. ProgressDelegate — real page load progress bar, start/stop events, genuine TLS security state
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
                 if (url.isBlank() || url == "about:blank") return
@@ -552,9 +651,9 @@ object AuraGeckoSessionFactory {
                     callbacks.onPopupWindowUpdated(
                         popupId = popupId!!,
                         url = url,
-                        progress = 12,
+                        progress = 0,
                         isLoading = true,
-                        isSecure = SearchUrlResolver.isSecureUrl(url)
+                        isSecure = false
                     )
                 } else {
                     callbacks.onPageStarted(tabId, url)
@@ -578,7 +677,7 @@ object AuraGeckoSessionFactory {
                 if (isPopup) {
                     callbacks.onPopupWindowUpdated(
                         popupId = popupId!!,
-                        progress = 100,
+                        progress = if (success) 100 else 0,
                         isLoading = false
                     )
                 } else {
@@ -590,13 +689,17 @@ object AuraGeckoSessionFactory {
                 session: GeckoSession,
                 securityInfo: GeckoSession.ProgressDelegate.SecurityInformation
             ) {
+                val evaluated = SiteSecurityEvaluator.fromGeckoSecurityInfo(
+                    pageUrl = currentUrlProvider(),
+                    securityInfo = securityInfo
+                )
                 if (isPopup) {
                     callbacks.onPopupWindowUpdated(
                         popupId = popupId!!,
-                        isSecure = securityInfo.isSecure
+                        isSecure = evaluated.isVerifiedHttps
                     )
                 } else {
-                    callbacks.onSecurityChanged(tabId, securityInfo.isSecure)
+                    callbacks.onSecurityStateChanged(tabId, evaluated)
                 }
             }
         }

@@ -75,12 +75,18 @@ import android.util.Log
 import androidx.core.content.FileProvider
 import com.example.browser.WebAuthDiagnostics
 import java.io.File
+import com.example.network.ConnectionStatus
+import com.example.network.HttpConnectivityProbeExecutor
+import com.example.network.NetworkSnapshot
+import com.example.network.PreconnectAndPrefetchManager
+import com.example.network.RealConnectivityMonitor
 import com.example.search.RecentSearchesStore
 import com.example.search.SearchEngineType
 import com.example.search.SearchManager
 import com.example.search.SearchResolutionResult
 import com.example.search.SearchSubmissionGuard
 import com.example.search.SearchUrlResolver
+import com.example.security.SafeBrowsingChecker
 import com.example.settings.AccentPreset
 import com.example.settings.BrowserPreferences
 import com.example.settings.BrowserPreferencesRepository
@@ -141,6 +147,25 @@ class BrowserViewModel(
     )
     val adBlockerUiState: StateFlow<AdBlockerUiState> = privateDnsController.uiState
 
+    val preconnectManager = PreconnectAndPrefetchManager(
+        context = appContext,
+        scope = viewModelScope
+    )
+
+    val connectivityMonitor: RealConnectivityMonitor = RealConnectivityMonitor(
+        context = appContext,
+        scope = viewModelScope,
+        onVerifiedOnlineRestored = {
+            viewModelScope.launch(Dispatchers.Main) {
+                val reloaded = tabManager.reloadActiveFailedTabOnConnectivityRestored()
+                if (reloaded) {
+                    showMessage("Connection verified — reloading page automatically")
+                }
+            }
+        }
+    )
+    val networkSnapshot: StateFlow<NetworkSnapshot> = connectivityMonitor.snapshot
+
     val securityAuthManager = VeyraSecurityAuthManager(appContext)
     val privateStorageRepo: PrivateStorageRepository = PrivateStorageRepository.getInstance(appContext)
     val ghostDownloadVault = GhostDownloadVault(appContext)
@@ -175,7 +200,7 @@ class BrowserViewModel(
     val tabManager: TabManager = TabManager(
         context = appContext,
         onVisitRecorded = { title, url ->
-            viewModelScope.launch {
+            viewModelScope.launch(Dispatchers.IO) {
                 val cachedIcon = faviconManager.getCachedSourceUrl(url)
                 historyRepo.recordVisit(
                     url = url,
@@ -195,7 +220,7 @@ class BrowserViewModel(
             }
         },
         onClosedTabSaved = { title, url ->
-            viewModelScope.launch {
+            viewModelScope.launch(Dispatchers.IO) {
                 database.closedTabDao().insert(
                     ClosedTabEntity(
                         title = title,
@@ -206,7 +231,7 @@ class BrowserViewModel(
             }
         },
         onSessionChanged = { normalUrls ->
-            viewModelScope.launch {
+            viewModelScope.launch(Dispatchers.IO) {
                 settingsRepo.saveNormalSessionUrls(normalUrls)
             }
         },
@@ -291,8 +316,19 @@ class BrowserViewModel(
         evaluateNavigationRequest = { requestUrl, currentPageUrl ->
             privateDnsController.evaluateNavigationRequest(requestUrl, currentPageUrl)
         },
+        evaluateSafeBrowsing = { requestUrl ->
+            SafeBrowsingChecker.evaluatePreNavigation(
+                rawUrl = requestUrl,
+                blocklistEngine = privateDnsController.blocklistEngine
+            )
+        },
         onContentBlocked = { uri, antiTracking, safeBrowsing ->
             privateDnsController.onGeckoContentBlocked(uri, antiTracking, safeBrowsing)
+        },
+        onLoadErrorObserved = { _, error ->
+            if (error.category.isRecoverableNetworkError) {
+                connectivityMonitor.triggerVerificationProbe("page_load_error")
+            }
         },
         onGeckoRuntimeReady = {
             privateDnsController.onGeckoRuntimeReady()
@@ -482,6 +518,7 @@ class BrowserViewModel(
                 }
             }
         }
+        connectivityMonitor.start()
         observePreferencesForEngine()
         observeFaviconsForHomeData()
         observeIncognitoColorSchemeSync()
@@ -549,7 +586,7 @@ class BrowserViewModel(
     }
 
     private fun persistResolvedFavicon(domainKey: String, resolvedIconUrl: String) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             historyRepo.updateFaviconForDomain(domainKey, resolvedIconUrl)
             val currentShortcuts = preferences.value.customShortcuts
             var updatedAny = false
@@ -681,13 +718,27 @@ class BrowserViewModel(
                 _searchError.value = null
                 _isSearchSubmitting.value = true
                 try {
-                    if (!SearchManager.isNetworkAvailable(appContext)) {
-                        showMessage("You appear to be offline. Check your internet connection and try again.")
-                    }
                     val currentActiveTab = tabManager.getActiveTab()
                     val activeIsIncognito = currentActiveTab?.isIncognito == true
+                    // Async off-main-thread DNS prefetch + TCP preconnect for lower first-byte latency
+                    preconnectManager.preconnectForUrl(
+                        rawUrl = resolution.targetUrl,
+                        isIncognito = activeIsIncognito
+                    )
+                    when (networkSnapshot.value.status) {
+                        ConnectionStatus.OFFLINE -> {
+                            connectivityMonitor.triggerVerificationProbe("navigation_while_offline")
+                            showMessage("No internet connection — page will reload automatically once online.")
+                        }
+                        ConnectionStatus.CAPTIVE_PORTAL_OR_UNSTABLE -> {
+                            connectivityMonitor.triggerVerificationProbe("navigation_captive_or_unstable")
+                        }
+                        ConnectionStatus.VERIFIED_ONLINE -> Unit
+                    }
                     if (!activeIsIncognito && !resolution.isDirectUrl) {
-                        recentSearchesStore.recordSearch(resolution.normalizedInput)
+                        viewModelScope.launch(Dispatchers.IO) {
+                            recentSearchesStore.recordSearch(resolution.normalizedInput)
+                        }
                     }
                     if (openInNewTab) {
                         val ghostId = if (activeIsIncognito) {
@@ -739,9 +790,10 @@ class BrowserViewModel(
             SearchResolutionResult.Empty -> return
         }
         try {
+            val activeTabNow = tabManager.getActiveTab()
+            val isPrivate = activeTabNow?.isIncognito == true
+            preconnectManager.preconnectForUrl(rawUrl = resolved, isIncognito = isPrivate)
             if (inNewTab) {
-                val activeTabNow = tabManager.getActiveTab()
-                val isPrivate = activeTabNow?.isIncognito == true
                 val ghostId = if (isPrivate) activeTabNow?.ghostIdentityId ?: ghostController.getActiveGhostIdentity().id else null
                 val ghostCtx = if (isPrivate) activeTabNow?.ghostContextId ?: ghostController.getActiveGhostIdentity().contextId else null
                 tabManager.createTab(
@@ -752,7 +804,7 @@ class BrowserViewModel(
                     ghostContextId = ghostCtx
                 )
             } else {
-                val active = tabManager.getActiveTab() ?: tabManager.createTab()
+                val active = activeTabNow ?: tabManager.createTab()
                 tabManager.loadUrlInTab(active.id, resolved)
             }
             _currentDestination.value = AuraDestination.Browser
@@ -760,6 +812,38 @@ class BrowserViewModel(
             Log.e("VeyraBrowserVM", "openUrl failed safely", e)
             showMessage("Unable to open that link right now.")
         }
+    }
+
+    fun retryActivePageWithConnectivityCheck() {
+        connectivityMonitor.triggerVerificationProbe("user_retry")
+        val active = tabManager.getActiveTab() ?: return
+        tabManager.reload(active.id)
+    }
+
+    fun openCaptivePortalLogin() {
+        val portalUrl = networkSnapshot.value.captivePortalUrl
+            ?: HttpConnectivityProbeExecutor.DEFAULT_CAPTIVE_LOGIN_URL
+        val active = tabManager.getActiveTab() ?: tabManager.createTab()
+        tabManager.loadUrlInTab(active.id, portalUrl)
+        _currentDestination.value = AuraDestination.Browser
+    }
+
+    fun goBackToSafety() {
+        val active = tabManager.getActiveTab()
+        if (active == null) {
+            _currentDestination.value = AuraDestination.Home
+            return
+        }
+        val wentBack = tabManager.goBack(active.id)
+        if (!wentBack) {
+            tabManager.setTabHomePage(active.id)
+            _currentDestination.value = AuraDestination.Home
+        }
+    }
+
+    fun getActiveCookiePolicySummary(): String {
+        val isPrivate = activeTab.value?.isIncognito == true
+        return GeckoRuntimeProvider.getCookiePolicySummary(preferences.value, isPrivate)
     }
 
     fun openUrlInGhostMode(url: String) {
@@ -1566,11 +1650,14 @@ class BrowserViewModel(
 
     // Privacy & Settings
     fun clearBrowsingData(options: ClearDataOptions) {
-        viewModelScope.launch {
-            GeckoRuntimeProvider.clearBrowsingData(options)
-            PrivacyManager.clearBrowsingData(appContext, emptyList(), options)
+        viewModelScope.launch(Dispatchers.IO) {
+            withContext(Dispatchers.Main) {
+                GeckoRuntimeProvider.clearBrowsingData(options)
+                PrivacyManager.clearBrowsingData(appContext, emptyList(), options)
+            }
             if (options.clearCache) {
                 faviconManager.clearCache()
+                preconnectManager.clearHttpCacheAsync()
             }
             if (options.clearHistory) {
                 historyRepo.clearAll()
@@ -1579,13 +1666,16 @@ class BrowserViewModel(
             if (options.clearClosedTabs) {
                 database.closedTabDao().clearAll()
             }
-            showMessage("Selected browsing data cleared")
+            withContext(Dispatchers.Main) {
+                showMessage("Selected browsing data cleared")
+            }
         }
     }
 
     fun clearCacheOnly() {
         GeckoRuntimeProvider.clearCacheOnly()
         faviconManager.clearCache()
+        preconnectManager.clearHttpCacheAsync()
         showMessage("GeckoView cache cleared")
     }
 
@@ -2342,6 +2432,7 @@ class BrowserViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        connectivityMonitor.stop()
         ghostController.cleanup()
         privateDnsController.cleanup()
         dismissPendingGeckoPrompt()

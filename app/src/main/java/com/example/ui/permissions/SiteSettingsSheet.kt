@@ -23,11 +23,15 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Cookie
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.GppBad
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -39,12 +43,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -54,6 +60,8 @@ import com.example.permissions.AndroidPermissionStatus
 import com.example.permissions.OriginNormalizer
 import com.example.permissions.PermissionState
 import com.example.permissions.WebsitePermissionType
+import com.example.security.SiteSecurityEvaluator
+import com.example.security.SiteSecurityLevel
 import com.example.tabs.BrowserTab
 import com.example.ui.components.SiteFaviconAvatar
 import com.example.ui.theme.AuraDangerRed
@@ -62,6 +70,8 @@ import com.example.ui.theme.AuraPrimaryBlue
 import com.example.ui.theme.AuraSecondaryBlue
 import com.example.ui.theme.AuraSecureGreen
 import com.example.ui.theme.AuraWarningAmber
+import java.text.DateFormat
+import java.util.Date
 
 /**
  * Chrome-style Website Settings Dashboard (Site Information Sheet) accessible
@@ -85,12 +95,42 @@ fun SiteSettingsSheet(
     onAllowlistSite: () -> Unit = {},
     onRestoreAdBlockForSite: () -> Unit = {},
     onOpenPrivateDnsSettings: () -> Unit = {},
+    cookiePolicySummary: String = "",
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val origin = OriginNormalizer.normalizeOrigin(tab.url) ?: tab.url
     val host = OriginNormalizer.extractDisplayHost(origin)
-    val isSecure = OriginNormalizer.isSecureOrigin(origin)
+    // Use real GeckoView security state — NEVER trust url.startsWith("https://") alone!
+    val securityState = remember(tab.url, tab.securityState) {
+        if (tab.securityState.domain.isNotBlank() || tab.securityState.level != SiteSecurityLevel.INTERNAL_PAGE) {
+            tab.securityState
+        } else {
+            SiteSecurityEvaluator.initialStateForNavigation(tab.url)
+        }
+    }
+    val isVerifiedSecure = securityState.isVerifiedHttps
+    val securityAccent = when (securityState.level) {
+        SiteSecurityLevel.VERIFIED_HTTPS -> AuraSecureGreen
+        SiteSecurityLevel.SSL_ERROR_UNTRUSTED,
+        SiteSecurityLevel.SAFE_BROWSING_THREAT,
+        SiteSecurityLevel.MIXED_CONTENT_ACTIVE -> AuraDangerRed
+        SiteSecurityLevel.INSECURE_HTTP,
+        SiteSecurityLevel.MIXED_CONTENT_PASSIVE -> AuraWarningAmber
+        SiteSecurityLevel.VERIFYING,
+        SiteSecurityLevel.INTERNAL_PAGE -> AuraSecondaryBlue
+    }
+    val securityIcon = when (securityState.level) {
+        SiteSecurityLevel.VERIFIED_HTTPS -> Icons.Filled.Lock
+        SiteSecurityLevel.SSL_ERROR_UNTRUSTED,
+        SiteSecurityLevel.SAFE_BROWSING_THREAT -> Icons.Filled.GppBad
+        SiteSecurityLevel.MIXED_CONTENT_ACTIVE,
+        SiteSecurityLevel.MIXED_CONTENT_PASSIVE -> Icons.Filled.Warning
+        SiteSecurityLevel.INSECURE_HTTP -> Icons.Filled.LockOpen
+        SiteSecurityLevel.VERIFYING,
+        SiteSecurityLevel.INTERNAL_PAGE -> Icons.Filled.Language
+    }
+    val dateFormatter = remember { DateFormat.getDateInstance(DateFormat.MEDIUM) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -151,39 +191,110 @@ fun SiteSettingsSheet(
                 }
             }
 
-            // HTTPS / Connection Security Card
+            // Real Connection Security, TLS Certificate & Safe Browsing Card
             Surface(
                 shape = RoundedCornerShape(16.dp),
-                color = (if (isSecure) AuraSecureGreen else AuraWarningAmber).copy(alpha = 0.12f),
-                border = BorderStroke(1.dp, (if (isSecure) AuraSecureGreen else AuraWarningAmber).copy(alpha = 0.4f)),
-                modifier = Modifier.fillMaxWidth()
+                color = securityAccent.copy(alpha = 0.11f),
+                border = BorderStroke(1.dp, securityAccent.copy(alpha = 0.42f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("site_sheet_security_card")
             ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(
-                        imageVector = if (isSecure) Icons.Filled.Lock else Icons.Filled.LockOpen,
-                        contentDescription = null,
-                        tint = if (isSecure) AuraSecureGreen else AuraWarningAmber,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (isSecure) "Connection is secure (HTTPS)" else "Connection is not secure (HTTP)",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSurface
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = securityIcon,
+                            contentDescription = securityState.statusTitle,
+                            tint = securityAccent,
+                            modifier = Modifier.size(22.dp)
                         )
-                        Text(
-                            text = if (isSecure) {
-                                "Traffic between Aura Browser and $host is encrypted."
-                            } else {
-                                "Sensitive permissions like camera, microphone, location, and notifications are blocked on insecure sites."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = securityState.statusTitle,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = securityState.statusSummary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = securityAccent.copy(alpha = 0.22f))
+
+                    // Real Protocol, Domain, Mixed-Content, and Safe Browsing facts
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        SecurityFactRow(
+                            label = "Protocol & Host",
+                            value = "${securityState.protocol.ifBlank { "—" }} • ${securityState.domain.ifBlank { host }}"
                         )
+                        SecurityFactRow(
+                            label = "Safe Browsing",
+                            value = securityState.safeBrowsingStatus
+                        )
+                        val mixedStatus = when {
+                            securityState.mixedContentActiveLoaded -> "Active HTTP mixed content detected"
+                            securityState.mixedContentPassiveLoaded -> "Passive HTTP elements loaded"
+                            securityState.mixedContentActiveBlocked -> "Insecure active scripts/frames blocked"
+                            securityState.level == SiteSecurityLevel.VERIFIED_HTTPS -> "No mixed content"
+                            else -> "N/A"
+                        }
+                        SecurityFactRow(label = "Mixed Content", value = mixedStatus)
+                    }
+
+                    // Genuine X.509 Certificate details (ONLY shown when GeckoView provided a real cert)
+                    securityState.certificate?.let { cert ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("site_sheet_certificate_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.VerifiedUser,
+                                        contentDescription = null,
+                                        tint = securityAccent,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "TLS Certificate (X.509)",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                SecurityFactRow("Issued To", cert.subjectCommonName)
+                                SecurityFactRow("Issued By", cert.issuerCommonName)
+                                SecurityFactRow(
+                                    "Valid Dates",
+                                    "${dateFormatter.format(Date(cert.validFromMs))} – ${dateFormatter.format(Date(cert.validUntilMs))}"
+                                )
+                                Text(
+                                    text = "SHA-256: ${cert.sha256Fingerprint.take(47)}...",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -321,7 +432,7 @@ fun SiteSettingsSheet(
                     WebsitePermissionType.entries.forEachIndexed { index, type ->
                         val currentState = sitePermissions[type] ?: type.defaultState
                         val osSatisfied = androidStatus.isSatisfiedFor(type)
-                        val blockedByInsecure = type.requiresSecureOrigin && !isSecure
+                        val blockedByInsecure = type.requiresSecureOrigin && !isVerifiedSecure && !OriginNormalizer.isSecureOrigin(origin)
 
                         SitePermissionControlRow(
                             type = type,
@@ -337,12 +448,27 @@ fun SiteSettingsSheet(
                 }
             }
 
-            // Quick Site Actions
-            Text(
-                text = "Site Data & Controls",
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            // Quick Site Actions & Cookie Session Policy
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Cookies & Site Data",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                val resolvedCookieSummary = cookiePolicySummary.ifBlank {
+                    if (tab.isIncognito) {
+                        "Isolated private session • Cookies & storage auto-wiped when private tabs close"
+                    } else {
+                        "First-party logins saved • Cross-site trackers isolated"
+                    }
+                }
+                Text(
+                    text = resolvedCookieSummary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("site_sheet_cookie_policy")
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -408,6 +534,29 @@ fun SiteSettingsSheet(
 
             Spacer(modifier = Modifier.height(10.dp))
         }
+    }
+}
+
+@Composable
+private fun SecurityFactRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

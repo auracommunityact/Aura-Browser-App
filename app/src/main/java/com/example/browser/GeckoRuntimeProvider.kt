@@ -117,7 +117,7 @@ object GeckoRuntimeProvider {
     fun getEngineInfo(preferences: BrowserPreferences): GeckoEngineInfo {
         val cookieLabel = when {
             !preferences.acceptCookies -> "All Cookies Blocked"
-            preferences.blockThirdPartyCookies -> "Block Third-Party Trackers"
+            preferences.blockThirdPartyCookies -> "Total Cookie Protection (First-Party + Isolate Trackers)"
             else -> "Accept Standard Cookies"
         }
         return GeckoEngineInfo(
@@ -134,6 +134,17 @@ object GeckoRuntimeProvider {
         )
     }
 
+    fun getCookiePolicySummary(preferences: BrowserPreferences, isIncognito: Boolean): String {
+        if (isIncognito) {
+            return "Isolated private session • Cookies & storage auto-wiped when private tabs close"
+        }
+        return when {
+            !preferences.acceptCookies -> "Cookies blocked for all sites"
+            preferences.blockThirdPartyCookies -> "First-party logins saved • Cross-site trackers isolated"
+            else -> "Standard persistent cookies enabled"
+        }
+    }
+
     /**
      * Builds [GeckoRuntimeSettings] safely.
      *
@@ -142,10 +153,18 @@ object GeckoRuntimeProvider {
      * `IllegalStateException: Not allowed when automatic font size adjustment is enabled`.
      */
     internal fun buildRuntimeSettings(preferences: BrowserPreferences): GeckoRuntimeSettings {
+        val safeBrowsingFlags = ContentBlocking.SafeBrowsing.PHISHING or
+            ContentBlocking.SafeBrowsing.MALWARE or
+            ContentBlocking.SafeBrowsing.UNWANTED or
+            ContentBlocking.SafeBrowsing.HARMFUL
+
         val contentBlockingSettings = ContentBlocking.Settings.Builder()
             .antiTracking(resolveAntiTracking(preferences))
-            .safeBrowsing(ContentBlocking.SafeBrowsing.DEFAULT)
+            .safeBrowsing(safeBrowsingFlags)
             .cookieBehavior(resolveCookieBehavior(preferences))
+            .cookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
+            .cookiePurging(true)
+            .strictSocialTrackingProtection(preferences.trackingProtectionEnabled)
             .build()
 
         val useAutoFont = preferences.pageZoomPercent == 100
@@ -224,6 +243,17 @@ object GeckoRuntimeProvider {
             }
             rt.settings.contentBlocking.setAntiTracking(resolveAntiTracking(preferences))
             rt.settings.contentBlocking.setCookieBehavior(resolveCookieBehavior(preferences))
+            rt.settings.contentBlocking.setCookieBehaviorPrivateMode(
+                ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS
+            )
+            rt.settings.contentBlocking.setSafeBrowsing(
+                ContentBlocking.SafeBrowsing.PHISHING or
+                    ContentBlocking.SafeBrowsing.MALWARE or
+                    ContentBlocking.SafeBrowsing.UNWANTED or
+                    ContentBlocking.SafeBrowsing.HARMFUL
+            )
+            rt.settings.contentBlocking.setStrictSocialTrackingProtection(preferences.trackingProtectionEnabled)
+            rt.settings.contentBlocking.setCookiePurging(true)
             GeckoAdBlockBridge.syncWithRuntime(
                 runtime = rt,
                 config = preferences.privateDnsConfig,
@@ -300,22 +330,17 @@ object GeckoRuntimeProvider {
     }
 
     /**
-     * Clears ephemeral auth/session state when the last Private / Incognito tab ends
-     * without wiping persistent cookies belonging to standard browsing tabs.
+     * Clears ephemeral session state for private contexts without touching persistent
+     * cookies, HTTP auth, or logins belonging to standard browsing tabs.
      */
     fun clearIncognitoSessionData() {
-        val rt = runtime ?: return
-        try {
-            val flags = StorageController.ClearFlags.AUTH_SESSIONS
-            rt.storageController.clearData(flags)
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed clearing Gecko incognito session data: ${e.message}")
-        }
+        // Private / Incognito sessions run in GeckoView private mode + dedicated contextIds.
+        // Never wipe global AUTH_SESSIONS here so normal-mode logins persist safely across reloads.
     }
 
     /**
      * Destroys GeckoView cookies, DOM storage, caches, and auth sessions bound strictly to the
-     * given isolated Ghost Mode `contextIds` (`userContextId`) without affecting normal browsing.
+     * given isolated Private / Ghost Mode `contextIds` (`userContextId`) without affecting normal browsing.
      */
     fun clearGhostSessionContexts(contextIds: List<String>) {
         val rt = runtime ?: return
@@ -328,7 +353,6 @@ object GeckoRuntimeProvider {
                 }
             }
         }
-        clearIncognitoSessionData()
     }
 
     fun clearCacheOnly() {
@@ -354,7 +378,8 @@ object GeckoRuntimeProvider {
     internal fun resolveCookieBehavior(preferences: BrowserPreferences): Int {
         return when {
             !preferences.acceptCookies -> ContentBlocking.CookieBehavior.ACCEPT_NONE
-            preferences.blockThirdPartyCookies -> ContentBlocking.CookieBehavior.ACCEPT_NON_TRACKERS
+            preferences.blockThirdPartyCookies ->
+                ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS
             else -> ContentBlocking.CookieBehavior.ACCEPT_ALL
         }
     }

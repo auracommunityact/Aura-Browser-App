@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.GppBad
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
@@ -59,6 +60,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -110,6 +112,7 @@ import com.example.R
 import com.example.favicons.FaviconDomainKey
 import com.example.favicons.FaviconState
 import com.example.search.SearchUrlResolver
+import com.example.security.SiteSecurityLevel
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.VeyraErrorRed
 import com.example.ui.theme.VeyraIceWhite
@@ -485,7 +488,8 @@ fun VeyraAddressBar(
     onAddressLongPress: () -> Unit,
     onSiteInfoClick: () -> Unit,
     onReloadOrStop: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    securityLevel: SiteSecurityLevel = if (isSecure) SiteSecurityLevel.VERIFIED_HTTPS else SiteSecurityLevel.INSECURE_HTTP
 ) {
     val haptic = LocalHapticFeedback.current
     val displayLabel = remember(url, title) {
@@ -493,6 +497,57 @@ fun VeyraAddressBar(
             url.isBlank() -> title
             else -> SearchUrlResolver.extractHost(url).ifBlank { url }
         }
+    }
+
+    val effectiveSecurityLevel = remember(securityLevel, isSecure) {
+        if (securityLevel == SiteSecurityLevel.VERIFIED_HTTPS && !isSecure) {
+            SiteSecurityLevel.VERIFYING
+        } else {
+            securityLevel
+        }
+    }
+
+    val (securityIcon, securityTint, securityDesc) = when (effectiveSecurityLevel) {
+        SiteSecurityLevel.SSL_ERROR_UNTRUSTED -> Triple(
+            Icons.Default.GppBad,
+            VeyraErrorRed,
+            "SSL certificate error — connection not private"
+        )
+        SiteSecurityLevel.SAFE_BROWSING_THREAT -> Triple(
+            Icons.Default.GppBad,
+            VeyraErrorRed,
+            "Dangerous site blocked by Safe Browsing"
+        )
+        SiteSecurityLevel.MIXED_CONTENT_ACTIVE -> Triple(
+            Icons.Default.Warning,
+            VeyraErrorRed,
+            "Insecure mixed content detected"
+        )
+        SiteSecurityLevel.MIXED_CONTENT_PASSIVE -> Triple(
+            Icons.Default.Warning,
+            VeyraWarningAmber,
+            "Partially encrypted HTTPS page (mixed content)"
+        )
+        SiteSecurityLevel.INSECURE_HTTP -> Triple(
+            Icons.Default.LockOpen,
+            VeyraWarningAmber,
+            "Unencrypted HTTP connection — not secure"
+        )
+        SiteSecurityLevel.VERIFYING -> Triple(
+            if (isPrivate) Icons.Default.Shield else Icons.Default.Language,
+            MaterialTheme.colorScheme.onSurfaceVariant,
+            "Verifying TLS certificate"
+        )
+        SiteSecurityLevel.VERIFIED_HTTPS -> Triple(
+            if (isPrivate) Icons.Default.Shield else Icons.Default.Lock,
+            if (isPrivate) MaterialTheme.colorScheme.primary else VeyraSuccessGreen,
+            "Verified HTTPS connection"
+        )
+        SiteSecurityLevel.INTERNAL_PAGE -> Triple(
+            if (isPrivate) Icons.Default.Shield else Icons.Default.Language,
+            MaterialTheme.colorScheme.primary,
+            "VEYRA browser page"
+        )
     }
 
     Surface(
@@ -503,10 +558,12 @@ fun VeyraAddressBar(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(
             width = 1.dp,
-            color = if (isPrivate) {
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-            } else {
-                MaterialTheme.colorScheme.outlineVariant
+            color = when {
+                effectiveSecurityLevel == SiteSecurityLevel.SSL_ERROR_UNTRUSTED ||
+                    effectiveSecurityLevel == SiteSecurityLevel.SAFE_BROWSING_THREAT ->
+                    VeyraErrorRed.copy(alpha = 0.65f)
+                isPrivate -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                else -> MaterialTheme.colorScheme.outlineVariant
             }
         )
     ) {
@@ -523,17 +580,9 @@ fun VeyraAddressBar(
                     .testTag("browser_site_info_button")
             ) {
                 Icon(
-                    imageVector = when {
-                        isPrivate -> Icons.Default.Shield
-                        isSecure -> Icons.Default.Lock
-                        else -> Icons.Default.LockOpen
-                    },
-                    contentDescription = if (isSecure) "Secure HTTPS connection" else "Unencrypted HTTP connection",
-                    tint = when {
-                        isPrivate -> MaterialTheme.colorScheme.primary
-                        isSecure -> VeyraSuccessGreen
-                        else -> VeyraWarningAmber
-                    },
+                    imageVector = securityIcon,
+                    contentDescription = securityDesc,
+                    tint = securityTint,
                     modifier = Modifier.size(17.dp)
                 )
             }
@@ -1067,7 +1116,6 @@ fun VeyraSettingsItem(
     title: String,
     subtitle: String? = null,
     trailingText: String? = null,
-    trailingBadge: (@Composable () -> Unit)? = null,
     checked: Boolean? = null,
     onCheckedChange: ((Boolean) -> Unit)? = null,
     onClick: (() -> Unit)? = null,
@@ -1119,9 +1167,6 @@ fun VeyraSettingsItem(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-        }
-        if (trailingBadge != null) {
-            trailingBadge()
         }
         if (checked != null && onCheckedChange != null) {
             Switch(
@@ -1231,37 +1276,36 @@ fun VeyraLoadingIndicator(
     modifier: Modifier = Modifier
 ) {
     AnimatedVisibility(visible = visible) {
-        val fraction = (progress / 100f).coerceIn(0.05f, 1f)
-        val infiniteTransition = rememberInfiniteTransition(label = "veyra_loading_shimmer")
-        val alpha by infiniteTransition.animateFloat(
-            initialValue = 0.72f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(650, easing = LinearEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "loading_alpha"
-        )
-        Box(
-            modifier = modifier
-                .fillMaxWidth()
-                .height(2.5.dp)
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-        ) {
+        if (progress <= 0) {
+            LinearProgressIndicator(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .height(2.5.dp),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh
+            )
+        } else {
+            val fraction = (progress / 100f).coerceIn(0f, 1f)
             Box(
-                modifier = Modifier
-                    .fillMaxWidth(fraction)
+                modifier = modifier
+                    .fillMaxWidth()
                     .height(2.5.dp)
-                    .alpha(alpha)
-                    .background(
-                        Brush.horizontalGradient(
-                            colors = listOf(
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
-                                MaterialTheme.colorScheme.primary
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(fraction)
+                        .height(2.5.dp)
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.78f),
+                                    MaterialTheme.colorScheme.primary
+                                )
                             )
                         )
-                    )
-            )
+                )
+            }
         }
     }
 }
