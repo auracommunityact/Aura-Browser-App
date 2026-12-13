@@ -97,6 +97,7 @@ interface GeckoSessionEventCallbacks {
         callback: GeckoSession.PermissionDelegate.MediaCallback,
         isIncognito: Boolean
     )
+    fun onScrollChanged(tabId: String, scrollX: Int, scrollY: Int) {}
 }
 
 /**
@@ -1262,6 +1263,19 @@ object AuraGeckoSessionFactory {
                 val safeBrowsing = event.safeBrowsingCategory != ContentBlocking.SafeBrowsing.NONE
                 if (antiTracking || safeBrowsing) {
                     onContentBlocked?.invoke(event.uri, antiTracking, safeBrowsing)
+                }
+            }
+        }
+
+        // 7. ScrollDelegate — emits real viewport scrollY for Chrome-style toolbar auto-hide & pull-to-refresh
+        if (!isPopup) {
+            session.scrollDelegate = object : GeckoSession.ScrollDelegate {
+                override fun onScrollChanged(
+                    session: GeckoSession,
+                    scrollX: Int,
+                    scrollY: Int
+                ) {
+                    callbacks.onScrollChanged(tabId, scrollX, scrollY)
                 }
             }
         }

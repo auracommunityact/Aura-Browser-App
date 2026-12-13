@@ -44,6 +44,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
@@ -56,10 +57,12 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -114,6 +117,7 @@ import com.example.favicons.FaviconState
 import com.example.search.SearchUrlResolver
 import com.example.security.SiteSecurityLevel
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.VeyraChromeBlue
 import com.example.ui.theme.VeyraErrorRed
 import com.example.ui.theme.VeyraIceWhite
 import com.example.ui.theme.VeyraMidnightNavy
@@ -539,38 +543,34 @@ fun VeyraAddressBar(
             "Verifying TLS certificate"
         )
         SiteSecurityLevel.VERIFIED_HTTPS -> Triple(
-            if (isPrivate) Icons.Default.Shield else Icons.Default.Lock,
-            if (isPrivate) MaterialTheme.colorScheme.primary else VeyraSuccessGreen,
-            "Verified HTTPS connection"
+            if (isPrivate) Icons.Default.Shield else Icons.Default.Tune,
+            MaterialTheme.colorScheme.onSurfaceVariant,
+            "Verified HTTPS — Site information"
         )
         SiteSecurityLevel.INTERNAL_PAGE -> Triple(
-            if (isPrivate) Icons.Default.Shield else Icons.Default.Language,
-            MaterialTheme.colorScheme.primary,
+            if (isPrivate) Icons.Default.Shield else Icons.Default.Search,
+            MaterialTheme.colorScheme.onSurfaceVariant,
             "VEYRA browser page"
         )
     }
 
     Surface(
         modifier = modifier
-            .height(44.dp)
+            .height(42.dp)
             .testTag("browser_url_bar_surface"),
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(24.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(
-            width = 1.dp,
-            color = when {
-                effectiveSecurityLevel == SiteSecurityLevel.SSL_ERROR_UNTRUSTED ||
-                    effectiveSecurityLevel == SiteSecurityLevel.SAFE_BROWSING_THREAT ->
-                    VeyraErrorRed.copy(alpha = 0.65f)
-                isPrivate -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                else -> MaterialTheme.colorScheme.outlineVariant
-            }
-        )
+        border = when {
+            effectiveSecurityLevel == SiteSecurityLevel.SSL_ERROR_UNTRUSTED ||
+                effectiveSecurityLevel == SiteSecurityLevel.SAFE_BROWSING_THREAT ->
+                BorderStroke(1.dp, VeyraErrorRed.copy(alpha = 0.7f))
+            else -> null
+        }
     ) {
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 4.dp),
+                .padding(start = 2.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(
@@ -583,26 +583,25 @@ fun VeyraAddressBar(
                     imageVector = securityIcon,
                     contentDescription = securityDesc,
                     tint = securityTint,
-                    modifier = Modifier.size(17.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
 
             if (isPrivate) {
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     modifier = Modifier
-                        .padding(end = 4.dp)
+                        .padding(end = 6.dp)
                         .testTag("browser_incognito_badge")
                 ) {
                     Text(
                         text = "Incognito",
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.Medium
                         ),
-                        color = MaterialTheme.colorScheme.primary,
+                        color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                     )
                 }
@@ -612,7 +611,7 @@ fun VeyraAddressBar(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxSize()
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(20.dp))
                     .combinedClickable(
                         onClickLabel = "Edit URL or search",
                         onLongClickLabel = "Copy or share URL",
@@ -628,11 +627,11 @@ fun VeyraAddressBar(
             ) {
                 Text(
                     text = displayLabel.ifBlank {
-                        if (isPrivate) "Search in Incognito or enter URL" else "Search or enter URL"
+                        if (isPrivate) "Search or type URL" else "Search or type URL"
                     },
                     style = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Medium
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Normal
                     ),
                     color = if (displayLabel.isNotBlank()) {
                         MaterialTheme.colorScheme.onSurface
@@ -644,26 +643,32 @@ fun VeyraAddressBar(
                 )
             }
 
-            IconButton(
-                onClick = onReloadOrStop,
-                modifier = Modifier
-                    .size(40.dp)
-                    .testTag("browser_reload_stop_button")
-            ) {
-                Icon(
-                    imageVector = if (isLoading) Icons.Default.Close else Icons.Default.Refresh,
-                    contentDescription = if (isLoading) "Stop loading" else "Reload page",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
+            if (isLoading) {
+                IconButton(
+                    onClick = onReloadOrStop,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .testTag("browser_reload_stop_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Stop loading",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
     }
 }
 
 /**
- * Compact 48dp top-toolbar tab switcher button with crisp live tab count badge.
+ * Exact rounded-square tab switcher button displaying open tab count (and ":D" for 100+ tabs).
  */
+internal fun formatTabCounterLabel(tabCount: Int): String {
+    return if (tabCount >= 100) ":D" else tabCount.coerceAtLeast(1).toString()
+}
+
 @Composable
 fun VeyraTabCountButton(
     tabCount: Int,
@@ -672,6 +677,7 @@ fun VeyraTabCountButton(
     contentDescription: String = "Open tabs",
     testTag: String = "browser_tabs_button"
 ) {
+    val label = formatTabCounterLabel(tabCount)
     IconButton(
         onClick = onClick,
         modifier = modifier
@@ -681,18 +687,19 @@ fun VeyraTabCountButton(
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(23.dp)
+                .size(22.dp)
                 .border(
-                    width = 1.6.dp,
+                    width = 1.8.dp,
                     color = MaterialTheme.colorScheme.onSurface,
-                    shape = RoundedCornerShape(6.5.dp)
+                    shape = RoundedCornerShape(6.dp)
                 )
         ) {
             Text(
-                text = if (tabCount > 99) "99" else tabCount.coerceAtLeast(1).toString(),
+                text = label,
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontWeight = FontWeight.Bold,
-                    fontSize = 10.5.sp
+                    fontSize = if (label.length >= 2) 10.sp else 11.5.sp,
+                    letterSpacing = (-0.3).sp
                 ),
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1
@@ -702,7 +709,8 @@ fun VeyraTabCountButton(
 }
 
 /**
- * Reusable tab card with live GeckoView pixel thumbnail, domain label, private badge, and close button.
+ * Rounded-corner Tab Switcher card with site favicon, title, close button (or multi-select check),
+ * and live visual preview thumbnail.
  */
 @Composable
 fun VeyraTabCard(
@@ -713,60 +721,95 @@ fun VeyraTabCard(
     thumbnail: Bitmap?,
     onClick: () -> Unit,
     onClose: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    faviconState: FaviconState? = null,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false
 ) {
     val borderColor = when {
+        isSelected -> VeyraChromeBlue
         isActive -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.outline
+        else -> MaterialTheme.colorScheme.outlineVariant
     }
 
     Surface(
         onClick = onClick,
         modifier = modifier
             .fillMaxWidth()
-            .height(210.dp),
-        shape = RoundedCornerShape(18.dp),
+            .height(216.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(if (isActive) 2.dp else 1.dp, borderColor)
+        border = BorderStroke(if (isActive || isSelected) 2.5.dp else 1.dp, borderColor),
+        shadowElevation = if (isActive) 3.dp else 1.dp
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Header strip
+            // Compact Tab Card Header Strip: Favicon | Title | Close / Select
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surfaceContainer)
-                    .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = if (isPrivate) Icons.Default.Shield else Icons.Default.Language,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(14.dp)
-                )
-                Spacer(Modifier.width(6.dp))
+                if (isPrivate) {
+                    Icon(
+                        imageVector = Icons.Default.Shield,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                } else if (url.isNotBlank()) {
+                    VeyraFaviconIcon(
+                        siteUrl = url,
+                        siteTitle = title,
+                        faviconState = faviconState,
+                        size = 18.dp,
+                        iconPadding = 1.dp,
+                        cornerRadius = 4.dp
+                    )
+                } else {
+                    VeyraLogoMark(size = 18.dp, cornerRadius = 4.dp, showBorder = false)
+                }
+                Spacer(Modifier.width(8.dp))
                 Text(
-                    text = title.ifBlank { "New Tab" },
-                    style = MaterialTheme.typography.labelLarge,
+                    text = title.ifBlank { "New tab" },
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                IconButton(
-                    onClick = onClose,
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Close tab $title",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp)
-                    )
+                if (isSelectionMode) {
+                    IconButton(
+                        onClick = onClick,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                            contentDescription = if (isSelected) "Deselect tab" else "Select tab",
+                            tint = if (isSelected) VeyraChromeBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                } else {
+                    IconButton(
+                        onClick = onClose,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close tab $title",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
                 }
             }
 
-            // Thumbnail or clean VEYRA preview placeholder
+            // Live Thumbnail or Clean New Tab Preview
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -791,19 +834,18 @@ fun VeyraTabCard(
                             modifier = Modifier
                                 .size(40.dp)
                                 .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f))
-                                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), CircleShape),
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Shield,
-                                contentDescription = "Incognito tab privacy shield",
-                                tint = MaterialTheme.colorScheme.primary,
+                                contentDescription = "Incognito tab",
+                                tint = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
                         Text(
-                            text = if (url.isBlank()) "Private / Incognito" else url.removePrefix("https://").removePrefix("http://").substringBefore("/"),
+                            text = if (url.isBlank()) "Incognito" else SearchUrlResolver.extractHost(url),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -818,7 +860,7 @@ fun VeyraTabCard(
                     ) {
                         VeyraLogoMark(size = 34.dp, cornerRadius = 10.dp, showBorder = false)
                         Text(
-                            text = if (url.isBlank()) "Start Page" else url.removePrefix("https://").removePrefix("http://").substringBefore("/"),
+                            text = if (url.isBlank()) "Veyra" else SearchUrlResolver.extractHost(url),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -1271,7 +1313,7 @@ fun VeyraIconButton(
 }
 
 /**
- * Sleek thin cyan page loading bar for GeckoView browser progress.
+ * Ultra-thin 2dp #1A73E8 horizontal loading progress bar directly beneath the toolbar.
  */
 @Composable
 fun VeyraLoadingIndicator(
@@ -1284,30 +1326,25 @@ fun VeyraLoadingIndicator(
             LinearProgressIndicator(
                 modifier = modifier
                     .fillMaxWidth()
-                    .height(2.5.dp),
-                color = MaterialTheme.colorScheme.primary,
-                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                    .height(2.dp)
+                    .testTag("browser_loading_progress_bar"),
+                color = VeyraChromeBlue,
+                trackColor = Color.Transparent
             )
         } else {
-            val fraction = (progress / 100f).coerceIn(0f, 1f)
+            val fraction = (progress / 100f).coerceIn(0.05f, 1f)
             Box(
                 modifier = modifier
                     .fillMaxWidth()
-                    .height(2.5.dp)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .height(2.dp)
+                    .background(Color.Transparent)
+                    .testTag("browser_loading_progress_bar")
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(fraction)
-                        .height(2.5.dp)
-                        .background(
-                            Brush.horizontalGradient(
-                                colors = listOf(
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.78f),
-                                    MaterialTheme.colorScheme.primary
-                                )
-                            )
-                        )
+                        .height(2.dp)
+                        .background(VeyraChromeBlue)
                 )
             }
         }

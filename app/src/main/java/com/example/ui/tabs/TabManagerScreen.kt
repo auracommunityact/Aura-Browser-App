@@ -1,60 +1,97 @@
 package com.example.ui.tabs
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.designsystem.VeyraEmptyState
 import com.example.designsystem.VeyraIconButton
 import com.example.designsystem.VeyraTabCard
-import com.example.designsystem.VeyraTopBar
+import com.example.favicons.FaviconDomainKey
+import com.example.favicons.FaviconState
 import com.example.navigation.LibrarySection
 import com.example.tabs.BrowserTab
 import com.example.ui.theme.VeyraBrowserTheme
+import com.example.ui.theme.VeyraChromeBlue
+import kotlinx.coroutines.launch
 
+/**
+ * Exact Material 3 Tab Switcher Grid View:
+ * - Top bar: "+" (New Tab) on left, centered toggle pills for Standard Tabs vs Incognito Tabs,
+ *   and 3-dot overflow menu on right ("Select tabs", "Close all tabs").
+ * - 2-column rounded-corner card grid (adaptive on wide tablets) with favicon, title, X close,
+ *   and live visual preview thumbnail.
+ * - Swipe left or right on any card to close immediately with an "Undo" snackbar at bottom.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TabManagerScreen(
     tabs: List<BrowserTab>,
@@ -68,198 +105,357 @@ fun TabManagerScreen(
     onOpenHome: () -> Unit,
     onOpenLibrary: (LibrarySection) -> Unit,
     onOpenSettings: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    faviconStates: Map<String, FaviconState> = emptyMap(),
+    onCloseMultipleTabs: (Set<String>) -> Unit = { ids -> ids.forEach(onCloseTab) }
 ) {
-    BackHandler(onBack = onBack)
-
     val activeIsPrivate = tabs.firstOrNull { it.id == activeTabId }?.isIncognito == true
     var viewingPrivate by remember(activeIsPrivate) { mutableStateOf(activeIsPrivate) }
+    var isOverflowMenuOpen by remember { mutableStateOf(false) }
+    var isSelectionMode by remember { mutableStateOf(false) }
+    var selectedTabIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var confirmCloseAll by remember { mutableStateOf(false) }
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
+
+    BackHandler {
+        when {
+            isSelectionMode -> {
+                isSelectionMode = false
+                selectedTabIds = emptySet()
+            }
+            isOverflowMenuOpen -> isOverflowMenuOpen = false
+            else -> onBack()
+        }
+    }
 
     val normalTabs = remember(tabs) { tabs.filter { !it.isIncognito } }
     val privateTabs = remember(tabs) { tabs.filter { it.isIncognito } }
     val displayedTabs = if (viewingPrivate) privateTabs else normalTabs
 
-    val renderContent: @Composable () -> Unit = {
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            VeyraTopBar(
-                title = if (viewingPrivate) "Incognito (Private) Tabs" else "Tabs",
-                subtitle = if (viewingPrivate) "${displayedTabs.size} private open • Session isolated" else "${displayedTabs.size} open",
-                onBack = onBack,
-                actions = {
-                    VeyraIconButton(
-                        icon = Icons.Default.Home,
-                        contentDescription = stringResource(R.string.home_desc),
-                        onClick = onOpenHome,
-                        testTag = "tabs_home_button"
-                    )
-                    if (hasClosedTabs && !viewingPrivate) {
-                        VeyraIconButton(
-                            icon = Icons.Default.History,
-                            contentDescription = stringResource(R.string.restore_closed_tab),
-                            onClick = onRestoreLastClosedTab,
-                            testTag = "tabs_restore_closed_button"
-                        )
-                    }
-                    if (displayedTabs.isNotEmpty()) {
-                        VeyraIconButton(
-                            icon = Icons.Default.DeleteSweep,
-                            contentDescription = stringResource(R.string.close_all_tabs),
-                            onClick = { confirmCloseAll = true },
-                            testTag = "tabs_close_all_button"
-                        )
-                    }
-                }
-            )
-        },
-        floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = { onCreateNewTab(viewingPrivate) },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.testTag("tabs_new_tab_fab")
-            ) {
-                Icon(Icons.Default.Add, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = if (viewingPrivate) "New Incognito Tab" else "New Tab",
-                    style = MaterialTheme.typography.labelLarge
+    fun handleCloseTabWithUndo(tab: BrowserTab) {
+        onCloseTab(tab.id)
+        if (!tab.isIncognito && !tab.isHomePage && tab.url.isNotBlank()) {
+            coroutineScope.launch {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                val label = tab.title.ifBlank { "Tab" }.take(28)
+                val result = snackbarHostState.showSnackbar(
+                    message = "Closed \"$label\"",
+                    actionLabel = "Undo",
+                    duration = SnackbarDuration.Short
                 )
+                if (result == SnackbarResult.ActionPerformed) {
+                    onRestoreLastClosedTab()
+                }
             }
         }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
-                .padding(innerPadding)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .widthIn(max = 760.dp)
-                    .align(Alignment.TopCenter)
-            ) {
-                // Standard vs Private / Incognito mode selector
-                Row(
+    }
+
+    val renderContent: @Composable () -> Unit = {
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            snackbarHost = {
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .navigationBarsPadding()
+                        .testTag("tabs_undo_snackbar_host")
+                )
+            },
+            topBar = {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 0.dp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        .statusBarsPadding()
+                        .testTag("tabs_top_bar")
                 ) {
-                    TabGroupChip(
-                        icon = Icons.Default.Tab,
-                        label = "Standard (${normalTabs.size})",
-                        selected = !viewingPrivate,
-                        onClick = { viewingPrivate = false },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("tabs_standard_segment")
-                    )
-                    TabGroupChip(
-                        icon = Icons.Default.Shield,
-                        label = "Incognito (${privateTabs.size})",
-                        selected = viewingPrivate,
-                        onClick = { viewingPrivate = true },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("tabs_private_segment")
-                    )
-                }
-
-                if (displayedTabs.isEmpty()) {
-                    VeyraEmptyState(
-                        icon = if (viewingPrivate) Icons.Default.Shield else Icons.Default.Tab,
-                        title = if (viewingPrivate) "No Incognito Tabs Open" else "No Open Tabs",
-                        message = if (viewingPrivate) {
-                            stringResource(R.string.private_mode_honest_notice)
-                        } else {
-                            "Start a new browsing session powered by Mozilla GeckoView."
-                        },
-                        actionLabel = if (viewingPrivate) "Open Incognito Tab" else "New Tab",
-                        onAction = { onCreateNewTab(viewingPrivate) }
-                    )
-                } else {
-                    LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = 160.dp),
-                        contentPadding = PaddingValues(
-                            start = 16.dp,
-                            end = 16.dp,
-                            top = 4.dp,
-                            bottom = 92.dp
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        if (viewingPrivate) {
-                            item(span = { GridItemSpan(maxLineSpan) }) {
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                                    modifier = Modifier.fillMaxWidth()
+                    Column {
+                        if (isSelectionMode) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(56.dp)
+                                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                                    .padding(horizontal = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                VeyraIconButton(
+                                    icon = Icons.Default.Close,
+                                    contentDescription = "Exit tab selection",
+                                    onClick = {
+                                        isSelectionMode = false
+                                        selectedTabIds = emptySet()
+                                    },
+                                    testTag = "tabs_selection_cancel"
+                                )
+                                Text(
+                                    text = "${selectedTabIds.size} selected",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(horizontal = 8.dp)
+                                )
+                                TextButton(
+                                    enabled = selectedTabIds.isNotEmpty(),
+                                    onClick = {
+                                        val toClose = selectedTabIds
+                                        isSelectionMode = false
+                                        selectedTabIds = emptySet()
+                                        onCloseMultipleTabs(toClose)
+                                    },
+                                    modifier = Modifier.testTag("tabs_selection_close_button")
                                 ) {
                                     Text(
-                                        text = stringResource(R.string.private_mode_honest_notice),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(12.dp)
+                                        text = "Close",
+                                        color = if (selectedTabIds.isNotEmpty()) {
+                                            VeyraChromeBlue
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                                        },
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(56.dp)
+                                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                                    .padding(horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                // Left: "+" New Tab button
+                                VeyraIconButton(
+                                    icon = Icons.Default.Add,
+                                    contentDescription = if (viewingPrivate) "New Incognito tab" else "New tab",
+                                    onClick = { onCreateNewTab(viewingPrivate) },
+                                    testTag = "tabs_new_tab_button"
+                                )
+
+                                // Center: Toggle pills for Standard Tabs vs Incognito Tabs
+                                Box(
+                                    modifier = Modifier.weight(1f),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                        modifier = Modifier.height(40.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(3.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            TabModeTogglePill(
+                                                icon = Icons.Default.Tab,
+                                                count = normalTabs.size,
+                                                contentDescription = "Standard tabs (${normalTabs.size})",
+                                                selected = !viewingPrivate,
+                                                onClick = { viewingPrivate = false },
+                                                testTag = "tabs_standard_segment"
+                                            )
+                                            TabModeTogglePill(
+                                                icon = Icons.Default.Shield,
+                                                count = privateTabs.size,
+                                                contentDescription = "Incognito tabs (${privateTabs.size})",
+                                                selected = viewingPrivate,
+                                                onClick = { viewingPrivate = true },
+                                                testTag = "tabs_private_segment"
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Right: 3-dot Menu ("Close all tabs", "Select tabs")
+                                Box {
+                                    VeyraIconButton(
+                                        icon = Icons.Default.MoreVert,
+                                        contentDescription = "Tab options",
+                                        onClick = { isOverflowMenuOpen = true },
+                                        testTag = "tabs_overflow_menu_button"
+                                    )
+                                    DropdownMenu(
+                                        expanded = isOverflowMenuOpen,
+                                        onDismissRequest = { isOverflowMenuOpen = false },
+                                        shape = RoundedCornerShape(14.dp),
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                        modifier = Modifier.testTag("tabs_overflow_menu")
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Select tabs") },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Default.CheckBox,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            },
+                                            enabled = displayedTabs.isNotEmpty(),
+                                            onClick = {
+                                                isOverflowMenuOpen = false
+                                                isSelectionMode = true
+                                                selectedTabIds = emptySet()
+                                            },
+                                            modifier = Modifier.testTag("tabs_menu_select_tabs")
+                                        )
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    if (viewingPrivate) "Close all Incognito tabs" else "Close all tabs"
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Default.DeleteSweep,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            },
+                                            enabled = displayedTabs.isNotEmpty(),
+                                            onClick = {
+                                                isOverflowMenuOpen = false
+                                                confirmCloseAll = true
+                                            },
+                                            modifier = Modifier.testTag("tabs_menu_close_all")
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+                }
+            }
+        ) { innerPadding ->
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background)
+                    .padding(innerPadding)
+            ) {
+                val columns = if (maxWidth >= 600.dp) GridCells.Adaptive(minSize = 180.dp) else GridCells.Fixed(2)
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .widthIn(max = 840.dp)
+                        .align(Alignment.TopCenter)
+                ) {
+                    if (displayedTabs.isEmpty()) {
+                        VeyraEmptyState(
+                            icon = if (viewingPrivate) Icons.Default.Shield else Icons.Default.Tab,
+                            title = if (viewingPrivate) "No Incognito tabs" else "No open tabs",
+                            message = if (viewingPrivate) {
+                                "Open an Incognito tab to browse privately without saving history."
+                            } else {
+                                "Tap + to start a new Veyra tab."
+                            },
+                            actionLabel = if (viewingPrivate) "New Incognito tab" else "New tab",
+                            onAction = { onCreateNewTab(viewingPrivate) }
+                        )
+                    } else {
+                        LazyVerticalGrid(
+                            columns = columns,
+                            contentPadding = PaddingValues(
+                                start = 12.dp,
+                                end = 12.dp,
+                                top = 12.dp,
+                                bottom = 32.dp
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("tabs_grid")
+                        ) {
+                            items(displayedTabs, key = { it.id }) { tab ->
+                                val isSelected = tab.id in selectedTabIds
+                                val domainKey = FaviconDomainKey.normalize(tab.url)
+                                val dismissState = rememberSwipeToDismissBoxState()
+
+                                LaunchedEffect(dismissState.currentValue) {
+                                    if (!isSelectionMode &&
+                                        (dismissState.currentValue == SwipeToDismissBoxValue.StartToEnd ||
+                                            dismissState.currentValue == SwipeToDismissBoxValue.EndToStart)
+                                    ) {
+                                        handleCloseTabWithUndo(tab)
+                                    }
+                                }
+
+                                SwipeToDismissBox(
+                                    state = dismissState,
+                                    enableDismissFromStartToEnd = !isSelectionMode,
+                                    enableDismissFromEndToStart = !isSelectionMode,
+                                    backgroundContent = {},
+                                    modifier = Modifier.testTag("tab_card_swipe_${tab.id}")
+                                ) {
+                                    VeyraTabCard(
+                                        title = if (tab.isHomePage) "New tab" else tab.title,
+                                        url = if (tab.isHomePage) "" else tab.url,
+                                        isActive = tab.id == activeTabId,
+                                        isPrivate = tab.isIncognito,
+                                        thumbnail = tab.previewBitmap,
+                                        faviconState = domainKey?.let { faviconStates[it] },
+                                        isSelectionMode = isSelectionMode,
+                                        isSelected = isSelected,
+                                        onClick = {
+                                            if (isSelectionMode) {
+                                                selectedTabIds = if (isSelected) {
+                                                    selectedTabIds - tab.id
+                                                } else {
+                                                    selectedTabIds + tab.id
+                                                }
+                                            } else {
+                                                onSelectTab(tab.id)
+                                            }
+                                        },
+                                        onClose = { handleCloseTabWithUndo(tab) },
+                                        modifier = Modifier.testTag("tab_card_${tab.id}")
                                     )
                                 }
                             }
                         }
-
-                        items(displayedTabs, key = { it.id }) { tab ->
-                            VeyraTabCard(
-                                title = if (tab.isHomePage) "VEYRA Start Page" else tab.title,
-                                url = if (tab.isHomePage) "" else tab.url,
-                                isActive = tab.id == activeTabId,
-                                isPrivate = tab.isIncognito,
-                                thumbnail = tab.previewBitmap,
-                                onClick = { onSelectTab(tab.id) },
-                                onClose = { onCloseTab(tab.id) }
-                            )
-                        }
                     }
                 }
             }
         }
-    }
 
-    if (confirmCloseAll) {
-        AlertDialog(
-            onDismissRequest = { confirmCloseAll = false },
-            title = { Text(if (viewingPrivate) "Close all Incognito tabs?" else "Close all tabs?") },
-            text = {
-                Text(
-                    if (viewingPrivate) {
-                        "All Private (Incognito) tabs will be closed and private session cookies, auth sessions, and site permissions will be cleared."
-                    } else {
-                        "All standard tabs will be closed. You can restore recently closed tabs from Library."
+        if (confirmCloseAll) {
+            AlertDialog(
+                onDismissRequest = { confirmCloseAll = false },
+                title = { Text(if (viewingPrivate) "Close all Incognito tabs?" else "Close all tabs?") },
+                text = {
+                    Text(
+                        if (viewingPrivate) {
+                            "All Incognito tabs will be closed and private session cookies and site data will be cleared."
+                        } else {
+                            "All open standard tabs will be closed. You can restore them from Recent tabs."
+                        }
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            confirmCloseAll = false
+                            onCloseAllTabs(viewingPrivate)
+                        }
+                    ) {
+                        Text("Close all", color = MaterialTheme.colorScheme.error)
                     }
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        confirmCloseAll = false
-                        onCloseAllTabs(viewingPrivate)
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmCloseAll = false }) {
+                        Text("Cancel")
                     }
-                ) {
-                    Text("Close All", color = MaterialTheme.colorScheme.error)
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmCloseAll = false }) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
+            )
+        }
     }
 
     if (viewingPrivate) {
@@ -272,46 +468,49 @@ fun TabManagerScreen(
 }
 
 @Composable
-private fun TabGroupChip(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
+private fun TabModeTogglePill(
+    icon: ImageVector,
+    count: Int,
+    contentDescription: String,
     selected: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    testTag: String
 ) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier.height(44.dp),
-        shape = RoundedCornerShape(14.dp),
-        color = if (selected) {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
-        },
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-        )
+    val bgColor = if (selected) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    val fgColor = if (selected) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Row(
+        modifier = Modifier
+            .defaultMinSize(minWidth = 68.dp, minHeight = 34.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(bgColor)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = fgColor,
+            modifier = Modifier.size(16.dp)
+        )
+        Text(
+            text = count.toString(),
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.sp
+            ),
+            color = fgColor
+        )
     }
 }

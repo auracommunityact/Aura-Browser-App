@@ -176,6 +176,7 @@ fun SettingsScreen(
     onSearchEngineSelected: (SearchEngineType) -> Unit,
     onStartupBehaviorSelected: (StartupBehavior) -> Unit,
     onDefaultHomepageSaved: (String) -> Unit,
+    onShowHomeButtonChanged: (Boolean) -> Unit = {},
     onOpenLinksInNewTabChanged: (Boolean) -> Unit,
     onThemeModeSelected: (ThemeMode) -> Unit,
     onAccentPresetSelected: (AccentPreset) -> Unit,
@@ -438,9 +439,29 @@ fun SettingsScreen(
             ) {
                 VeyraSettingsItem(
                     icon = Icons.Default.Home,
-                    title = "Default Homepage",
-                    subtitle = preferences.defaultHomepageUrl.ifBlank { "VEYRA Start Page" },
+                    title = "Homepage",
+                    subtitle = preferences.defaultHomepageUrl.ifBlank { "Veyra New Tab Page" },
                     onClick = { activeDialog = SettingsDialogType.DEFAULT_HOMEPAGE }
+                )
+            }
+        )
+        add(
+            SearchableSettingRow(
+                entry = SettingsSearchEntry(
+                    id = "show_home_button",
+                    section = "GENERAL",
+                    title = "Show Home button",
+                    subtitle = "Display the Home button in the top browser toolbar",
+                    keywords = "home button toolbar top bar show hide homepage"
+                )
+            ) {
+                VeyraSettingsItem(
+                    icon = Icons.Default.Home,
+                    title = "Show Home button",
+                    subtitle = "Display the Home button in the top browser toolbar",
+                    checked = preferences.showHomeButton,
+                    onCheckedChange = onShowHomeButtonChanged,
+                    modifier = Modifier.testTag("settings_show_home_button")
                 )
             }
         )

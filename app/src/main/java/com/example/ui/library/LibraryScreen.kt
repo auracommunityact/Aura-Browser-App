@@ -71,9 +71,39 @@ import com.example.favicons.FaviconDomainKey
 import com.example.favicons.FaviconState
 import com.example.navigation.LibrarySection
 import com.example.ui.downloads.VeyraDownloadsContent
+import com.example.ui.theme.VeyraChromeBlue
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+
+internal fun formatHistoryDateGroupHeader(
+    timestampMillis: Long,
+    nowMillis: Long = System.currentTimeMillis()
+): String {
+    val nowCal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+    val itemCal = Calendar.getInstance().apply { timeInMillis = timestampMillis }
+    val sameYear = nowCal.get(Calendar.YEAR) == itemCal.get(Calendar.YEAR)
+    val dayDiff = nowCal.get(Calendar.DAY_OF_YEAR) - itemCal.get(Calendar.DAY_OF_YEAR)
+    return when {
+        sameYear && dayDiff == 0 -> "Today"
+        sameYear && dayDiff == 1 -> "Yesterday"
+        else -> SimpleDateFormat("EEEE, MMMM d, yyyy", Locale.getDefault()).format(Date(timestampMillis))
+    }
+}
+
+internal fun groupHistoryByDate(
+    entries: List<HistoryEntity>,
+    nowMillis: Long = System.currentTimeMillis()
+): List<Pair<String, List<HistoryEntity>>> {
+    if (entries.isEmpty()) return emptyList()
+    val grouped = LinkedHashMap<String, MutableList<HistoryEntity>>()
+    entries.sortedByDescending { it.visitedAt }.forEach { entry ->
+        val header = formatHistoryDateGroupHeader(entry.visitedAt, nowMillis)
+        grouped.getOrPut(header) { mutableListOf() }.add(entry)
+    }
+    return grouped.entries.map { it.key to it.value }
+}
 
 @Composable
 fun LibraryScreen(
@@ -129,9 +159,9 @@ fun LibraryScreen(
             VeyraTopBar(
                 title = when (selectedSection) {
                     LibrarySection.BOOKMARKS -> "Bookmarks"
-                    LibrarySection.HISTORY -> "Browsing History"
+                    LibrarySection.HISTORY -> "History"
                     LibrarySection.DOWNLOADS -> "Downloads"
-                    LibrarySection.CLOSED_TABS -> "Recently Closed"
+                    LibrarySection.CLOSED_TABS -> "Recent tabs"
                 },
                 onBack = onBack,
                 actions = {
@@ -220,7 +250,7 @@ fun LibraryScreen(
                                         LibrarySection.BOOKMARKS -> "Bookmarks"
                                         LibrarySection.HISTORY -> "History"
                                         LibrarySection.DOWNLOADS -> "Downloads"
-                                        LibrarySection.CLOSED_TABS -> "Closed Tabs"
+                                        LibrarySection.CLOSED_TABS -> "Recent tabs"
                                     },
                                     style = MaterialTheme.typography.labelLarge
                                 )
@@ -326,28 +356,78 @@ fun LibraryScreen(
                                     item.url.contains(searchQuery, ignoreCase = true)
                             }
                         }
+                        val groupedHistory = remember(filtered) {
+                            groupHistoryByDate(filtered)
+                        }
+                        val timeOnlyFormatter = remember { SimpleDateFormat("h:mm a", Locale.getDefault()) }
+
                         if (filtered.isEmpty()) {
                             VeyraEmptyState(
                                 icon = Icons.Default.History,
-                                title = "History Is Empty",
-                                message = "Pages you visit in Standard mode appear here and stay strictly on your device."
+                                title = "No history yet",
+                                message = "Pages you visit in Veyra appear here grouped by date."
                             )
                         } else {
                             LazyColumn(
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.testTag("history_grouped_list")
                             ) {
-                                items(filtered, key = { it.id }) { entry ->
-                                    val domainKey = FaviconDomainKey.normalize(entry.url)
-                                    VeyraHistoryItem(
-                                        title = entry.title,
-                                        url = entry.url,
-                                        formattedDate = dateFormatter.format(Date(entry.visitedAt)),
-                                        onOpen = { onOpenUrl(entry.url) },
-                                        onDelete = { onDeleteHistory(entry) },
-                                        faviconState = domainKey?.let { faviconStates[it] },
-                                        fallbackIconUrl = entry.faviconUrl
-                                    )
+                                // Prominent Chrome-style "Clear browsing data..." header action
+                                item(key = "clear_browsing_data_header") {
+                                    Surface(
+                                        onClick = onClearHistory,
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("history_clear_browsing_data_button")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.DeleteSweep,
+                                                contentDescription = null,
+                                                tint = VeyraChromeBlue,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            Text(
+                                                text = "Clear browsing data…",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = VeyraChromeBlue
+                                            )
+                                        }
+                                    }
+                                }
+
+                                groupedHistory.forEach { (dateHeader, dayEntries) ->
+                                    item(key = "date_header_$dateHeader") {
+                                        Text(
+                                            text = dateHeader,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier
+                                                .padding(top = 10.dp, bottom = 2.dp, start = 4.dp)
+                                                .testTag("history_date_header_$dateHeader")
+                                        )
+                                    }
+                                    items(dayEntries, key = { it.id }) { entry ->
+                                        val domainKey = FaviconDomainKey.normalize(entry.url)
+                                        VeyraHistoryItem(
+                                            title = entry.title,
+                                            url = entry.url,
+                                            formattedDate = timeOnlyFormatter.format(Date(entry.visitedAt)),
+                                            onOpen = { onOpenUrl(entry.url) },
+                                            onDelete = { onDeleteHistory(entry) },
+                                            faviconState = domainKey?.let { faviconStates[it] },
+                                            fallbackIconUrl = entry.faviconUrl
+                                        )
+                                    }
                                 }
                             }
                         }

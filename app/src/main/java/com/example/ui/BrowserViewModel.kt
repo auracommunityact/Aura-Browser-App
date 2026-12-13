@@ -476,6 +476,9 @@ class BrowserViewModel(
     private val _isFindInPageVisible = MutableStateFlow(false)
     val isFindInPageVisible: StateFlow<Boolean> = _isFindInPageVisible.asStateFlow()
 
+    val activeTabScrollY: StateFlow<Int> = tabManager.activeTabScrollY
+    val findMatchState: StateFlow<Pair<Int, Int>> = tabManager.findMatchState
+
     private val searchSubmissionGuard = SearchSubmissionGuard()
     private val _isSearchSubmitting = MutableStateFlow(false)
     val isSearchSubmitting: StateFlow<Boolean> = _isSearchSubmitting.asStateFlow()
@@ -1325,6 +1328,62 @@ class BrowserViewModel(
         }
     }
 
+    fun editCustomShortcut(original: HomeShortcut, newTitle: String, newRawUrl: String) {
+        val resolved = SearchUrlResolver.resolveInput(
+            rawInput = newRawUrl,
+            engine = preferences.value.searchEngine,
+            preferHttps = preferences.value.httpsOnly
+        )
+        val cleanTitle = newTitle.trim().ifBlank { SearchUrlResolver.extractHost(resolved) }
+        val next = preferences.value.customShortcuts.map { item ->
+            if (item.url == original.url && item.title == original.title) {
+                item.copy(
+                    title = cleanTitle,
+                    url = resolved,
+                    faviconUrl = faviconManager.getCachedSourceUrl(resolved) ?: item.faviconUrl
+                )
+            } else {
+                item
+            }
+        }
+        viewModelScope.launch {
+            settingsRepo.saveCustomShortcuts(next)
+            showMessage("Updated shortcut \"$cleanTitle\"")
+        }
+    }
+
+    fun closeMultipleTabs(tabIds: Set<String>) {
+        if (tabIds.isEmpty()) return
+        tabManager.closeMultipleTabs(tabIds)
+        showMessage("Closed ${tabIds.size} tab${if (tabIds.size == 1) "" else "s"}")
+    }
+
+    fun downloadCurrentPage() {
+        val active = tabManager.getActiveTab()
+        if (active == null || active.isHomePage || active.url.isBlank()) {
+            showMessage("Open a webpage first to download")
+            return
+        }
+        val safeTitle = active.title
+            .replace(Regex("[^a-zA-Z0-9._ -]"), "")
+            .trim()
+            .take(48)
+            .ifBlank { SearchUrlResolver.extractHost(active.url).ifBlank { "page" } }
+        val fileName = if (safeTitle.endsWith(".html", ignoreCase = true)) safeTitle else "$safeTitle.html"
+        initiateDownloadWithChecks(
+            IncomingDownloadRequest(
+                url = active.url,
+                suggestedFileName = fileName,
+                mimeType = "text/html",
+                isIncognito = active.isIncognito
+            )
+        )
+    }
+
+    fun updateShowHomeButton(show: Boolean) = viewModelScope.launch {
+        settingsRepo.setShowHomeButton(show)
+    }
+
     // Bookmarks
     fun toggleCurrentPageBookmark() {
         val active = tabManager.getActiveTab() ?: return
@@ -2126,7 +2185,7 @@ class BrowserViewModel(
     fun openUrlInCustomTab(launcherContext: Context, rawUrl: String) {
         val result = CustomTabAuthLauncher.launchSecureTab(launcherContext, rawUrl)
         result.onFailure { err ->
-            showMessage(err.localizedMessage ?: "Unable to open Chrome Custom Tab")
+            showMessage(err.localizedMessage ?: "Unable to open Android Custom Tab")
         }
     }
 

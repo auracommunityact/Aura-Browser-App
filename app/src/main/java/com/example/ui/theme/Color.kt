@@ -2,58 +2,71 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Official VEYRA Browser Brand Palette
-val VeyraElectricCyan = Color(0xFF00CFFF)
-val VeyraElectricCyanDark = Color(0xFF008AB0)
-val VeyraElectricCyanSoft = Color(0xFF7BE8FF)
-val VeyraMidnightNavy = Color(0xFF071522)
-val VeyraDeepBlue = Color(0xFF0A2238)
-val VeyraDeepBlueElevated = Color(0xFF0F2D49)
-val VeyraDeepBlueHighest = Color(0xFF163B5E)
-val VeyraIceWhite = Color(0xFFEAFBFF)
-val VeyraIceMuted = Color(0xFF8FB3C9)
-val VeyraSubtleBorder = Color(0xFF1C4366)
+// Exact Material 3 / Material You Browser Palette (Veyra Brand)
+// Light Mode: #FFFFFF surface/bg, #F1F3F4 omnibox pill & subtle containers, #1A73E8 accent
+val VeyraChromeBlue = Color(0xFF1A73E8)
+val VeyraChromeBlueDark = Color(0xFF8AB4F8)
+val VeyraChromeBlueContainerLight = Color(0xFFD3E3FD)
+val VeyraChromeBlueContainerDark = Color(0xFF004A77)
+val VeyraChromeBlueOnContainerLight = Color(0xFF041E49)
+val VeyraChromeBlueOnContainerDark = Color(0xFFC2E7FF)
 
-// Light Mode Harmonized Palette
-val VeyraLightBackground = Color(0xFFF3FAFD)
+// Light Mode Palette (#FFFFFF / #F1F3F4)
+val VeyraLightBackground = Color(0xFFFFFFFF)
 val VeyraLightSurface = Color(0xFFFFFFFF)
-val VeyraLightSurfaceLow = Color(0xFFE6F4FA)
-val VeyraLightSurfaceHigh = Color(0xFFD8ECF6)
-val VeyraLightOnSurface = Color(0xFF071522)
-val VeyraLightOnSurfaceVariant = Color(0xFF3E5B73)
-val VeyraLightBorder = Color(0xFFBDD8E8)
-val VeyraLightPrimary = Color(0xFF007EA8)
+val VeyraLightSurfaceLow = Color(0xFFF1F3F4)
+val VeyraLightSurfaceContainer = Color(0xFFF1F3F4)
+val VeyraLightSurfaceHigh = Color(0xFFE8EAED)
+val VeyraLightSurfaceHighest = Color(0xFFDADCE0)
+val VeyraLightOnSurface = Color(0xFF202124)
+val VeyraLightOnSurfaceVariant = Color(0xFF5F6368)
+val VeyraLightBorder = Color(0xFFDADCE0)
+val VeyraLightPrimary = VeyraChromeBlue
 
-// Private / Incognito Mode Palette (Private mode = Incognito mode — rich dark obsidian-amethyst)
-val VeyraPrivateBackground = Color(0xFF090A14)
-val VeyraPrivateSurface = Color(0xFF131629)
-val VeyraPrivateSurfaceHigh = Color(0xFF1B1F3A)
-val VeyraPrivateAccent = Color(0xFFA99BFF)
-val VeyraPrivateAccentSoft = Color(0xFFC8BEFF)
-val VeyraPrivateOnSurface = Color(0xFFF3F1FF)
-val VeyraPrivateOnSurfaceVariant = Color(0xFFA6A9C8)
-val VeyraPrivateBorder = Color(0xFF313766)
+// Dark Mode Palette (#202124 / #303134)
+val VeyraMidnightNavy = Color(0xFF202124)
+val VeyraDeepBlue = Color(0xFF303134)
+val VeyraDeepBlueElevated = Color(0xFF35363A)
+val VeyraDeepBlueHighest = Color(0xFF3C4043)
+val VeyraIceWhite = Color(0xFFE8EAED)
+val VeyraIceMuted = Color(0xFF9AA0A6)
+val VeyraSubtleBorder = Color(0xFF3C4043)
+
+// Incognito Mode Palette (#202124 / #303134 dark charcoal with crisp contrast)
+val VeyraPrivateBackground = Color(0xFF202124)
+val VeyraPrivateSurface = Color(0xFF303134)
+val VeyraPrivateSurfaceHigh = Color(0xFF3C4043)
+val VeyraPrivateAccent = Color(0xFF8AB4F8)
+val VeyraPrivateAccentSoft = Color(0xFFAECbfa)
+val VeyraPrivateOnSurface = Color(0xFFE8EAED)
+val VeyraPrivateOnSurfaceVariant = Color(0xFFBDC1C6)
+val VeyraPrivateBorder = Color(0xFF5F6368)
 
 // Semantic Status Indicators
-val VeyraSuccessGreen = Color(0xFF22D399)
-val VeyraWarningAmber = Color(0xFFFBBF24)
-val VeyraErrorRed = Color(0xFFFF5E7E)
+val VeyraSuccessGreen = Color(0xFF1E8E3E)
+val VeyraSuccessGreenDark = Color(0xFF81C995)
+val VeyraWarningAmber = Color(0xFFF9AB00)
+val VeyraErrorRed = Color(0xFFD93025)
+val VeyraErrorRedDark = Color(0xFFF28B82)
 
-// Customizable Accent Presets (Settings -> Appearance)
-val AccentCyanDark = Color(0xFF00CFFF)
-val AccentCyanLight = Color(0xFF007EA8)
-val AccentAzureDark = Color(0xFF38BDF8)
-val AccentAzureLight = Color(0xFF0284C7)
-val AccentTealDark = Color(0xFF2DD4BF)
-val AccentTealLight = Color(0xFF0D9488)
-val AccentVioletDark = Color(0xFFA78BFA)
-val AccentVioletLight = Color(0xFF7C3AED)
+// Customizable Accent Presets (Settings -> Appearance; default uses #1A73E8 / #8AB4F8)
+val AccentCyanDark = VeyraChromeBlueDark
+val AccentCyanLight = VeyraChromeBlue
+val AccentAzureDark = Color(0xFF7FCFFF)
+val AccentAzureLight = Color(0xFF0B57D0)
+val AccentTealDark = Color(0xFF78D9EC)
+val AccentTealLight = Color(0xFF007B83)
+val AccentVioletDark = Color(0xFFD7AEFB)
+val AccentVioletLight = Color(0xFF8430CE)
 
-// Backwards-compatible semantic references for existing auxiliary sheets
-val AuraPrimaryBlue = VeyraElectricCyan
-val AuraSecondaryBlue = VeyraElectricCyan
+// Backwards-compatible semantic references for auxiliary views
+val VeyraElectricCyan = VeyraChromeBlue
+val VeyraElectricCyanDark = Color(0xFF1557B0)
+val VeyraElectricCyanSoft = VeyraChromeBlueDark
+val AuraPrimaryBlue = VeyraChromeBlue
+val AuraSecondaryBlue = VeyraChromeBlue
 val AuraPurple = VeyraPrivateAccent
-val AuraCyan = VeyraElectricCyan
+val AuraCyan = VeyraChromeBlue
 val AuraSuccessGreen = VeyraSuccessGreen
 val AuraSecureGreen = VeyraSuccessGreen
 val AuraWarningAmber = VeyraWarningAmber

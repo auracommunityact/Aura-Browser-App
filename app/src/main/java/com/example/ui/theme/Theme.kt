@@ -26,30 +26,30 @@ private fun veyraDarkColorScheme(accent: AccentPreset): ColorScheme {
     }
     return darkColorScheme(
         primary = primary,
-        onPrimary = VeyraMidnightNavy,
-        primaryContainer = VeyraDeepBlueHighest,
-        onPrimaryContainer = VeyraIceWhite,
-        secondary = VeyraElectricCyanSoft,
-        onSecondary = VeyraMidnightNavy,
-        secondaryContainer = VeyraDeepBlueElevated,
+        onPrimary = Color(0xFF062E6F),
+        primaryContainer = VeyraChromeBlueContainerDark,
+        onPrimaryContainer = VeyraChromeBlueOnContainerDark,
+        secondary = VeyraChromeBlueDark,
+        onSecondary = Color(0xFF062E6F),
+        secondaryContainer = Color(0xFF394457),
         onSecondaryContainer = VeyraIceWhite,
-        tertiary = VeyraSuccessGreen,
-        onTertiary = VeyraMidnightNavy,
+        tertiary = VeyraSuccessGreenDark,
+        onTertiary = Color(0xFF0D3818),
         background = VeyraMidnightNavy,
         onBackground = VeyraIceWhite,
         surface = VeyraMidnightNavy,
         onSurface = VeyraIceWhite,
         surfaceVariant = VeyraDeepBlue,
         onSurfaceVariant = VeyraIceMuted,
-        surfaceContainerLowest = Color(0xFF040E18),
+        surfaceContainerLowest = Color(0xFF17181B),
         surfaceContainerLow = VeyraDeepBlue,
         surfaceContainer = VeyraDeepBlueElevated,
         surfaceContainerHigh = VeyraDeepBlueHighest,
-        surfaceContainerHighest = Color(0xFF1C476E),
+        surfaceContainerHighest = Color(0xFF4A4D51),
         outline = VeyraSubtleBorder,
-        outlineVariant = Color(0xFF12304B),
-        error = VeyraErrorRed,
-        onError = VeyraMidnightNavy
+        outlineVariant = Color(0xFF35363A),
+        error = VeyraErrorRedDark,
+        onError = Color(0xFF601410)
     )
 }
 
@@ -63,13 +63,13 @@ private fun veyraLightColorScheme(accent: AccentPreset): ColorScheme {
     return lightColorScheme(
         primary = primary,
         onPrimary = Color.White,
-        primaryContainer = Color(0xFFD5F3FC),
-        onPrimaryContainer = VeyraMidnightNavy,
-        secondary = VeyraDeepBlue,
-        onSecondary = VeyraIceWhite,
+        primaryContainer = VeyraChromeBlueContainerLight,
+        onPrimaryContainer = VeyraChromeBlueOnContainerLight,
+        secondary = Color(0xFF5F6368),
+        onSecondary = Color.White,
         secondaryContainer = VeyraLightSurfaceHigh,
-        onSecondaryContainer = VeyraMidnightNavy,
-        tertiary = Color(0xFF0D9488),
+        onSecondaryContainer = VeyraLightOnSurface,
+        tertiary = VeyraSuccessGreen,
         onTertiary = Color.White,
         background = VeyraLightBackground,
         onBackground = VeyraLightOnSurface,
@@ -79,42 +79,42 @@ private fun veyraLightColorScheme(accent: AccentPreset): ColorScheme {
         onSurfaceVariant = VeyraLightOnSurfaceVariant,
         surfaceContainerLowest = Color.White,
         surfaceContainerLow = VeyraLightSurfaceLow,
-        surfaceContainer = Color(0xFFEDF7FC),
+        surfaceContainer = VeyraLightSurfaceContainer,
         surfaceContainerHigh = VeyraLightSurfaceHigh,
-        surfaceContainerHighest = Color(0xFFC5E1F0),
+        surfaceContainerHighest = VeyraLightSurfaceHighest,
         outline = VeyraLightBorder,
-        outlineVariant = Color(0xFFDCEBF3),
-        error = Color(0xFFDC2626),
+        outlineVariant = Color(0xFFE8EAED),
+        error = VeyraErrorRed,
         onError = Color.White
     )
 }
 
 internal val VeyraPrivateColorScheme = darkColorScheme(
     primary = VeyraPrivateAccent,
-    onPrimary = VeyraPrivateBackground,
-    primaryContainer = Color(0xFF2B265E),
+    onPrimary = Color(0xFF062E6F),
+    primaryContainer = Color(0xFF394457),
     onPrimaryContainer = VeyraPrivateOnSurface,
     secondary = VeyraPrivateAccentSoft,
     onSecondary = VeyraPrivateBackground,
     secondaryContainer = VeyraPrivateSurfaceHigh,
     onSecondaryContainer = VeyraPrivateOnSurface,
-    tertiary = VeyraSuccessGreen,
-    onTertiary = VeyraPrivateBackground,
+    tertiary = VeyraSuccessGreenDark,
+    onTertiary = Color(0xFF0D3818),
     background = VeyraPrivateBackground,
     onBackground = VeyraPrivateOnSurface,
     surface = VeyraPrivateBackground,
     onSurface = VeyraPrivateOnSurface,
     surfaceVariant = VeyraPrivateSurface,
     onSurfaceVariant = VeyraPrivateOnSurfaceVariant,
-    surfaceContainerLowest = Color(0xFF05060D),
+    surfaceContainerLowest = Color(0xFF17181B),
     surfaceContainerLow = VeyraPrivateSurface,
-    surfaceContainer = VeyraPrivateSurfaceHigh,
-    surfaceContainerHigh = Color(0xFF23284A),
-    surfaceContainerHighest = Color(0xFF2E3460),
+    surfaceContainer = Color(0xFF35363A),
+    surfaceContainerHigh = VeyraPrivateSurfaceHigh,
+    surfaceContainerHighest = Color(0xFF4A4D51),
     outline = VeyraPrivateBorder,
-    outlineVariant = Color(0xFF21264A),
-    error = VeyraErrorRed,
-    onError = VeyraPrivateBackground
+    outlineVariant = Color(0xFF3C4043),
+    error = VeyraErrorRedDark,
+    onError = Color(0xFF601410)
 )
 
 internal fun resolveVeyraDarkState(
@@ -146,13 +146,13 @@ val VeyraShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
     small = RoundedCornerShape(12.dp),
     medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
+    large = RoundedCornerShape(24.dp),
     extraLarge = RoundedCornerShape(28.dp)
 )
 
 @Composable
 fun VeyraBrowserTheme(
-    themeMode: ThemeMode = ThemeMode.DARK,
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
     accentPreset: AccentPreset = AccentPreset.ELECTRIC_CYAN,
     isPrivate: Boolean = false,
     content: @Composable () -> Unit
@@ -193,7 +193,7 @@ fun VeyraBrowserTheme(
 
 @Composable
 fun AuraBrowserTheme(
-    themeMode: ThemeMode = ThemeMode.DARK,
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
     isIncognito: Boolean = false,
     content: @Composable () -> Unit
 ) {

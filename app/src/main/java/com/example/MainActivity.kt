@@ -510,6 +510,8 @@ private fun VeyraBrowserApp(
     val isBookmarked by viewModel.isCurrentUrlBookmarked.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val isFindVisible by viewModel.isFindInPageVisible.collectAsStateWithLifecycle()
+    val findMatchState by viewModel.findMatchState.collectAsStateWithLifecycle()
+    val activeTabScrollY by viewModel.activeTabScrollY.collectAsStateWithLifecycle()
     val isSearchSubmitting by viewModel.isSearchSubmitting.collectAsStateWithLifecycle()
     val searchError by viewModel.searchError.collectAsStateWithLifecycle()
     val faviconStates by viewModel.faviconStates.collectAsStateWithLifecycle()
@@ -1195,6 +1197,9 @@ private fun VeyraBrowserApp(
                                     onOpenSettings = { viewModel.navigateTo(AuraDestination.Settings) },
                                     onAddCustomShortcut = { title, url -> viewModel.addCustomShortcut(title, url) },
                                     onRemoveCustomShortcut = { viewModel.removeCustomShortcut(it) },
+                                    onEditCustomShortcut = { original, title, url ->
+                                        viewModel.editCustomShortcut(original, title, url)
+                                    },
                                     onTogglePcMode = ::requestPcModeToggle,
                                     incognitoTabCount = incognitoTabCount,
                                     onTogglePrivateMode = { enabled -> viewModel.setPrivateIncognitoMode(enabled) },
@@ -1230,8 +1235,10 @@ private fun VeyraBrowserApp(
                                         onDetachGeckoView = viewModel::detachGeckoView,
                                         onSubmitUrl = { viewModel.submitQueryOrUrl(it) },
                                         onGoBack = { viewModel.goBack() },
+                                        onGoForward = { viewModel.goForward() },
                                         onGoHome = { viewModel.goHomeInActiveTab() },
                                         onReloadOrStop = { viewModel.reloadOrStop() },
+                                        onDownloadCurrentPage = { viewModel.downloadCurrentPage() },
                                         onToggleBookmark = { viewModel.toggleCurrentPageBookmark() },
                                         onToggleDesktopMode = { viewModel.toggleDesktopMode() },
                                         onOpenTabs = { viewModel.navigateTo(AuraDestination.Tabs) },
@@ -1243,6 +1250,9 @@ private fun VeyraBrowserApp(
                                         onToggleFindInPage = { viewModel.toggleFindInPage(it) },
                                         onUpdateFindQuery = { viewModel.updateFindQuery(it) },
                                         onFindNext = { viewModel.findNextMatch(it) },
+                                        findMatchState = findMatchState,
+                                        activeTabScrollY = activeTabScrollY,
+                                        showHomeButton = preferences.showHomeButton,
                                         onResolveSslError = { viewModel.resolveSslError(it) },
                                         onOpenInCustomTab = { viewModel.openActiveTabInCustomTab(context) },
                                         onOpenShortcutSheet = { viewModel.openShortcutSheet() },
@@ -1296,7 +1306,9 @@ private fun VeyraBrowserApp(
                                     onOpenHome = { viewModel.navigateTo(AuraDestination.Home) },
                                     onOpenLibrary = { section -> viewModel.navigateTo(AuraDestination.Library(section)) },
                                     onOpenSettings = { viewModel.navigateTo(AuraDestination.Settings) },
-                                    onBack = { viewModel.returnToMainView() }
+                                    onBack = { viewModel.returnToMainView() },
+                                    faviconStates = faviconStates,
+                                    onCloseMultipleTabs = { ids -> viewModel.closeMultipleTabs(ids) }
                                 )
                             }
 
@@ -1359,6 +1371,7 @@ private fun VeyraBrowserApp(
                                     onSearchEngineSelected = { viewModel.updateSearchEngine(it) },
                                     onStartupBehaviorSelected = { viewModel.updateStartupBehavior(it) },
                                     onDefaultHomepageSaved = { viewModel.updateDefaultHomepage(it) },
+                                    onShowHomeButtonChanged = { viewModel.updateShowHomeButton(it) },
                                     onOpenLinksInNewTabChanged = { viewModel.updateOpenLinksInNewTab(it) },
                                     onThemeModeSelected = { viewModel.updateThemeMode(it) },
                                     onAccentPresetSelected = { viewModel.updateAccentPreset(it) },

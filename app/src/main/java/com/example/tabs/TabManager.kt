@@ -108,6 +108,12 @@ class TabManager(
     private val _activeWebContextMenu = MutableStateFlow<WebContextMenuRequest?>(null)
     val activeWebContextMenu: StateFlow<WebContextMenuRequest?> = _activeWebContextMenu.asStateFlow()
 
+    private val _activeTabScrollY = MutableStateFlow(0)
+    val activeTabScrollY: StateFlow<Int> = _activeTabScrollY.asStateFlow()
+
+    private val _findMatchState = MutableStateFlow(0 to 0)
+    val findMatchState: StateFlow<Pair<Int, Int>> = _findMatchState.asStateFlow()
+
     private val callbacks = object : GeckoSessionEventCallbacks {
         override fun onLocationChanged(tabId: String, url: String) {
             val newOrigin = OriginNormalizer.normalizeOrigin(url)
@@ -392,6 +398,12 @@ class TabManager(
             isIncognito: Boolean
         ) {
             onGeckoMediaPermissionRequest(tabId, uri, video, audio, callback, isIncognito)
+        }
+
+        override fun onScrollChanged(tabId: String, scrollX: Int, scrollY: Int) {
+            if (tabId == _activeTabId.value) {
+                _activeTabScrollY.value = scrollY.coerceAtLeast(0)
+            }
         }
     }
 
@@ -1133,11 +1145,26 @@ class TabManager(
 
     fun findInPage(tabId: String, query: String) {
         lastFindQuery = query
-        val session = sessions[tabId] ?: return
+        val session = sessions[tabId] ?: run {
+            _findMatchState.value = 0 to 0
+            return
+        }
         if (query.isBlank()) {
             session.finder.clear()
+            _findMatchState.value = 0 to 0
         } else {
-            session.finder.find(query, 0)
+            session.finder.find(query, 0).accept(
+                { result ->
+                    if (result != null && result.found) {
+                        _findMatchState.value = result.current to result.total
+                    } else {
+                        _findMatchState.value = 0 to 0
+                    }
+                },
+                { _ ->
+                    _findMatchState.value = 0 to 0
+                }
+            )
         }
     }
 
@@ -1145,11 +1172,21 @@ class TabManager(
         val session = sessions[tabId] ?: return
         if (lastFindQuery.isBlank()) return
         val flags = if (forward) 0 else GeckoSession.FINDER_FIND_BACKWARDS
-        session.finder.find(lastFindQuery, flags)
+        session.finder.find(lastFindQuery, flags).accept(
+            { result ->
+                if (result != null && result.found) {
+                    _findMatchState.value = result.current to result.total
+                } else {
+                    _findMatchState.value = 0 to 0
+                }
+            },
+            { _ -> }
+        )
     }
 
     fun clearFind(tabId: String) {
         lastFindQuery = ""
+        _findMatchState.value = 0 to 0
         sessions[tabId]?.finder?.clear()
     }
 
@@ -1293,6 +1330,11 @@ class TabManager(
             }
             notifyNormalSessionChanged()
         }
+    }
+
+    fun closeMultipleTabs(tabIds: Set<String>) {
+        if (tabIds.isEmpty()) return
+        tabIds.forEach { id -> closeTab(id) }
     }
 
     fun restoreNormalSession(urls: List<String>) {

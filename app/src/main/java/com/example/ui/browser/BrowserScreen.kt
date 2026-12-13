@@ -3,17 +3,17 @@ package com.example.ui.browser
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,47 +27,30 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Computer
-import androidx.compose.material.icons.filled.DesktopWindows
-import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.FindInPage
-import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.OpenInBrowser
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.rounded.AddToHomeScreen
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -75,48 +58,43 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
 import com.example.browser.GeckoViewAuthConfigurator
 import com.example.database.BookmarkEntity
 import com.example.database.HistoryEntity
 import com.example.designsystem.VeyraAddressBar
-import com.example.designsystem.VeyraErrorState
 import com.example.designsystem.VeyraIconButton
 import com.example.designsystem.VeyraLoadingIndicator
 import com.example.designsystem.VeyraTabCountButton
 import com.example.favicons.FaviconDomainKey
 import com.example.favicons.FaviconState
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.SaveAlt
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.ui.text.font.FontWeight
 import com.example.ghost.GhostSessionSnapshot
 import com.example.ghost.GhostShieldState
 import com.example.navigation.LibrarySection
 import com.example.network.NetworkSnapshot
 import com.example.tabs.BrowserTab
-import com.example.ui.theme.VeyraErrorRed
+import com.example.ui.theme.VeyraChromeBlue
 import org.mozilla.geckoview.GeckoView
 
 /**
- * Minimal top-toolbar browser interface powered by Mozilla GeckoView.
- *
- * Design contract:
- * - All browser controls (Home, Address/Search bar, Tabs switcher, 3-dot Overflow menu)
- *   live cleanly in the single top toolbar.
- * - No bottom browser navigation toolbar and no Back/Forward arrow buttons.
- * - Android system Back navigation remains fully supported via [BackHandler].
- * - Full remaining viewport is dedicated to the GeckoView web content surface while
- *   preserving Android system navigation bar functionality via [navigationBarsPadding].
+ * Exact Material 3 browser viewport powered by Mozilla GeckoView:
+ * - Pill-shaped Omnibox (#F1F3F4 light / #303134 dark), optional Home button, rounded-square
+ *   Tab Counter (showing ":D" for 100+ tabs), and exact 3-dot Overflow Popup Menu.
+ * - Ultra-thin 2dp #1A73E8 loading progress bar directly beneath the toolbar.
+ * - GPU-accelerated smooth auto-hide/reveal toolbar synced to GeckoView scroll position.
+ * - Circular Material pull-to-refresh spinner at top of viewport when scrollY <= 2.
+ * - Inline Find-in-Page bar with real current/total match counter from GeckoSession.FinderResult.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -132,8 +110,10 @@ fun BrowserScreen(
     onDetachGeckoView: (GeckoView) -> Unit,
     onSubmitUrl: (String) -> Unit,
     onGoBack: () -> Boolean,
+    onGoForward: () -> Unit = {},
     onGoHome: () -> Unit,
     onReloadOrStop: () -> Unit,
+    onDownloadCurrentPage: () -> Unit = {},
     onToggleBookmark: () -> Unit,
     onToggleDesktopMode: () -> Unit,
     onOpenTabs: () -> Unit,
@@ -145,6 +125,9 @@ fun BrowserScreen(
     onToggleFindInPage: (Boolean) -> Unit,
     onUpdateFindQuery: (String) -> Unit,
     onFindNext: (Boolean) -> Unit,
+    findMatchState: Pair<Int, Int> = 0 to 0,
+    activeTabScrollY: Int = 0,
+    showHomeButton: Boolean = true,
     onResolveSslError: (Boolean) -> Unit,
     onOpenInCustomTab: () -> Unit,
     onOpenShortcutSheet: () -> Unit = {},
@@ -178,19 +161,57 @@ fun BrowserScreen(
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+    val density = LocalDensity.current
     var isSearchOverlayOpen by remember { mutableStateOf(false) }
     var isUrlLongPressSheetOpen by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
     var isMenuOpen by remember { mutableStateOf(false) }
 
+    // Hardware-accelerated top toolbar auto-hide/reveal synced to GeckoView scrollY
+    var lastScrollY by remember(tab.id) { mutableIntStateOf(0) }
+    var toolbarVisible by remember(tab.id) { mutableStateOf(true) }
+
+    LaunchedEffect(activeTabScrollY, tab.isLoading, isFindInPageVisible, isMenuOpen) {
+        if (tab.isLoading || isFindInPageVisible || isMenuOpen || activeTabScrollY <= 16) {
+            toolbarVisible = true
+        } else {
+            val delta = activeTabScrollY - lastScrollY
+            if (delta > 36 && activeTabScrollY > 96) {
+                toolbarVisible = false
+            } else if (delta < -20) {
+                toolbarVisible = true
+            }
+        }
+        lastScrollY = activeTabScrollY
+    }
+
+    // Circular Material Pull-to-Refresh gesture state (active only at top of page)
+    val pullThresholdPx = with(density) { 84.dp.toPx() }
+    var pullDragPx by remember { mutableFloatStateOf(0f) }
+    val pullFraction = (pullDragPx / pullThresholdPx).coerceIn(0f, 1.25f)
+    val animatedToolbarHeight by animateDpAsState(
+        targetValue = if (toolbarVisible) 56.dp else 0.dp,
+        animationSpec = tween(durationMillis = 180),
+        label = "chrome_toolbar_height"
+    )
+    val animatedToolbarAlpha by animateFloatAsState(
+        targetValue = if (toolbarVisible) 1f else 0f,
+        animationSpec = tween(durationMillis = 150),
+        label = "chrome_toolbar_alpha"
+    )
+
     BackHandler {
         when {
+            isMenuOpen -> isMenuOpen = false
             isUrlLongPressSheetOpen -> isUrlLongPressSheetOpen = false
             isSearchOverlayOpen -> {
                 focusManager.clearFocus()
                 isSearchOverlayOpen = false
             }
-            isFindInPageVisible -> onToggleFindInPage(false)
+            isFindInPageVisible -> {
+                findQuery = ""
+                onToggleFindInPage(false)
+            }
             else -> onGoBack()
         }
     }
@@ -202,296 +223,356 @@ fun BrowserScreen(
                 .background(MaterialTheme.colorScheme.background)
                 .imePadding()
         ) {
-            // Unified Minimal Top Browser Toolbar: Home | Address/Search Bar | Tabs | Overflow Menu
+            // Status bar inset backing + Auto-hiding Material 3 Top Toolbar
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 0.dp,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .statusBarsPadding()
                     .testTag("browser_top_toolbar")
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                            .padding(horizontal = 4.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        VeyraIconButton(
-                            icon = Icons.Default.Home,
-                            contentDescription = stringResource(R.string.home_desc),
-                            onClick = onGoHome,
-                            testTag = "browser_home_button"
-                        )
-                        VeyraAddressBar(
-                            url = tab.url,
-                            title = tab.title,
-                            isSecure = tab.isSecure,
-                            isLoading = tab.isLoading,
-                            isPrivate = tab.isIncognito,
-                            securityLevel = tab.securityState.level,
-                            onAddressClick = {
-                                isUrlLongPressSheetOpen = false
-                                isSearchOverlayOpen = true
-                            },
-                            onAddressLongPress = {
-                                if (tab.url.isNotBlank()) {
-                                    isUrlLongPressSheetOpen = true
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    if (animatedToolbarHeight > 0.dp) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(animatedToolbarHeight)
+                                .graphicsLayer {
+                                    alpha = animatedToolbarAlpha
                                 }
-                            },
-                            onSiteInfoClick = onOpenSiteSettings,
-                            onReloadOrStop = onReloadOrStop,
-                            modifier = Modifier.weight(1f)
-                        )
-                        VeyraTabCountButton(
-                            tabCount = tabCount,
-                            onClick = onOpenTabs,
-                            contentDescription = stringResource(R.string.tabs_desc),
-                            testTag = "browser_tabs_button"
-                        )
-                    VeyraIconButton(
-                        icon = Icons.Default.MoreVert,
-                        contentDescription = stringResource(R.string.more_options_desc),
-                        onClick = { isMenuOpen = true },
-                        testTag = "browser_menu_button"
+                                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            if (showHomeButton) {
+                                VeyraIconButton(
+                                    icon = Icons.Default.Home,
+                                    contentDescription = stringResource(R.string.home_desc),
+                                    onClick = onGoHome,
+                                    testTag = "browser_home_button"
+                                )
+                            }
+
+                            VeyraAddressBar(
+                                url = tab.url,
+                                title = tab.title,
+                                isSecure = tab.isSecure,
+                                isLoading = tab.isLoading,
+                                isPrivate = tab.isIncognito,
+                                securityLevel = tab.securityState.level,
+                                onAddressClick = {
+                                    isUrlLongPressSheetOpen = false
+                                    isSearchOverlayOpen = true
+                                },
+                                onAddressLongPress = {
+                                    if (tab.url.isNotBlank()) {
+                                        isUrlLongPressSheetOpen = true
+                                    }
+                                },
+                                onSiteInfoClick = onOpenSiteSettings,
+                                onReloadOrStop = onReloadOrStop,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(start = if (showHomeButton) 0.dp else 8.dp)
+                            )
+
+                            VeyraTabCountButton(
+                                tabCount = tabCount,
+                                onClick = onOpenTabs,
+                                contentDescription = stringResource(R.string.tabs_desc),
+                                testTag = "browser_tabs_button"
+                            )
+
+                            Box {
+                                VeyraIconButton(
+                                    icon = Icons.Default.MoreVert,
+                                    contentDescription = stringResource(R.string.more_options_desc),
+                                    onClick = { isMenuOpen = true },
+                                    testTag = "browser_menu_button"
+                                )
+                                ChromeOverflowMenu(
+                                    expanded = isMenuOpen,
+                                    onDismiss = { isMenuOpen = false },
+                                    canGoForward = tab.canGoForward,
+                                    isBookmarked = isBookmarked,
+                                    isLoading = tab.isLoading,
+                                    isDesktopMode = tab.isDesktopMode,
+                                    isOnWebPage = !tab.isHomePage && tab.url.isNotBlank(),
+                                    onGoForward = { onGoForward() },
+                                    onToggleBookmark = onToggleBookmark,
+                                    onDownloadPage = onDownloadCurrentPage,
+                                    onOpenPageInfo = onOpenSiteSettings,
+                                    onReloadOrStop = onReloadOrStop,
+                                    onNewTab = { onNewTab(false) },
+                                    onNewIncognitoTab = { onNewTab(true) },
+                                    onOpenHistory = { onOpenLibrary(LibrarySection.HISTORY) },
+                                    onOpenDownloads = { onOpenLibrary(LibrarySection.DOWNLOADS) },
+                                    onOpenBookmarks = { onOpenLibrary(LibrarySection.BOOKMARKS) },
+                                    onOpenRecentTabs = { onOpenLibrary(LibrarySection.CLOSED_TABS) },
+                                    onShare = {
+                                        if (tab.url.isNotBlank()) {
+                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(Intent.EXTRA_SUBJECT, tab.title)
+                                                putExtra(Intent.EXTRA_TEXT, tab.url)
+                                            }
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent.createChooser(shareIntent, "Share via Veyra")
+                                                )
+                                            }
+                                        }
+                                    },
+                                    onFindInPage = { onToggleFindInPage(true) },
+                                    onToggleDesktopSite = onToggleDesktopMode,
+                                    onOpenSettings = onOpenSettings
+                                )
+                            }
+                        }
+                    }
+
+                    // Ultra-thin 2dp #1A73E8 loading progress bar directly beneath the toolbar
+                    VeyraLoadingIndicator(progress = tab.progress, visible = tab.isLoading)
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant
                     )
                 }
-                VeyraLoadingIndicator(progress = tab.progress, visible = tab.isLoading)
-                HorizontalDivider(
-                    color = if (tab.isIncognito) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                    } else {
-                        MaterialTheme.colorScheme.outlineVariant
-                    }
-                )
-                if (tab.isIncognito) {
-                    val activeIdentityLabel = ghostSession.identities
-                        .firstOrNull { it.id == tab.ghostIdentityId }
-                        ?.displayName
-                        ?: "Ghost"
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                            .testTag("browser_ghost_hud_strip"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Surface(
-                            onClick = onOpenGhostControlCenter,
-                            shape = RoundedCornerShape(999.dp),
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                            modifier = Modifier.testTag("browser_ghost_hud_control")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Shield,
-                                    contentDescription = "Open Ghost Control Center",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Text(
-                                    text = "$activeIdentityLabel • ${ghostShield.sessionTrackersBlocked} blocked",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.weight(1f))
-                        IconButton(
-                            onClick = onSavePageToPrivateStorage,
-                            modifier = Modifier
-                                .size(34.dp)
-                                .testTag("browser_ghost_save_private_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.SaveAlt,
-                                contentDescription = "Save page to VEYRA Private Storage",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = onLockGhostNow,
-                            modifier = Modifier
-                                .size(34.dp)
-                                .testTag("browser_ghost_lock_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Lock,
-                                contentDescription = "Lock Ghost Mode",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Surface(
-                            onClick = {
-                                onExecuteGhostPanic()
-                            },
-                            shape = RoundedCornerShape(999.dp),
-                            color = VeyraErrorRed.copy(alpha = 0.18f),
-                            border = BorderStroke(1.dp, VeyraErrorRed.copy(alpha = 0.65f)),
-                            modifier = Modifier.testTag("browser_ghost_panic_button")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Warning,
-                                    contentDescription = "Ghost Panic",
-                                    tint = VeyraErrorRed,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Text(
-                                    text = "Panic",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = VeyraErrorRed
-                                )
-                            }
-                        }
-                    }
-                }
             }
-        }
 
-        // Find in page bar
-        AnimatedVisibility(visible = isFindInPageVisible) {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
+            // Inline Find-in-Page Bar with real match counter (e.g., 1/5)
+            AnimatedVisibility(visible = isFindInPageVisible) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 1.dp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .testTag("find_in_page_bar")
                 ) {
-                    BasicTextField(
-                        value = findQuery,
-                        onValueChange = {
-                            findQuery = it
-                            onUpdateFindQuery(it)
-                        },
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                            color = MaterialTheme.colorScheme.onSurface
-                        ),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainer)
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        decorationBox = { inner ->
-                            if (findQuery.isEmpty()) {
-                                Text(
-                                    text = "Find in page…",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    if (findQuery.isEmpty()) {
+                                        Text(
+                                            text = "Find in page",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = findQuery,
+                                        onValueChange = {
+                                            findQuery = it
+                                            onUpdateFindQuery(it)
+                                        },
+                                        singleLine = true,
+                                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        ),
+                                        cursorBrush = SolidColor(VeyraChromeBlue),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("find_in_page_input")
+                                    )
+                                }
+                                if (findQuery.isNotBlank()) {
+                                    val (currentMatch, totalMatches) = findMatchState
+                                    Text(
+                                        text = "$currentMatch/$totalMatches",
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.Medium,
+                                            fontSize = 12.sp
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .padding(start = 8.dp)
+                                            .testTag("find_in_page_counter")
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { onFindNext(false) },
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .testTag("find_in_page_prev")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.KeyboardArrowUp,
+                                    contentDescription = "Previous match",
+                                    tint = MaterialTheme.colorScheme.onSurface
                                 )
                             }
-                            inner()
+                            IconButton(
+                                onClick = { onFindNext(true) },
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .testTag("find_in_page_next")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                    contentDescription = "Next match",
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    findQuery = ""
+                                    onToggleFindInPage(false)
+                                },
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .testTag("find_in_page_close")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Close find in page",
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
                         }
-                    )
-                    IconButton(onClick = { onFindNext(false) }) {
-                        Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Previous match")
-                    }
-                    IconButton(onClick = { onFindNext(true) }) {
-                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Next match")
-                    }
-                    IconButton(onClick = {
-                        findQuery = ""
-                        onToggleFindInPage(false)
-                    }) {
-                        Icon(Icons.Default.Close, contentDescription = "Close find in page")
+                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
                     }
                 }
             }
-        }
 
-        // Full-Height Mozilla GeckoView Web Rendering Surface (no bottom browser toolbar)
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .navigationBarsPadding()
-        ) {
-            AndroidView(
+            // Full-Height Mozilla GeckoView Web Surface + Circular Pull-to-Refresh Spinner
+            Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .testTag("veyra_geckoview_surface"),
-                factory = { ctx ->
-                    GeckoView(ctx).also { gv ->
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+            ) {
+                AndroidView(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("veyra_geckoview_surface"),
+                    factory = { ctx ->
+                        GeckoView(ctx).also { gv ->
+                            GeckoViewAuthConfigurator.configureForAuthAndAutofill(
+                                geckoView = gv,
+                                hostContext = ctx,
+                                isIncognito = tab.isIncognito
+                            )
+                            gv.tag = tab.id
+                            onAttachGeckoView(tab.id, gv)
+                        }
+                    },
+                    update = { gv ->
                         GeckoViewAuthConfigurator.configureForAuthAndAutofill(
                             geckoView = gv,
-                            hostContext = ctx,
+                            hostContext = context,
                             isIncognito = tab.isIncognito
                         )
-                        gv.tag = tab.id
-                        onAttachGeckoView(tab.id, gv)
+                        if (gv.tag != tab.id || gv.session == null) {
+                            gv.tag = tab.id
+                            onAttachGeckoView(tab.id, gv)
+                        }
+                    },
+                    onRelease = { gv ->
+                        gv.tag = null
+                        GeckoViewAuthConfigurator.clearActivityContextDelegate(gv)
+                        onDetachGeckoView(gv)
                     }
-                },
-                update = { gv ->
-                    GeckoViewAuthConfigurator.configureForAuthAndAutofill(
-                        geckoView = gv,
-                        hostContext = context,
-                        isIncognito = tab.isIncognito
-                    )
-                    if (gv.tag != tab.id || gv.session == null) {
-                        gv.tag = tab.id
-                        onAttachGeckoView(tab.id, gv)
-                    }
-                },
-                onRelease = { gv ->
-                    gv.tag = null
-                    GeckoViewAuthConfigurator.clearActivityContextDelegate(gv)
-                    onDetachGeckoView(gv)
-                }
-            )
+                )
 
-            // Real Security Interstitial (SSL / Safe Browsing) vs Actionable Offline / Captive Portal overlay
-            tab.errorState?.let { errorState ->
-                if (errorState.category.isSecurityBlock) {
-                    VeyraSecurityInterstitialOverlay(
-                        errorState = errorState,
-                        onGoBackToSafety = onGoBackToSafety
+                // Top-edge pull-to-refresh gesture strip active ONLY when page is scrolled to the very top
+                if (activeTabScrollY <= 2 && tab.errorState == null && !tab.isLoading) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(22.dp)
+                            .align(Alignment.TopCenter)
+                            .pointerInput(tab.id, activeTabScrollY) {
+                                detectVerticalDragGestures(
+                                    onDragEnd = {
+                                        if (pullDragPx >= pullThresholdPx) {
+                                            onReloadOrStop()
+                                        }
+                                        pullDragPx = 0f
+                                    },
+                                    onDragCancel = { pullDragPx = 0f },
+                                    onVerticalDrag = { _, dragAmount ->
+                                        if (dragAmount > 0f || pullDragPx > 0f) {
+                                            pullDragPx = (pullDragPx + dragAmount * 0.65f)
+                                                .coerceIn(0f, pullThresholdPx * 1.4f)
+                                        }
+                                    }
+                                )
+                            }
+                            .testTag("browser_pull_to_refresh_zone")
                     )
-                } else {
-                    VeyraNetworkErrorOverlay(
-                        errorState = errorState,
-                        networkSnapshot = networkSnapshot,
-                        onRetry = onRetryWithConnectivityCheck,
-                        onOpenCaptivePortal = onOpenCaptivePortalLogin,
-                        onGoHome = onGoHome
-                    )
+                }
+
+                // Circular Material Pull-to-Refresh Spinner Indicator
+                if (pullFraction > 0.08f) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surface,
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = (12 + (pullFraction * 36)).dp)
+                            .size(40.dp)
+                            .graphicsLayer {
+                                alpha = pullFraction.coerceIn(0f, 1f)
+                                scaleX = (0.7f + 0.3f * pullFraction.coerceIn(0f, 1f))
+                                scaleY = (0.7f + 0.3f * pullFraction.coerceIn(0f, 1f))
+                            }
+                            .testTag("browser_pull_to_refresh_spinner")
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                            CircularProgressIndicator(
+                                progress = { pullFraction.coerceIn(0.1f, 1f) },
+                                strokeWidth = 2.6.dp,
+                                color = VeyraChromeBlue,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Real Security Interstitial (SSL / Safe Browsing) vs Actionable Offline / Captive Portal overlay
+                tab.errorState?.let { errorState ->
+                    if (errorState.category.isSecurityBlock) {
+                        VeyraSecurityInterstitialOverlay(
+                            errorState = errorState,
+                            onGoBackToSafety = onGoBackToSafety
+                        )
+                    } else {
+                        VeyraNetworkErrorOverlay(
+                            errorState = errorState,
+                            networkSnapshot = networkSnapshot,
+                            onRetry = onRetryWithConnectivityCheck,
+                            onOpenCaptivePortal = onOpenCaptivePortalLogin,
+                            onGoHome = onGoHome
+                        )
+                    }
                 }
             }
         }
-        }
 
-        // Full-Screen Chrome-Style Search Page / URL Edit Mode Overlay
+        // Full-Screen Omnibox Search / URL Edit Mode Overlay
         AnimatedVisibility(
             visible = isSearchOverlayOpen,
-            enter = fadeIn(animationSpec = tween(150)),
-            exit = fadeOut(animationSpec = tween(120))
+            enter = fadeIn(animationSpec = tween(140)),
+            exit = fadeOut(animationSpec = tween(110))
         ) {
             ChromeStyleUrlSearchOverlay(
                 currentUrl = tab.url,
@@ -511,7 +592,7 @@ fun BrowserScreen(
         }
     }
 
-    // Long-Press (Hold) URL Bar Bottom Sheet: Copy (Clipboard + Toast) & Share (ACTION_SEND)
+    // Long-Press (Hold) URL Bar Bottom Sheet: Copy & Share
     if (isUrlLongPressSheetOpen && tab.url.isNotBlank()) {
         val currentDomainKey = FaviconDomainKey.normalize(tab.url)
         UrlLongPressBottomSheet(
@@ -549,411 +630,6 @@ fun BrowserScreen(
                     )
                 }
             }
-        )
-    }
-
-    // Browser Overflow Actions Menu Sheet
-    if (isMenuOpen) {
-        ModalBottomSheet(
-            onDismissRequest = { isMenuOpen = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    text = tab.title.ifBlank { "Page Options" },
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = tab.url,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(bottom = 10.dp)
-                )
-
-                // Quick icon bar: Bookmark, Share, Find, Custom Tab
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    QuickSheetAction(
-                        icon = if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                        label = if (isBookmarked) "Saved" else "Bookmark",
-                        onClick = {
-                            onToggleBookmark()
-                            isMenuOpen = false
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                    QuickSheetAction(
-                        icon = Icons.Default.Share,
-                        label = "Share",
-                        onClick = {
-                            isMenuOpen = false
-                            if (tab.url.isNotBlank()) {
-                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_SUBJECT, tab.title)
-                                    putExtra(Intent.EXTRA_TEXT, tab.url)
-                                }
-                                context.startActivity(Intent.createChooser(shareIntent, "Share via VEYRA"))
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                    QuickSheetAction(
-                        icon = Icons.Default.FindInPage,
-                        label = "Find",
-                        onClick = {
-                            isMenuOpen = false
-                            onToggleFindInPage(true)
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                    QuickSheetAction(
-                        icon = Icons.Default.OpenInBrowser,
-                        label = "Custom Tab",
-                        onClick = {
-                            isMenuOpen = false
-                            onOpenInCustomTab()
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                Spacer(Modifier.height(6.dp))
-
-                // PC Mode (Ubuntu / Xfce Desktop Environment) featured toggle card
-                if (com.example.FeatureFlags.isPcModeEnabled) {
-                    Surface(
-                        onClick = {
-                            isMenuOpen = false
-                            onTogglePcMode(!isPcModeEnabled)
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp)
-                            .testTag("browser_menu_pc_mode_row")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Computer,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = stringResource(R.string.pc_mode_title),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "Ubuntu / Xfce desktop UI & virtual mouse",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Switch(
-                                checked = isPcModeEnabled,
-                                onCheckedChange = null
-                            )
-                        }
-                    }
-                }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                // Desktop site toggle row
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable {
-                            onToggleDesktopMode()
-                            isMenuOpen = false
-                        }
-                        .padding(horizontal = 10.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.DesktopWindows,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = stringResource(R.string.desktop_site),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Switch(
-                        checked = tab.isDesktopMode,
-                        onCheckedChange = {
-                            onToggleDesktopMode()
-                            isMenuOpen = false
-                        }
-                    )
-                }
-
-                // Private (Incognito) Mode toggle card (Private mode = Incognito mode)
-                Surface(
-                    onClick = {
-                        isMenuOpen = false
-                        onTogglePrivateMode(!tab.isIncognito)
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (tab.isIncognito) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainer
-                    },
-                    border = BorderStroke(
-                        1.dp,
-                        if (tab.isIncognito) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
-                        } else {
-                            MaterialTheme.colorScheme.outlineVariant
-                        }
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp)
-                        .testTag("browser_menu_private_mode_toggle")
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Shield,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.private_incognito_title),
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = stringResource(R.string.private_incognito_toggle_subtitle),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Switch(
-                            checked = tab.isIncognito,
-                            onCheckedChange = { checked ->
-                                isMenuOpen = false
-                                onTogglePrivateMode(checked)
-                            }
-                        )
-                    }
-                }
-
-                BrowserMenuRow(Icons.Default.Home, "Home") {
-                    isMenuOpen = false
-                    onGoHome()
-                }
-                BrowserMenuRow(Icons.Default.Add, "New Tab") {
-                    isMenuOpen = false
-                    onNewTab(false)
-                }
-                BrowserMenuRow(Icons.Default.Shield, stringResource(R.string.new_incognito_tab)) {
-                    isMenuOpen = false
-                    onNewTab(true)
-                }
-                if (incognitoTabCount > 0) {
-                    BrowserMenuRow(
-                        icon = Icons.Default.Warning,
-                        label = "${stringResource(R.string.ghost_panic_title)} — Wipe Temp ($incognitoTabCount)",
-                        testTag = "browser_menu_end_incognito_session"
-                    ) {
-                        isMenuOpen = false
-                        onExecuteGhostPanic()
-                    }
-                }
-                BrowserMenuRow(
-                    icon = Icons.Default.Security,
-                    label = stringResource(R.string.ghost_control_center_title),
-                    testTag = "browser_menu_ghost_control"
-                ) {
-                    isMenuOpen = false
-                    onOpenGhostControlCenter()
-                }
-                BrowserMenuRow(
-                    icon = Icons.Default.Folder,
-                    label = stringResource(R.string.private_storage_title),
-                    testTag = "browser_menu_private_storage"
-                ) {
-                    isMenuOpen = false
-                    onOpenPrivateStorage()
-                }
-                BrowserMenuRow(
-                    icon = Icons.Default.SaveAlt,
-                    label = "Save Page to VEYRA Private Storage",
-                    testTag = "browser_menu_save_page_private"
-                ) {
-                    isMenuOpen = false
-                    onSavePageToPrivateStorage()
-                }
-                BrowserMenuRow(
-                    icon = Icons.Default.Bookmark,
-                    label = "Save Bookmark to Private Storage",
-                    testTag = "browser_menu_save_bookmark_private"
-                ) {
-                    isMenuOpen = false
-                    onSaveBookmarkToPrivateStorage()
-                }
-                BrowserMenuRow(
-                    icon = Icons.Rounded.AddToHomeScreen,
-                    label = stringResource(R.string.menu_shortcut),
-                    testTag = "menu_shortcut_item"
-                ) {
-                    isMenuOpen = false
-                    onOpenShortcutSheet()
-                }
-                BrowserMenuRow(
-                    icon = Icons.Default.Dns,
-                    label = if (!adBlockerMenuSummary.isNullOrBlank()) {
-                        "${stringResource(R.string.menu_private_dns_adblocker)} ($adBlockerMenuSummary)"
-                    } else {
-                        stringResource(R.string.menu_private_dns_adblocker)
-                    },
-                    testTag = "menu_private_dns_item"
-                ) {
-                    isMenuOpen = false
-                    onOpenPrivateDnsAdBlocker()
-                }
-                BrowserMenuRow(Icons.Default.Security, "Site Info & Permissions") {
-                    isMenuOpen = false
-                    onOpenSiteSettings()
-                }
-                BrowserMenuRow(Icons.Default.History, "History") {
-                    isMenuOpen = false
-                    onOpenLibrary(LibrarySection.HISTORY)
-                }
-                BrowserMenuRow(Icons.Default.Bookmark, "Bookmarks") {
-                    isMenuOpen = false
-                    onOpenLibrary(LibrarySection.BOOKMARKS)
-                }
-                BrowserMenuRow(Icons.Default.Download, "Downloads") {
-                    isMenuOpen = false
-                    onOpenLibrary(LibrarySection.DOWNLOADS)
-                }
-                BrowserMenuRow(
-                    Icons.Default.Notifications,
-                    if (unreadNotificationCount > 0) "Notifications ($unreadNotificationCount)" else "Notifications"
-                ) {
-                    isMenuOpen = false
-                    onOpenNotificationCenter()
-                }
-                BrowserMenuRow(Icons.Default.AccountCircle, accountTitle ?: "Sign in to VEYRA Account") {
-                    isMenuOpen = false
-                    onOpenAccount()
-                }
-                BrowserMenuRow(Icons.Default.Settings, "Settings") {
-                    isMenuOpen = false
-                    onOpenSettings()
-                }
-                Spacer(Modifier.height(14.dp))
-            }
-        }
-    }
-}
-
-@Composable
-private fun QuickSheetAction(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier.height(68.dp),
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-    ) {
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1
-            )
-        }
-    }
-}
-
-@Composable
-private fun BrowserMenuRow(
-    icon: ImageVector,
-    label: String,
-    testTag: String? = null,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .let { base -> if (testTag != null) base.testTag(testTag) else base }
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(20.dp)
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurface
         )
     }
 }

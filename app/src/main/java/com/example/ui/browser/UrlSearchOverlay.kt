@@ -299,6 +299,70 @@ private data class QuickSiteSuggestion(
     val fallbackIconUrl: String?
 )
 
+internal data class OmniboxInlineAutocomplete(
+    val typedPrefix: String,
+    val completionSuffix: String,
+    val fullUrl: String,
+    val displayDomain: String
+)
+
+internal object OmniboxAutocompleteEngine {
+    private val popularHosts = listOf(
+        "wikipedia.org",
+        "github.com",
+        "youtube.com",
+        "developer.mozilla.org",
+        "duckduckgo.com",
+        "reddit.com",
+        "news.ycombinator.com",
+        "stackoverflow.com",
+        "google.com"
+    )
+
+    /**
+     * Computes a sub-millisecond inline domain/URL autocomplete suggestion from local
+     * Bookmarks, History (omitted in Incognito), and well-known hosts.
+     */
+    fun computeInlineAutocomplete(
+        typedInput: String,
+        bookmarks: List<BookmarkEntity>,
+        history: List<HistoryEntity>,
+        isPrivate: Boolean
+    ): OmniboxInlineAutocomplete? {
+        val raw = typedInput.trim()
+        if (raw.length < 2 || raw.any { it.isWhitespace() }) return null
+        val lowered = raw.lowercase()
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .removePrefix("www.")
+        if (lowered.length < 2) return null
+
+        val candidateUrls = buildList {
+            bookmarks.forEach { add(it.url) }
+            if (!isPrivate) {
+                history.forEach { add(it.url) }
+            }
+            popularHosts.forEach { add("https://$it") }
+        }
+
+        for (candidate in candidateUrls) {
+            val host = SearchUrlResolver.extractHost(candidate)
+                .lowercase()
+                .removePrefix("www.")
+            if (host.startsWith(lowered) && host.length > lowered.length) {
+                val suffix = host.substring(lowered.length)
+                return OmniboxInlineAutocomplete(
+                    typedPrefix = raw,
+                    completionSuffix = suffix,
+                    fullUrl = candidate,
+                    displayDomain = host
+                )
+            }
+        }
+        return null
+    }
+}
+
 private val defaultQuickSuggestions = listOf(
     "Google" to "https://www.google.com",
     "YouTube" to "https://www.youtube.com",
@@ -379,6 +443,19 @@ fun ChromeStyleUrlSearchOverlay(
     val trimmedInput = rawInput.trim()
     val isUnmodifiedCurrentUrl = currentUrl.isNotBlank() && trimmedInput.equals(currentUrl.trim(), ignoreCase = true)
     val filterQuery = if (isUnmodifiedCurrentUrl) "" else trimmedInput
+
+    val inlineAutocomplete = remember(filterQuery, bookmarks, history, isPrivate) {
+        if (filterQuery.isBlank()) {
+            null
+        } else {
+            OmniboxAutocompleteEngine.computeInlineAutocomplete(
+                typedInput = filterQuery,
+                bookmarks = bookmarks,
+                history = history,
+                isPrivate = isPrivate
+            )
+        }
+    }
 
     val filteredRecentSearches = remember(recentSearches, filterQuery, isPrivate) {
         if (isPrivate) {
@@ -519,6 +596,37 @@ fun ChromeStyleUrlSearchOverlay(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                    } else if (inlineAutocomplete != null &&
+                                        textFieldValue.selection.collapsed &&
+                                        textFieldValue.selection.end == textFieldValue.text.length
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = textFieldValue.text,
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    color = androidx.compose.ui.graphics.Color.Transparent,
+                                                    fontFamily = if (SearchUrlResolver.isLikelyUrl(textFieldValue.text) ||
+                                                        textFieldValue.text.startsWith("http", ignoreCase = true)
+                                                    ) {
+                                                        JetBrainsMonoFamily
+                                                    } else {
+                                                        MaterialTheme.typography.bodyMedium.fontFamily
+                                                    },
+                                                    fontSize = 14.sp
+                                                ),
+                                                maxLines = 1
+                                            )
+                                            Text(
+                                                text = inlineAutocomplete.completionSuffix,
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                                    fontSize = 14.sp
+                                                ),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Clip,
+                                                modifier = Modifier.testTag("url_search_inline_autocomplete")
+                                            )
+                                        }
                                     }
                                     BasicTextField(
                                         value = textFieldValue,

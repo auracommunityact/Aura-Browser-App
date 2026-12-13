@@ -51,8 +51,8 @@
     <string name="notifications_desc">Open VEYRA Notification Center</string>
     <string name="open_in_custom_tab">Open in Custom Tab</string>
     <string name="google_oauth_title">Sign-In Tab Options</string>
-    <string name="google_oauth_body">You can continue directly inside VEYRA GeckoView or open this sign-in flow in a Chrome Custom Tab.</string>
-    <string name="google_oauth_cookie_notice">Note: Chrome Custom Tabs uses its own separate cookie store. Stay inside VEYRA GeckoView to keep your website session intact.</string>
+    <string name="google_oauth_body">You can continue directly inside VEYRA GeckoView or open this sign-in flow in an Android Custom Tab.</string>
+    <string name="google_oauth_cookie_notice">Note: Android Custom Tabs uses its own separate cookie store. Stay inside VEYRA GeckoView to keep your website session intact.</string>
     <string name="google_oauth_open_site_custom_tab">Open Website in Custom Tab</string>
     <string name="google_oauth_open_auth_custom_tab">Open Sign-In Page Only</string>
     <string name="popup_window_title">Sign-In Window</string>

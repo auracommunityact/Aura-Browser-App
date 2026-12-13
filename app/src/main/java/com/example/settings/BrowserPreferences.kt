@@ -21,20 +21,20 @@ import kotlinx.coroutines.flow.map
 private val Context.veyraPrefsDataStore by preferencesDataStore(name = "veyra_browser_prefs")
 
 enum class ThemeMode(val label: String) {
-    DARK("Midnight Dark"),
-    LIGHT("Ice Light"),
-    SYSTEM("Follow System")
+    DARK("Dark"),
+    LIGHT("Light"),
+    SYSTEM("System default")
 }
 
 enum class AccentPreset(val label: String) {
-    ELECTRIC_CYAN("Electric Cyan"),
+    ELECTRIC_CYAN("Veyra Blue"),
     SKY_AZURE("Sky Azure"),
     MINT_TEAL("Mint Teal"),
     NEON_VIOLET("Neon Violet")
 }
 
 enum class StartupBehavior(val label: String) {
-    OPEN_HOME("Open VEYRA Start Page"),
+    OPEN_HOME("Open New Tab Page"),
     OPEN_HOMEPAGE("Open Custom Homepage"),
     RESTORE_LAST_SESSION("Restore Last Session")
 }
@@ -63,22 +63,24 @@ data class HomeShortcut(
 val DefaultHomeShortcuts: List<HomeShortcut> = listOf(
     HomeShortcut("Wikipedia", "https://www.wikipedia.org"),
     HomeShortcut("GitHub", "https://github.com"),
-    HomeShortcut("MDN Docs", "https://developer.mozilla.org"),
     HomeShortcut("YouTube", "https://m.youtube.com"),
+    HomeShortcut("MDN Docs", "https://developer.mozilla.org"),
     HomeShortcut("DuckDuckGo", "https://duckduckgo.com"),
+    HomeShortcut("Reddit", "https://www.reddit.com"),
     HomeShortcut("Hacker News", "https://news.ycombinator.com")
 )
 
 data class BrowserPreferences(
     val onboardingCompleted: Boolean = false,
-    val themeMode: ThemeMode = ThemeMode.DARK,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val accentPreset: AccentPreset = AccentPreset.ELECTRIC_CYAN,
     val searchEngine: SearchEngineType = SearchEngineType.GOOGLE,
     val startupBehavior: StartupBehavior = StartupBehavior.OPEN_HOME,
     val defaultHomepageUrl: String = "",
+    val showHomeButton: Boolean = true,
     val openLinksInNewTab: Boolean = false,
     val toolbarAtBottom: Boolean = false,
-    val homeWallpaper: HomeWallpaper = HomeWallpaper.MIDNIGHT_GRID,
+    val homeWallpaper: HomeWallpaper = HomeWallpaper.CLEAN_MINIMAL,
     val showShortcutsOnHome: Boolean = true,
     val showBookmarksOnHome: Boolean = true,
     val trackingProtectionEnabled: Boolean = true,
@@ -132,6 +134,7 @@ class BrowserPreferencesRepository(private val context: Context) {
         val SEARCH_ENGINE = stringPreferencesKey("search_engine")
         val STARTUP_BEHAVIOR = stringPreferencesKey("startup_behavior")
         val DEFAULT_HOMEPAGE_URL = stringPreferencesKey("default_homepage_url")
+        val SHOW_HOME_BUTTON = booleanPreferencesKey("show_home_button")
         val OPEN_LINKS_IN_NEW_TAB = booleanPreferencesKey("open_links_in_new_tab")
         val TOOLBAR_AT_BOTTOM = booleanPreferencesKey("toolbar_at_bottom")
         val HOME_WALLPAPER = stringPreferencesKey("home_wallpaper")
@@ -204,17 +207,18 @@ class BrowserPreferencesRepository(private val context: Context) {
         return BrowserPreferences(
             onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
             themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
-                ?: ThemeMode.DARK,
+                ?: ThemeMode.SYSTEM,
             accentPreset = prefs[Keys.ACCENT_PRESET]?.let { runCatching { AccentPreset.valueOf(it) }.getOrNull() }
                 ?: AccentPreset.ELECTRIC_CYAN,
             searchEngine = SearchEngineType.fromRaw(prefs[Keys.SEARCH_ENGINE]),
             startupBehavior = prefs[Keys.STARTUP_BEHAVIOR]?.let { runCatching { StartupBehavior.valueOf(it) }.getOrNull() }
                 ?: StartupBehavior.OPEN_HOME,
             defaultHomepageUrl = prefs[Keys.DEFAULT_HOMEPAGE_URL] ?: "",
+            showHomeButton = prefs[Keys.SHOW_HOME_BUTTON] ?: true,
             openLinksInNewTab = prefs[Keys.OPEN_LINKS_IN_NEW_TAB] ?: false,
             toolbarAtBottom = prefs[Keys.TOOLBAR_AT_BOTTOM] ?: false,
             homeWallpaper = prefs[Keys.HOME_WALLPAPER]?.let { runCatching { HomeWallpaper.valueOf(it) }.getOrNull() }
-                ?: HomeWallpaper.MIDNIGHT_GRID,
+                ?: HomeWallpaper.CLEAN_MINIMAL,
             showShortcutsOnHome = prefs[Keys.SHOW_SHORTCUTS] ?: true,
             showBookmarksOnHome = prefs[Keys.SHOW_BOOKMARKS] ?: true,
             trackingProtectionEnabled = prefs[Keys.TRACKING_PROTECTION] ?: true,
@@ -335,6 +339,10 @@ class BrowserPreferencesRepository(private val context: Context) {
 
     suspend fun setDefaultHomepageUrl(url: String) {
         context.veyraPrefsDataStore.edit { it[Keys.DEFAULT_HOMEPAGE_URL] = url.trim() }
+    }
+
+    suspend fun setShowHomeButton(show: Boolean) {
+        context.veyraPrefsDataStore.edit { it[Keys.SHOW_HOME_BUTTON] = show }
     }
 
     suspend fun setOpenLinksInNewTab(enabled: Boolean) {
