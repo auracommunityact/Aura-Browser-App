@@ -1116,6 +1116,7 @@ fun VeyraSettingsItem(
     title: String,
     subtitle: String? = null,
     trailingText: String? = null,
+    trailingBadge: (@Composable () -> Unit)? = null,
     checked: Boolean? = null,
     onCheckedChange: ((Boolean) -> Unit)? = null,
     onClick: (() -> Unit)? = null,
@@ -1167,6 +1168,9 @@ fun VeyraSettingsItem(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        }
+        if (trailingBadge != null) {
+            trailingBadge()
         }
         if (checked != null && onCheckedChange != null) {
             Switch(
