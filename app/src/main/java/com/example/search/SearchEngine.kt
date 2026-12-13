@@ -74,6 +74,32 @@ enum class SearchEngineType(
             queryParameter = "q",
             homeUrl = "https://search.brave.com"
         )
+    ),
+    YANDEX(
+        displayName = "Yandex",
+        baseSearchUrl = "https://yandex.com/search/?text=",
+        homeUrl = "https://yandex.com",
+        config = SearchEngineConfig(
+            id = "yandex",
+            displayName = "Yandex",
+            authority = "yandex.com",
+            pathSegments = listOf("search"),
+            queryParameter = "text",
+            homeUrl = "https://yandex.com"
+        )
+    ),
+    CUSTOM(
+        displayName = "Custom Search Engine",
+        baseSearchUrl = "https://www.google.com/search?q=",
+        homeUrl = "https://www.google.com",
+        config = SearchEngineConfig(
+            id = "custom",
+            displayName = "Custom Search Engine",
+            authority = "www.google.com",
+            pathSegments = listOf("search"),
+            queryParameter = "q",
+            homeUrl = "https://www.google.com"
+        )
     );
 
     companion object {
@@ -82,6 +108,36 @@ enum class SearchEngineType(
                 it.name.equals(raw, ignoreCase = true) ||
                     it.config.id.equals(raw, ignoreCase = true)
             } ?: GOOGLE
+
+        /**
+         * Resolves a custom search template (such as `https://kagi.com/search?q=%s` or
+         * `https://startpage.com/sp/search?q=`) into a [SearchEngineConfig], falling back
+         * safely to [GOOGLE] when invalid.
+         */
+        fun resolveConfig(engine: SearchEngineType, customUrlTemplate: String = ""): SearchEngineConfig {
+            if (engine != CUSTOM || customUrlTemplate.isBlank()) return engine.config
+            val cleaned = customUrlTemplate.trim().let { raw ->
+                if (raw.contains("://")) raw else "https://$raw"
+            }
+            return runCatching {
+                val parsed = Uri.parse(cleaned.replace("%s", "QUERY_PLACEHOLDER"))
+                val scheme = parsed.scheme?.takeIf { it == "http" || it == "https" } ?: "https"
+                val authority = parsed.encodedAuthority?.takeIf { it.isNotBlank() } ?: return engine.config
+                val pathSegs = parsed.pathSegments ?: emptyList()
+                val queryParam = parsed.queryParameterNames.firstOrNull { name ->
+                    parsed.getQueryParameter(name)?.contains("QUERY_PLACEHOLDER") == true
+                } ?: parsed.queryParameterNames.firstOrNull() ?: "q"
+                SearchEngineConfig(
+                    id = "custom",
+                    displayName = "Custom ($authority)",
+                    scheme = scheme,
+                    authority = authority,
+                    pathSegments = pathSegs,
+                    queryParameter = queryParam,
+                    homeUrl = "$scheme://$authority"
+                )
+            }.getOrDefault(GOOGLE.config)
+        }
     }
 }
 
@@ -90,17 +146,24 @@ object SearchUrlResolver {
     fun resolveInput(
         rawInput: String,
         engine: SearchEngineType = SearchEngineType.GOOGLE,
-        preferHttps: Boolean = true
+        preferHttps: Boolean = true,
+        customSearchUrl: String = ""
     ): String {
-        return when (val result = SearchManager.resolveSearchOrUrl(rawInput, engine.config, preferHttps)) {
+        val config = SearchEngineType.resolveConfig(engine, customSearchUrl)
+        return when (val result = SearchManager.resolveSearchOrUrl(rawInput, config, preferHttps)) {
             is SearchResolutionResult.Resolved -> result.targetUrl
-            is SearchResolutionResult.Empty -> engine.homeUrl
-            is SearchResolutionResult.Invalid -> engine.homeUrl
+            is SearchResolutionResult.Empty -> config.homeUrl
+            is SearchResolutionResult.Invalid -> config.homeUrl
         }
     }
 
-    fun buildSearchUrl(query: String, engine: SearchEngineType = SearchEngineType.GOOGLE): String {
-        return SearchManager.buildSearchUrl(query, engine.config)
+    fun buildSearchUrl(
+        query: String,
+        engine: SearchEngineType = SearchEngineType.GOOGLE,
+        customSearchUrl: String = ""
+    ): String {
+        val config = SearchEngineType.resolveConfig(engine, customSearchUrl)
+        return SearchManager.buildSearchUrl(query, config)
     }
 
     fun isLikelyUrl(input: String): Boolean {

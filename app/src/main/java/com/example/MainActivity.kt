@@ -107,6 +107,9 @@ import com.example.ui.ghost.formatStorageBytes
 import com.example.ui.premium.VeyraPremiumScreen
 import com.example.ui.privatestorage.PrivateStorageScreen
 import com.example.ui.settings.SettingsScreen
+import com.example.ui.settings.VeyraSettingsDestinationHost
+import com.example.ui.settings.VeyraSiteSettingsSheetHost
+import com.example.ui.settings.VeyraWebsitePermissionsDestinationHost
 import com.example.ui.splash.VeyraSplashScreen
 import com.example.ui.tabs.TabManagerScreen
 import com.example.ui.theme.VeyraBrowserTheme
@@ -550,8 +553,6 @@ private fun VeyraBrowserApp(
     val savedWebsitePermissions by viewModel.allWebsitePermissions.collectAsStateWithLifecycle()
     val websiteNotifications by viewModel.websiteNotifications.collectAsStateWithLifecycle()
     val unreadNotificationCount by viewModel.unreadNotificationCount.collectAsStateWithLifecycle()
-    val isSiteSettingsSheetOpen by viewModel.isSiteSettingsSheetOpen.collectAsStateWithLifecycle()
-    val activeSitePermissions by viewModel.activeSitePermissions.collectAsStateWithLifecycle()
 
     val activePopupWindow by viewModel.activePopupWindow.collectAsStateWithLifecycle()
     val activeWebContextMenu by viewModel.activeWebContextMenu.collectAsStateWithLifecycle()
@@ -1253,6 +1254,7 @@ private fun VeyraBrowserApp(
                                         findMatchState = findMatchState,
                                         activeTabScrollY = activeTabScrollY,
                                         showHomeButton = preferences.showHomeButton,
+                                        toolbarShortcut = preferences.toolbarShortcut,
                                         onResolveSslError = { viewModel.resolveSslError(it) },
                                         onOpenInCustomTab = { viewModel.openActiveTabInCustomTab(context) },
                                         onOpenShortcutSheet = { viewModel.openShortcutSheet() },
@@ -1353,102 +1355,17 @@ private fun VeyraBrowserApp(
                             }
 
                             AuraDestination.Settings -> {
-                                SettingsScreen(
-                                    preferences = preferences,
-                                    engineInfo = viewModel.getEngineInfo(),
-                                    passkeyCapabilities = viewModel.getPasskeyCapabilities(),
-                                    unreadNotificationCount = unreadNotificationCount,
-                                    accountTitle = signedInUser?.displayName?.ifBlank { signedInUser.email },
-                                    accountSubtitle = signedInUser?.let { "${it.email} • ${it.provider.displayLabel}" },
-                                    onOpenAccount = {
-                                        authViewModel.clearFormError()
-                                        if (signedInUser != null) {
-                                            viewModel.navigateTo(AuraDestination.AccountProfile)
-                                        } else {
-                                            viewModel.navigateTo(AuraDestination.Login)
-                                        }
-                                    },
-                                    onSearchEngineSelected = { viewModel.updateSearchEngine(it) },
-                                    onStartupBehaviorSelected = { viewModel.updateStartupBehavior(it) },
-                                    onDefaultHomepageSaved = { viewModel.updateDefaultHomepage(it) },
-                                    onShowHomeButtonChanged = { viewModel.updateShowHomeButton(it) },
-                                    onOpenLinksInNewTabChanged = { viewModel.updateOpenLinksInNewTab(it) },
-                                    onThemeModeSelected = { viewModel.updateThemeMode(it) },
-                                    onAccentPresetSelected = { viewModel.updateAccentPreset(it) },
-                                    onHomeWallpaperSelected = { viewModel.updateHomeWallpaper(it) },
-                                    onShowShortcutsChanged = { viewModel.updateShowShortcuts(it) },
-                                    onShowBookmarksOnHomeChanged = { viewModel.updateShowBookmarksOnHome(it) },
-                                    onTrackingProtectionChanged = { viewModel.updateTrackingProtection(it) },
-                                    onHttpsOnlyChanged = { viewModel.updateHttpsOnly(it) },
-                                    onAcceptCookiesChanged = { viewModel.updateAcceptCookies(it) },
-                                    onBlockThirdPartyCookiesChanged = { viewModel.updateBlockThirdPartyCookies(it) },
-                                    onDesktopModeDefaultChanged = { viewModel.updateDesktopModeDefault(it) },
-                                    onPcModeToggled = ::requestPcModeToggle,
-                                    onInputModeSelected = ::selectBrowserInputMode,
-                                    onPcPointerModeSelected = { viewModel.updatePcPointerMode(it) },
-                                    onPcCursorSizePxChanged = { viewModel.updatePcCursorSizePx(it) },
-                                    onPcCursorSensitivityChanged = { viewModel.updatePcCursorSensitivity(it) },
-                                    onPageZoomChanged = { viewModel.updatePageZoomPercent(it) },
-                                    onAskBeforeDownloadChanged = { viewModel.updateAskBeforeDownload(it) },
-                                    onAutoplayAllowedChanged = { viewModel.updateAutoplayAllowed(it) },
-                                    onDefaultDownloadLocationSelected = { viewModel.updateDefaultDownloadLocation(it) },
-                                    onPickCustomDownloadFolder = {
-                                        runCatching { customFolderPickerLauncher.launch(null) }
-                                    },
-                                    onAskWhereToSaveChanged = { viewModel.updateAskWhereToSave(it) },
-                                    onMaxSimultaneousDownloadsChanged = { viewModel.updateMaxSimultaneousDownloads(it) },
-                                    onDownloadOverMobileDataChanged = { viewModel.updateDownloadOverMobileData(it) },
-                                    onWifiOnlyDownloadsChanged = { viewModel.updateWifiOnlyDownloads(it) },
-                                    onAutoRetryDownloadsChanged = { viewModel.updateAutoRetryDownloads(it) },
-                                    onDownloadNotificationsChanged = { viewModel.updateDownloadNotificationsEnabled(it) },
-                                    onDownloadCompletionNotificationsChanged = { viewModel.updateDownloadCompletionNotificationsEnabled(it) },
-                                    onPauseDownloadsOnBatterySaverChanged = { viewModel.updatePauseDownloadsOnBatterySaver(it) },
-                                    onAskBeforeLargeDownloadChanged = { viewModel.updateAskBeforeLargeDownload(it) },
-                                    onLargeFileThresholdMbChanged = { viewModel.updateLargeFileThresholdMb(it) },
-                                    onClearCompletedDownloads = { viewModel.clearCompletedDownloads() },
-                                    onClearBrowsingData = { viewModel.clearBrowsingData(it) },
-                                    onClearCacheOnly = { viewModel.clearCacheOnly() },
-                                    onOpenNewPrivateTab = { viewModel.openNewTab(isIncognito = true) },
-                                    isPrivateModeActive = isPrivateActive,
+                                VeyraSettingsDestinationHost(
+                                    viewModel = viewModel,
+                                    authViewModel = authViewModel,
+                                    premiumViewModel = premiumViewModel,
+                                    premiumUiState = premiumUiState,
+                                    signedInUser = signedInUser,
+                                    isPrivateActive = isPrivateActive,
                                     incognitoTabCount = incognitoTabCount,
-                                    onTogglePrivateMode = { enabled -> viewModel.setPrivateIncognitoMode(enabled) },
-                                    onEndIncognitoSession = { viewModel.endIncognitoSession() },
-                                    onOpenSystemDownloads = { viewModel.openSystemDownloads() },
-                                    onOpenAutofillSettings = { viewModel.openSystemAutofillSettings() },
-                                    onOpenWebsitePermissions = { viewModel.navigateTo(AuraDestination.WebsitePermissions) },
-                                    onOpenNotificationSettings = { viewModel.navigateTo(AuraDestination.NotificationSettings) },
-                                    onOpenNotificationCenter = { viewModel.navigateTo(AuraDestination.NotificationCenter) },
-                                    adBlockerStatusSummary = if (adBlockerUiState.config.isProtectionActive) {
-                                        "${adBlockerUiState.health.activeProviderName} • ${adBlockerUiState.stats.totalBlocked} blocked"
-                                    } else {
-                                        "Off • Built-in DNS and request ad blocking disabled"
-                                    },
-                                    adBlockerTrailingBadge = if (adBlockerUiState.config.isProtectionActive) {
-                                        adBlockerUiState.config.mode.displayName
-                                    } else {
-                                        "Off"
-                                    },
-                                    onOpenPrivateDnsAdBlocker = {
-                                        viewModel.navigateTo(AuraDestination.PrivateDnsAdBlocker)
-                                    },
-                                    ghostModeSummary = if (ghostSession.isActive) {
-                                        "Active • ${ghostShield.sessionTrackersBlocked} blocked • ${ghostSession.identities.size} identity"
-                                    } else {
-                                        "Ghost Shield • Self-Destruct • Isolated Identities • Ghost Lock"
-                                    },
-                                    privateStorageSummary = if (privateStorageUsage.totalFileCount > 0) {
-                                        "${privateStorageUsage.totalFileCount} encrypted files • ${formatStorageBytes(privateStorageUsage.totalUsedBytes)} • Android Files integrated"
-                                    } else {
-                                        "Permanent AES-256 encrypted storage • Android Files integrated"
-                                    },
-                                    onOpenGhostControlCenter = { viewModel.openGhostControlCenter() },
-                                    onOpenPrivateStorage = { viewModel.openPrivateStorage() },
-                                    premiumEntitlement = premiumUiState.entitlement,
-                                    onOpenPremium = { feature ->
-                                        premiumViewModel.setHighlightedFeature(feature)
-                                        viewModel.navigateTo(AuraDestination.Premium(feature))
-                                    },
-                                    onBack = { viewModel.returnToMainView() }
+                                    customFolderPickerLauncher = customFolderPickerLauncher,
+                                    onPcModeToggled = ::requestPcModeToggle,
+                                    onInputModeSelected = ::selectBrowserInputMode
                                 )
                             }
 
@@ -1474,20 +1391,7 @@ private fun VeyraBrowserApp(
                             }
 
                             AuraDestination.WebsitePermissions -> {
-                                WebsitePermissionsScreen(
-                                    androidStatus = androidPermissionStatus,
-                                    savedPermissions = savedWebsitePermissions,
-                                    onRequestAndroidPermissions = { viewModel.requestAndroidPermissionsManually(it) },
-                                    onOpenAndroidAppSettings = { viewModel.openAndroidAppSettings() },
-                                    onUpdateWebsitePermission = { origin, type, state ->
-                                        viewModel.setSitePermission(origin, type, state, isIncognito = false)
-                                    },
-                                    onResetOriginPermissions = { origin ->
-                                        viewModel.resetSitePermissions(origin, isIncognito = false)
-                                    },
-                                    onResetAllPermissions = { viewModel.resetAllWebsitePermissions() },
-                                    onBack = { viewModel.navigateTo(AuraDestination.Settings) }
-                                )
+                                VeyraWebsitePermissionsDestinationHost(viewModel = viewModel)
                             }
 
                             AuraDestination.NotificationCenter -> {
@@ -1783,40 +1687,10 @@ private fun VeyraBrowserApp(
                 }
 
                 // Site Information & Permissions Sheet
-                val currentTab = activeTab
-                if (isSiteSettingsSheetOpen && currentTab != null && !currentTab.isHomePage && currentTab.url.isNotBlank()) {
-                    val origin = OriginNormalizer.normalizeOrigin(currentTab.url) ?: currentTab.url
-                    SiteSettingsSheet(
-                        tab = currentTab,
-                        sitePermissions = activeSitePermissions,
-                        androidStatus = androidPermissionStatus,
-                        onChangePermission = { type, state ->
-                            viewModel.setSitePermission(
-                                origin = origin,
-                                type = type,
-                                state = state,
-                                isIncognito = currentTab.isIncognito
-                            )
-                        },
-                        onResetSitePermissions = {
-                            viewModel.resetSitePermissions(origin, isIncognito = currentTab.isIncognito)
-                        },
-                        onBlockAllSitePermissions = {
-                            viewModel.blockAllSitePermissions(origin, isIncognito = currentTab.isIncognito)
-                        },
-                        onClearSiteCookies = { viewModel.clearSiteCookies(origin) },
-                        onClearSiteData = { viewModel.clearSiteData(origin) },
-                        onOpenGlobalPermissions = { viewModel.navigateTo(AuraDestination.WebsitePermissions) },
-                        isAdBlockerEnabled = adBlockerUiState.config.isProtectionActive,
-                        siteWhitelistEntry = viewModel.privateDnsController.getWhitelistEntryForUrl(currentTab.url),
-                        onPauseAdBlockForSite = { viewModel.pauseAdBlockForSite(currentTab.url) },
-                        onAllowlistSite = { viewModel.addAdBlockWhitelistDomain(currentTab.url) },
-                        onRestoreAdBlockForSite = { viewModel.restoreAdBlockForSite(currentTab.url) },
-                        onOpenPrivateDnsSettings = { viewModel.navigateTo(AuraDestination.PrivateDnsAdBlocker) },
-                        cookiePolicySummary = viewModel.getActiveCookiePolicySummary(),
-                        onDismiss = { viewModel.closeSiteSettingsSheet() }
-                    )
-                }
+                VeyraSiteSettingsSheetHost(
+                    viewModel = viewModel,
+                    activeTab = activeTab
+                )
 
                 // Live Popup GeckoView Overlay
                 activePopupWindow?.let { popup ->

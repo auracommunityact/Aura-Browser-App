@@ -68,6 +68,10 @@ class HistoryRepository(
         historyDao.deleteById(id)
     }
 
+    suspend fun deleteSince(sinceEpochMs: Long) {
+        historyDao.deleteSince(sinceEpochMs)
+    }
+
     suspend fun clearAll() {
         historyDao.clearAll()
     }

@@ -87,14 +87,19 @@ import com.example.search.SearchResolutionResult
 import com.example.search.SearchSubmissionGuard
 import com.example.search.SearchUrlResolver
 import com.example.security.SafeBrowsingChecker
+import com.example.permissions.SiteControllerState
+import com.example.permissions.SitePermissionCategory
+import com.example.permissions.SiteRulesStore
 import com.example.settings.AccentPreset
 import com.example.settings.BrowserPreferences
 import com.example.settings.BrowserPreferencesRepository
 import com.example.settings.HomeShortcut
 import com.example.settings.HomeWallpaper
 import com.example.settings.NotificationLockScreenVisibility
+import com.example.settings.SafeBrowsingLevel
 import com.example.settings.StartupBehavior
 import com.example.settings.ThemeMode
+import com.example.settings.ToolbarShortcutAction
 import com.example.shortcuts.PwaInstallEligibility
 import com.example.shortcuts.ShortcutIconRenderer
 import com.example.shortcuts.ShortcutKind
@@ -461,6 +466,15 @@ class BrowserViewModel(
 
     val webNotificationCapabilities: WebNotificationCapabilities = notificationManager.inspectCapabilities()
 
+    val siteRulesStore = SiteRulesStore(
+        context = appContext,
+        scope = viewModelScope
+    )
+    val siteControllerState: StateFlow<SiteControllerState> = siteRulesStore.state
+
+    private val _focusedSiteHostname = MutableStateFlow<String?>(null)
+    val focusedSiteHostname: StateFlow<String?> = _focusedSiteHostname.asStateFlow()
+
     private val _isSiteSettingsSheetOpen = MutableStateFlow(false)
     val isSiteSettingsSheetOpen: StateFlow<Boolean> = _isSiteSettingsSheetOpen.asStateFlow()
 
@@ -487,6 +501,9 @@ class BrowserViewModel(
     val searchError: StateFlow<String?> = _searchError.asStateFlow()
 
     init {
+        tabManager.setSiteRuleLookup { url, isIncognito ->
+            siteRulesStore.getRule(url, isIncognito)
+        }
         viewModelScope.launch {
             permissionRepository.cleanupSessionAndExpiredOnStartup()
             downloadManager.recoverInterruptedDownloads()
@@ -699,9 +716,13 @@ class BrowserViewModel(
 
     fun submitQueryOrUrl(rawInput: String, openInNewTab: Boolean = false): Boolean {
         val prefs = preferences.value
+        val resolvedEngineConfig = SearchEngineType.resolveConfig(
+            engine = prefs.searchEngine,
+            customUrlTemplate = prefs.customSearchEngineUrl
+        )
         val resolution = SearchManager.resolveSearchOrUrl(
             rawInput = rawInput,
-            engine = prefs.searchEngine,
+            engineConfig = resolvedEngineConfig,
             preferHttps = prefs.httpsOnly
         )
         return when (resolution) {
@@ -940,6 +961,7 @@ class BrowserViewModel(
      * and returns cleanly to standard browsing without touching VEYRA Private Storage.
      */
     fun endIncognitoSession() {
+        siteRulesStore.clearIncognitoRules()
         val hadIncognito = tabs.value.any { it.isIncognito }
         if (hadIncognito || ghostSession.value.isActive) {
             ghostController.destroyActiveGhostSession(expiredByTimer = false)
@@ -1719,14 +1741,24 @@ class BrowserViewModel(
                 preconnectManager.clearHttpCacheAsync()
             }
             if (options.clearHistory) {
-                historyRepo.clearAll()
+                val cutoff = options.timeRange.cutoffEpochMs()
+                if (cutoff != null) {
+                    historyRepo.deleteSince(cutoff)
+                } else {
+                    historyRepo.clearAll()
+                }
                 recentSearchesStore.clearAll()
+            }
+            if (options.clearSiteSettings) {
+                siteRulesStore.resetAllSites()
+                permissionRepository.resetAllPersistentPermissions()
+                refreshActiveSitePermissions()
             }
             if (options.clearClosedTabs) {
                 database.closedTabDao().clearAll()
             }
             withContext(Dispatchers.Main) {
-                showMessage("Selected browsing data cleared")
+                showMessage("Deleted browsing data (${options.timeRange.label})")
             }
         }
     }
@@ -1739,9 +1771,37 @@ class BrowserViewModel(
     }
 
     fun updateSearchEngine(engine: SearchEngineType) = viewModelScope.launch { settingsRepo.setSearchEngine(engine) }
+    fun updateCustomSearchEngineUrl(url: String) = viewModelScope.launch {
+        settingsRepo.setCustomSearchEngineUrl(url)
+        if (url.isNotBlank()) {
+            settingsRepo.setSearchEngine(SearchEngineType.CUSTOM)
+        }
+        showMessage("Custom search engine saved")
+    }
+    fun updateSavePasswordsEnabled(enabled: Boolean) = viewModelScope.launch { settingsRepo.setSavePasswordsEnabled(enabled) }
+    fun updateAutofillEnabled(enabled: Boolean) = viewModelScope.launch { settingsRepo.setAutofillEnabled(enabled) }
+    fun updateHomepageEnabled(enabled: Boolean) = viewModelScope.launch { settingsRepo.setHomepageEnabled(enabled) }
+    fun updateSafeBrowsingLevel(level: SafeBrowsingLevel) = viewModelScope.launch { settingsRepo.setSafeBrowsingLevel(level) }
+    fun updateSendDoNotTrack(enabled: Boolean) = viewModelScope.launch { settingsRepo.setSendDoNotTrack(enabled) }
+    fun updateForceEnableZoom(enabled: Boolean) = viewModelScope.launch { settingsRepo.setForceEnableZoom(enabled) }
+    fun updateToolbarShortcut(action: ToolbarShortcutAction) = viewModelScope.launch { settingsRepo.setToolbarShortcut(action) }
+    fun updatePreferredLanguage(language: String) = viewModelScope.launch { settingsRepo.setPreferredLanguage(language) }
+    fun updateOfferTranslatePages(enabled: Boolean) = viewModelScope.launch { settingsRepo.setOfferTranslatePages(enabled) }
+    fun resetAllSettingsToDefaults() = viewModelScope.launch {
+        settingsRepo.resetAllSettingsToDefaults()
+        siteRulesStore.resetAllSites()
+        permissionRepository.resetAllPersistentPermissions()
+        refreshActiveSitePermissions()
+        showMessage("All settings reset to default")
+    }
     fun updateStartupBehavior(behavior: StartupBehavior) = viewModelScope.launch { settingsRepo.setStartupBehavior(behavior) }
     fun updateDefaultHomepage(url: String) = viewModelScope.launch {
-        val clean = if (url.isBlank()) "" else SearchUrlResolver.resolveInput(url, preferences.value.searchEngine, preferences.value.httpsOnly)
+        val clean = if (url.isBlank()) "" else SearchUrlResolver.resolveInput(
+            rawInput = url,
+            engine = preferences.value.searchEngine,
+            preferHttps = preferences.value.httpsOnly,
+            customSearchUrl = preferences.value.customSearchEngineUrl
+        )
         settingsRepo.setDefaultHomepageUrl(clean)
         showMessage(if (clean.isBlank()) "Homepage reset to VEYRA Start Page" else "Homepage updated")
     }
@@ -2037,12 +2097,139 @@ class BrowserViewModel(
         }
     }
 
+    fun openSiteSettingsForDomain(rawUrlOrHost: String?) {
+        _focusedSiteHostname.value = SiteRulesStore.normalizeHostname(rawUrlOrHost)
+        _isSiteSettingsSheetOpen.value = false
+        navigateTo(AuraDestination.WebsitePermissions)
+    }
+
+    fun clearFocusedSiteHostname() {
+        _focusedSiteHostname.value = null
+    }
+
+    fun setSiteCategoryPermission(
+        origin: String,
+        category: SitePermissionCategory,
+        state: PermissionState,
+        isIncognito: Boolean = false,
+        reloadNow: Boolean = false
+    ) {
+        if (category.requiresSecureOrigin && state == PermissionState.ALLOW && !OriginNormalizer.isSecureOrigin(origin)) {
+            showMessage("${category.displayName} requires a secure HTTPS connection")
+            return
+        }
+        // Optimistic 0ms O(1) dictionary update
+        siteRulesStore.setCategoryRule(origin, category, state, isIncognito)
+        if (category == SitePermissionCategory.SOUND) {
+            tabManager.setMutedForOrigin(origin, state == PermissionState.BLOCK)
+        }
+        if (category == SitePermissionCategory.INTRUSIVE_ADS) {
+            if (state == PermissionState.ALLOW) {
+                addAdBlockWhitelistDomain(origin)
+            } else {
+                restoreAdBlockForSite(origin)
+            }
+        }
+        category.mappedWebsitePermission?.let { mapped ->
+            setSitePermission(
+                origin = origin,
+                type = mapped,
+                state = state,
+                isIncognito = isIncognito,
+                reloadNow = reloadNow
+            )
+        }
+    }
+
+    fun setSiteDesktopModeOverride(
+        origin: String,
+        desktopMode: Boolean,
+        isIncognito: Boolean = false,
+        reloadNow: Boolean = false
+    ) {
+        // Optimistic 0ms O(1) dictionary update; never force-reload unless explicitly requested
+        siteRulesStore.setSiteDesktopMode(origin, desktopMode, isIncognito)
+        tabManager.setDesktopModeForOrigin(origin, desktopMode, reloadMatchingTabs = reloadNow)
+    }
+
+    fun setSiteZoomOverride(
+        origin: String,
+        zoomPercent: Int?,
+        isIncognito: Boolean = false
+    ) {
+        siteRulesStore.setSiteZoomPercent(origin, zoomPercent, isIncognito)
+        val effective = zoomPercent ?: preferences.value.pageZoomPercent
+        val pinchLocked = siteRulesStore.getRule(origin, isIncognito)?.pinchZoomLocked == true
+        GeckoRuntimeProvider.applyEffectivePageZoom(
+            zoomPercent = effective,
+            forceEnableZoom = preferences.value.forceEnableZoom,
+            pinchZoomLocked = pinchLocked
+        )
+    }
+
+    fun setSitePinchZoomLocked(
+        origin: String,
+        locked: Boolean,
+        isIncognito: Boolean = false
+    ) {
+        siteRulesStore.setSitePinchZoomLocked(origin, locked, isIncognito)
+        val effective = siteRulesStore.resolveZoomPercent(origin, preferences.value.pageZoomPercent, isIncognito)
+        GeckoRuntimeProvider.applyEffectivePageZoom(
+            zoomPercent = effective,
+            forceEnableZoom = preferences.value.forceEnableZoom,
+            pinchZoomLocked = locked
+        )
+    }
+
+    fun setGlobalSiteCategoryDefault(category: SitePermissionCategory, state: PermissionState) {
+        siteRulesStore.setGlobalDefault(category, state)
+        when (category) {
+            SitePermissionCategory.COOKIES -> updateAcceptCookies(state != PermissionState.BLOCK)
+            SitePermissionCategory.NOTIFICATIONS -> updateWebsiteNotificationsEnabled(state != PermissionState.BLOCK)
+            else -> Unit
+        }
+    }
+
+    fun addSiteCategoryException(category: SitePermissionCategory, rawDomain: String, state: PermissionState) {
+        val addedHost = siteRulesStore.addSiteException(category, rawDomain, state)
+        if (addedHost == null) {
+            showMessage("Enter a valid website domain (e.g. example.com)")
+            return
+        }
+        val syntheticOrigin = "https://$addedHost"
+        category.mappedWebsitePermission?.let { mapped ->
+            setSitePermission(syntheticOrigin, mapped, state, isIncognito = false, reloadNow = false)
+        }
+        if (category == SitePermissionCategory.INTRUSIVE_ADS) {
+            if (state == PermissionState.ALLOW) addAdBlockWhitelistDomain(syntheticOrigin)
+            else restoreAdBlockForSite(syntheticOrigin)
+        }
+        showMessage("${state.displayName}ed ${category.displayName.lowercase()} for $addedHost")
+    }
+
+    fun removeSiteCategoryException(category: SitePermissionCategory, rawDomain: String) {
+        val host = SiteRulesStore.normalizeHostname(rawDomain) ?: return
+        siteRulesStore.removeSiteException(category, host)
+        val syntheticOrigin = "https://$host"
+        category.mappedWebsitePermission?.let { mapped ->
+            setSitePermission(
+                origin = syntheticOrigin,
+                type = mapped,
+                state = mapped.defaultState,
+                isIncognito = false,
+                reloadNow = false
+            )
+        }
+    }
+
     fun setSitePermission(
         origin: String,
         type: WebsitePermissionType,
         state: PermissionState,
-        isIncognito: Boolean = false
+        isIncognito: Boolean = false,
+        reloadNow: Boolean = false
     ) {
+        siteRulesStore.syncFromWebsitePermission(origin, type, state, isIncognito)
         viewModelScope.launch {
             if (type.requiresSecureOrigin && state == PermissionState.ALLOW && !OriginNormalizer.isSecureOrigin(origin)) {
                 showMessage("${type.displayName} requires a secure HTTPS connection")
@@ -2064,14 +2251,25 @@ class BrowserViewModel(
             if (active != null && !active.isHomePage && OriginNormalizer.isSameOrigin(active.url, origin)) {
                 _activeSitePermissions.value = updated
             }
-            val requiresReload = type == WebsitePermissionType.JAVASCRIPT || type == WebsitePermissionType.IMAGES
             withContext(Dispatchers.Main) {
-                tabManager.applySitePermissionsForOrigin(origin, updated, reloadMatchingTabs = requiresReload)
+                tabManager.applySitePermissionsForOrigin(origin, updated, reloadMatchingTabs = reloadNow)
             }
         }
     }
 
     fun resetSitePermissions(origin: String, isIncognito: Boolean = false) {
+        siteRulesStore.resetSite(origin, isIncognito)
+        tabManager.setMutedForOrigin(origin, false)
+        tabManager.setDesktopModeForOrigin(
+            origin = origin,
+            isDesktopMode = preferences.value.pcModeEnabled || preferences.value.desktopModeDefault,
+            reloadMatchingTabs = false
+        )
+        GeckoRuntimeProvider.applyEffectivePageZoom(
+            zoomPercent = preferences.value.pageZoomPercent,
+            forceEnableZoom = preferences.value.forceEnableZoom,
+            pinchZoomLocked = false
+        )
         viewModelScope.launch {
             permissionRepository.resetOrigin(origin, isIncognito)
             val active = tabManager.getActiveTab()
@@ -2091,6 +2289,10 @@ class BrowserViewModel(
     }
 
     fun blockAllSitePermissions(origin: String, isIncognito: Boolean = false) {
+        SitePermissionCategory.entries.forEach { cat ->
+            siteRulesStore.setCategoryRule(origin, cat, PermissionState.BLOCK, isIncognito)
+        }
+        tabManager.setMutedForOrigin(origin, true)
         viewModelScope.launch {
             permissionRepository.blockAllForOrigin(origin, isIncognito)
             val active = tabManager.getActiveTab()
@@ -2103,7 +2305,7 @@ class BrowserViewModel(
                 _activeSitePermissions.value = updated
             }
             withContext(Dispatchers.Main) {
-                tabManager.applySitePermissionsForOrigin(origin, updated, reloadMatchingTabs = true)
+                tabManager.applySitePermissionsForOrigin(origin, updated, reloadMatchingTabs = false)
             }
             showMessage("Blocked all permissions for ${OriginNormalizer.extractDisplayHost(origin)}")
         }
@@ -2123,6 +2325,7 @@ class BrowserViewModel(
     }
 
     fun resetAllWebsitePermissions() {
+        siteRulesStore.resetAllSites()
         viewModelScope.launch {
             permissionRepository.resetAllPersistentPermissions()
             refreshActiveSitePermissions()

@@ -14,6 +14,8 @@ import com.example.browser.WebAuthDiagnostics
 import com.example.downloads.IncomingDownloadRequest
 import com.example.permissions.OriginNormalizer
 import com.example.permissions.PermissionState
+import com.example.permissions.SitePermissionCategory
+import com.example.permissions.SiteRule
 import com.example.permissions.WebsitePermissionType
 import com.example.search.SearchUrlResolver
 import com.example.security.SafeBrowsingVerdict
@@ -82,6 +84,7 @@ class TabManager(
     private val onGeckoRuntimeReady: () -> Unit = {}
 ) {
     private val sessions = LinkedHashMap<String, GeckoSession>()
+    private val activeMediaSessions = HashMap<String, org.mozilla.geckoview.MediaSession>()
     private val pendingAutoOpenSessionIds = HashSet<String>()
     private val sessionViewOwners = HashMap<String, WeakReference<GeckoView>>()
     private val lastOriginsByTab = HashMap<String, String>()
@@ -155,11 +158,16 @@ class TabManager(
                 onOriginNavigated(tabId, oldOrigin, newOrigin)
             }
             val initialSecurity = SiteSecurityEvaluator.initialStateForNavigation(url)
+            val tabSnapshot = _tabs.value.firstOrNull { it.id == tabId }
+            val siteRule = tabSnapshot?.let { siteRuleLookup?.invoke(url, it.isIncognito) }
+            val resolvedDesktop = siteRule?.desktopMode
+                ?: (currentPreferences.pcModeEnabled || currentPreferences.desktopModeDefault)
             updateTab(tabId) { tab ->
                 tab.copy(
                     url = url,
                     isHomePage = false,
                     isSuspended = false,
+                    isDesktopMode = resolvedDesktop,
                     isLoading = true,
                     progress = 0,
                     isSecure = false,
@@ -167,6 +175,15 @@ class TabManager(
                     errorState = null,
                     webAppManifest = if (originChanged) null else tab.webAppManifest,
                     lastUpdatedAt = System.currentTimeMillis()
+                )
+            }
+            if (tabSnapshot != null) {
+                applyPerSiteRuleToSession(
+                    tabId = tabId,
+                    url = url,
+                    isIncognito = tabSnapshot.isIncognito,
+                    rule = siteRule,
+                    isActiveTab = _activeTabId.value == tabId
                 )
             }
         }
@@ -580,6 +597,13 @@ class TabManager(
         _activeWebContextMenu.value = null
     }
 
+    @Volatile
+    private var siteRuleLookup: ((rawUrl: String, isIncognito: Boolean) -> SiteRule?)? = null
+
+    fun setSiteRuleLookup(lookup: (rawUrl: String, isIncognito: Boolean) -> SiteRule?) {
+        siteRuleLookup = lookup
+    }
+
     fun setProtectedSplitTabId(tabId: String?) {
         protectedSplitTabId = tabId
         if (tabId != null) {
@@ -719,6 +743,30 @@ class TabManager(
                 evaluateSafeBrowsing = evaluateSafeBrowsing,
                 onContentBlocked = onContentBlocked
             )
+            created.mediaSessionDelegate = object : org.mozilla.geckoview.MediaSession.Delegate {
+                override fun onActivated(
+                    session: GeckoSession,
+                    mediaSession: org.mozilla.geckoview.MediaSession
+                ) {
+                    activeMediaSessions[tabId] = mediaSession
+                    val liveTab = _tabs.value.firstOrNull { it.id == tabId }
+                    val rule = if (liveTab != null && !liveTab.isHomePage && liveTab.url.isNotBlank()) {
+                        siteRuleLookup?.invoke(liveTab.url, liveTab.isIncognito)
+                    } else null
+                    if (rule?.muted == true) {
+                        runCatching { mediaSession.muteAudio(true) }
+                    }
+                }
+
+                override fun onDeactivated(
+                    session: GeckoSession,
+                    mediaSession: org.mozilla.geckoview.MediaSession
+                ) {
+                    if (activeMediaSessions[tabId] === mediaSession) {
+                        activeMediaSessions.remove(tabId)
+                    }
+                }
+            }
             sessions[tabId] = created
             if (tab.isSuspended) {
                 updateTab(tabId) { it.copy(isSuspended = false, lastAccessedAt = System.currentTimeMillis()) }
@@ -913,6 +961,23 @@ class TabManager(
         } else {
             promoteActiveSession(sessions[tabId])
         }
+        // Automatically apply saved per-site desktopMode, zoom, and mute when switching tabs
+        if (!target.isHomePage && target.url.isNotBlank()) {
+            val rule = siteRuleLookup?.invoke(target.url, target.isIncognito)
+            applyPerSiteRuleToSession(
+                tabId = tabId,
+                url = target.url,
+                isIncognito = target.isIncognito,
+                rule = rule,
+                isActiveTab = true
+            )
+        } else {
+            GeckoRuntimeProvider.applyEffectivePageZoom(
+                zoomPercent = currentPreferences.pageZoomPercent,
+                forceEnableZoom = currentPreferences.forceEnableZoom,
+                pinchZoomLocked = false
+            )
+        }
         enforceSmartTabMemoryLimit()
     }
 
@@ -968,12 +1033,16 @@ class TabManager(
         }
         val now = System.currentTimeMillis()
         val initialSecurity = SiteSecurityEvaluator.initialStateForNavigation(effectiveUrl)
+        val tabBeforeLoad = _tabs.value.firstOrNull { it.id == tabId }
+        val savedRule = tabBeforeLoad?.let { siteRuleLookup?.invoke(effectiveUrl, it.isIncognito) }
+        val resolvedDesktop = savedRule?.desktopMode
+            ?: (pcActive || currentPreferences.desktopModeDefault)
         updateTab(tabId) {
             it.copy(
                 url = effectiveUrl,
                 isHomePage = false,
                 isSuspended = false,
-                isDesktopMode = it.isDesktopMode || pcActive,
+                isDesktopMode = resolvedDesktop,
                 isSecure = false,
                 securityState = initialSecurity,
                 errorState = null,
@@ -986,8 +1055,15 @@ class TabManager(
         runOnMainThread {
             val session = getOrCreateSession(tabId) ?: return@runOnMainThread
             try {
-                if (pcActive) {
-                    AuraGeckoSessionFactory.applyDesktopMode(session, true)
+                AuraGeckoSessionFactory.applyDesktopMode(session, resolvedDesktop)
+                if (tabBeforeLoad != null) {
+                    applyPerSiteRuleToSession(
+                        tabId = tabId,
+                        url = effectiveUrl,
+                        isIncognito = tabBeforeLoad.isIncognito,
+                        rule = savedRule,
+                        isActiveTab = _activeTabId.value == tabId
+                    )
                 }
                 promoteActiveSession(session)
                 session.loadUri(effectiveUrl)
@@ -1052,6 +1128,86 @@ class TabManager(
                         session.reload()
                     }
                 }
+            }
+        }
+    }
+
+    /**
+     * Applies per-site desktop mode override without forcing an immediate reload when toggled
+     * from the Quick Site Control Sheet (the Smart Reload Bar lets the user reload on demand).
+     */
+    fun setDesktopModeForOrigin(
+        origin: String,
+        isDesktopMode: Boolean,
+        reloadMatchingTabs: Boolean = false
+    ) {
+        val targetHost = com.example.permissions.SiteRulesStore.normalizeHostname(origin) ?: return
+        runOnMainThread {
+            _tabs.value.forEach { tab ->
+                if (!tab.isHomePage && com.example.permissions.SiteRulesStore.normalizeHostname(tab.url) == targetHost) {
+                    updateTab(tab.id) { it.copy(isDesktopMode = isDesktopMode) }
+                    sessions[tab.id]?.let { session ->
+                        runCatching {
+                            AuraGeckoSessionFactory.applyDesktopMode(session, isDesktopMode)
+                            if (reloadMatchingTabs) session.reload()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Applies per-site audio mute state immediately to any live GeckoView MediaSession on that domain.
+     */
+    fun setMutedForOrigin(origin: String, muted: Boolean) {
+        val targetHost = com.example.permissions.SiteRulesStore.normalizeHostname(origin) ?: return
+        runOnMainThread {
+            _tabs.value.forEach { tab ->
+                if (!tab.isHomePage && com.example.permissions.SiteRulesStore.normalizeHostname(tab.url) == targetHost) {
+                    activeMediaSessions[tab.id]?.let { mediaSession ->
+                        runCatching { mediaSession.muteAudio(muted) }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyPerSiteRuleToSession(
+        tabId: String,
+        url: String,
+        isIncognito: Boolean,
+        rule: SiteRule?,
+        isActiveTab: Boolean
+    ) {
+        runOnMainThread {
+            val session = sessions[tabId]
+            val targetDesktop = rule?.desktopMode
+                ?: (currentPreferences.pcModeEnabled || currentPreferences.desktopModeDefault)
+            if (session != null) {
+                runCatching {
+                    AuraGeckoSessionFactory.applyDesktopMode(session, targetDesktop)
+                }
+                val jsState = rule?.getCategoryState(SitePermissionCategory.JAVASCRIPT)
+                if (jsState != null) {
+                    runCatching {
+                        session.settings.allowJavascript = jsState != PermissionState.BLOCK
+                    }
+                }
+            }
+            val isMuted = rule?.muted == true
+            activeMediaSessions[tabId]?.let { mediaSession ->
+                runCatching {
+                    mediaSession.muteAudio(isMuted)
+                }
+            }
+            if (isActiveTab) {
+                val effectiveZoom = rule?.zoomPercent ?: currentPreferences.pageZoomPercent
+                GeckoRuntimeProvider.applyEffectivePageZoom(
+                    zoomPercent = effectiveZoom,
+                    forceEnableZoom = currentPreferences.forceEnableZoom,
+                    pinchZoomLocked = rule?.pinchZoomLocked == true
+                )
             }
         }
     }
@@ -1392,6 +1548,7 @@ class TabManager(
     }
 
     private fun closeSession(tabId: String) {
+        activeMediaSessions.remove(tabId)
         val ownerView = sessionViewOwners.remove(tabId)?.get()
         sessions.remove(tabId)?.let { session ->
             try {

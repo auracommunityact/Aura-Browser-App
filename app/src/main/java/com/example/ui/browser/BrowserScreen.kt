@@ -31,11 +31,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -128,6 +134,7 @@ fun BrowserScreen(
     findMatchState: Pair<Int, Int> = 0 to 0,
     activeTabScrollY: Int = 0,
     showHomeButton: Boolean = true,
+    toolbarShortcut: com.example.settings.ToolbarShortcutAction = com.example.settings.ToolbarShortcutAction.HOME,
     onResolveSslError: (Boolean) -> Unit,
     onOpenInCustomTab: () -> Unit,
     onOpenShortcutSheet: () -> Unit = {},
@@ -277,6 +284,58 @@ fun BrowserScreen(
                                     .weight(1f)
                                     .padding(start = if (showHomeButton) 0.dp else 8.dp)
                             )
+
+                            if (toolbarShortcut != com.example.settings.ToolbarShortcutAction.HOME) {
+                                val (shortcutIcon, shortcutDesc, shortcutAction) = when (toolbarShortcut) {
+                                    com.example.settings.ToolbarShortcutAction.NEW_TAB -> Triple(
+                                        Icons.Default.Add,
+                                        "New tab",
+                                        { onNewTab(tab.isIncognito) }
+                                    )
+                                    com.example.settings.ToolbarShortcutAction.SHARE -> Triple(
+                                        Icons.Default.Share,
+                                        "Share page",
+                                        {
+                                            if (tab.url.isNotBlank()) {
+                                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "text/plain"
+                                                    putExtra(Intent.EXTRA_SUBJECT, tab.title)
+                                                    putExtra(Intent.EXTRA_TEXT, tab.url)
+                                                }
+                                                runCatching {
+                                                    context.startActivity(Intent.createChooser(shareIntent, "Share link"))
+                                                }
+                                            }
+                                        }
+                                    )
+                                    com.example.settings.ToolbarShortcutAction.VOICE -> Triple(
+                                        Icons.Default.Mic,
+                                        "Voice search",
+                                        onVoiceSearchClick
+                                    )
+                                    com.example.settings.ToolbarShortcutAction.PC_MODE -> Triple(
+                                        Icons.Default.DesktopWindows,
+                                        "Toggle desktop mode",
+                                        onToggleDesktopMode
+                                    )
+                                    com.example.settings.ToolbarShortcutAction.BOOKMARK -> Triple(
+                                        if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                        if (isBookmarked) "Remove bookmark" else "Add bookmark",
+                                        onToggleBookmark
+                                    )
+                                    com.example.settings.ToolbarShortcutAction.HOME -> Triple(
+                                        Icons.Default.Home,
+                                        "Home",
+                                        onGoHome
+                                    )
+                                }
+                                VeyraIconButton(
+                                    icon = shortcutIcon,
+                                    contentDescription = shortcutDesc,
+                                    onClick = shortcutAction,
+                                    testTag = "browser_toolbar_shortcut_button"
+                                )
+                            }
 
                             VeyraTabCountButton(
                                 tabCount = tabCount,

@@ -51,6 +51,30 @@ enum class NotificationLockScreenVisibility(val displayName: String) {
     SECRET("Hidden")
 }
 
+enum class SafeBrowsingLevel(val label: String, val subtitle: String) {
+    ENHANCED(
+        label = "Enhanced protection",
+        subtitle = "Faster, proactive protection against dangerous websites, downloads, and trackers"
+    ),
+    STANDARD(
+        label = "Standard protection",
+        subtitle = "Standard protection against phishing, malware, and harmful sites"
+    ),
+    OFF(
+        label = "No protection (not recommended)",
+        subtitle = "Does not warn you about dangerous sites or downloads"
+    )
+}
+
+enum class ToolbarShortcutAction(val label: String, val subtitle: String) {
+    HOME("Home", "Jump straight to your Homepage or New Tab Page"),
+    NEW_TAB("New tab", "Open a fresh tab in 1 tap"),
+    SHARE("Share", "Share the current page link"),
+    VOICE("Voice search", "Start hands-free voice search"),
+    PC_MODE("Desktop / PC mode", "Toggle desktop site mode for this page"),
+    BOOKMARK("Bookmark", "Add or remove the current page from Bookmarks")
+}
+
 data class HomeShortcut(
     val title: String,
     val url: String,
@@ -75,15 +99,22 @@ data class BrowserPreferences(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val accentPreset: AccentPreset = AccentPreset.ELECTRIC_CYAN,
     val searchEngine: SearchEngineType = SearchEngineType.GOOGLE,
+    val customSearchEngineUrl: String = "",
+    val savePasswordsEnabled: Boolean = true,
+    val autofillEnabled: Boolean = true,
     val startupBehavior: StartupBehavior = StartupBehavior.OPEN_HOME,
+    val homepageEnabled: Boolean = true,
     val defaultHomepageUrl: String = "",
     val showHomeButton: Boolean = true,
     val openLinksInNewTab: Boolean = false,
     val toolbarAtBottom: Boolean = false,
+    val toolbarShortcut: ToolbarShortcutAction = ToolbarShortcutAction.HOME,
     val homeWallpaper: HomeWallpaper = HomeWallpaper.CLEAN_MINIMAL,
     val showShortcutsOnHome: Boolean = true,
     val showBookmarksOnHome: Boolean = true,
     val trackingProtectionEnabled: Boolean = true,
+    val safeBrowsingLevel: SafeBrowsingLevel = SafeBrowsingLevel.STANDARD,
+    val sendDoNotTrack: Boolean = false,
     val acceptCookies: Boolean = true,
     val blockThirdPartyCookies: Boolean = true,
     val httpsOnly: Boolean = true,
@@ -98,6 +129,9 @@ data class BrowserPreferences(
     val pcCursorSizePercent: Int = PcModeStore.DEFAULT_CURSOR_SIZE_PERCENT,
     val pcCursorSizePx: Int = PcModeStore.DEFAULT_CURSOR_SIZE_PX,
     val pageZoomPercent: Int = 100,
+    val forceEnableZoom: Boolean = false,
+    val preferredLanguage: String = "System default",
+    val offerTranslatePages: Boolean = true,
     val autoplayAllowed: Boolean = true,
     val websiteNotificationsEnabled: Boolean = true,
     val notificationSoundEnabled: Boolean = true,
@@ -197,6 +231,18 @@ class BrowserPreferencesRepository(private val context: Context) {
         val ADBLOCK_STATS_TRACKERS = longPreferencesKey("adblock_stats_trackers")
         val ADBLOCK_STATS_MALICIOUS = longPreferencesKey("adblock_stats_malicious")
         val ADBLOCK_STATS_TOTAL = longPreferencesKey("adblock_stats_total")
+
+        // Chrome-style Settings expansion keys
+        val CUSTOM_SEARCH_ENGINE_URL = stringPreferencesKey("custom_search_engine_url")
+        val SAVE_PASSWORDS_ENABLED = booleanPreferencesKey("save_passwords_enabled")
+        val AUTOFILL_ENABLED = booleanPreferencesKey("autofill_enabled")
+        val HOMEPAGE_ENABLED = booleanPreferencesKey("homepage_enabled")
+        val SAFE_BROWSING_LEVEL = stringPreferencesKey("safe_browsing_level")
+        val SEND_DO_NOT_TRACK = booleanPreferencesKey("send_do_not_track")
+        val FORCE_ENABLE_ZOOM = booleanPreferencesKey("force_enable_zoom")
+        val TOOLBAR_SHORTCUT = stringPreferencesKey("toolbar_shortcut")
+        val PREFERRED_LANGUAGE = stringPreferencesKey("preferred_language")
+        val OFFER_TRANSLATE_PAGES = booleanPreferencesKey("offer_translate_pages")
     }
 
     val preferencesFlow: Flow<BrowserPreferences> = context.veyraPrefsDataStore.data.map { prefs ->
@@ -211,17 +257,26 @@ class BrowserPreferencesRepository(private val context: Context) {
             accentPreset = prefs[Keys.ACCENT_PRESET]?.let { runCatching { AccentPreset.valueOf(it) }.getOrNull() }
                 ?: AccentPreset.ELECTRIC_CYAN,
             searchEngine = SearchEngineType.fromRaw(prefs[Keys.SEARCH_ENGINE]),
+            customSearchEngineUrl = prefs[Keys.CUSTOM_SEARCH_ENGINE_URL] ?: "",
+            savePasswordsEnabled = prefs[Keys.SAVE_PASSWORDS_ENABLED] ?: true,
+            autofillEnabled = prefs[Keys.AUTOFILL_ENABLED] ?: true,
             startupBehavior = prefs[Keys.STARTUP_BEHAVIOR]?.let { runCatching { StartupBehavior.valueOf(it) }.getOrNull() }
                 ?: StartupBehavior.OPEN_HOME,
+            homepageEnabled = prefs[Keys.HOMEPAGE_ENABLED] ?: true,
             defaultHomepageUrl = prefs[Keys.DEFAULT_HOMEPAGE_URL] ?: "",
             showHomeButton = prefs[Keys.SHOW_HOME_BUTTON] ?: true,
             openLinksInNewTab = prefs[Keys.OPEN_LINKS_IN_NEW_TAB] ?: false,
             toolbarAtBottom = prefs[Keys.TOOLBAR_AT_BOTTOM] ?: false,
+            toolbarShortcut = prefs[Keys.TOOLBAR_SHORTCUT]?.let { runCatching { ToolbarShortcutAction.valueOf(it) }.getOrNull() }
+                ?: ToolbarShortcutAction.HOME,
             homeWallpaper = prefs[Keys.HOME_WALLPAPER]?.let { runCatching { HomeWallpaper.valueOf(it) }.getOrNull() }
                 ?: HomeWallpaper.CLEAN_MINIMAL,
             showShortcutsOnHome = prefs[Keys.SHOW_SHORTCUTS] ?: true,
             showBookmarksOnHome = prefs[Keys.SHOW_BOOKMARKS] ?: true,
             trackingProtectionEnabled = prefs[Keys.TRACKING_PROTECTION] ?: true,
+            safeBrowsingLevel = prefs[Keys.SAFE_BROWSING_LEVEL]?.let { runCatching { SafeBrowsingLevel.valueOf(it) }.getOrNull() }
+                ?: SafeBrowsingLevel.STANDARD,
+            sendDoNotTrack = prefs[Keys.SEND_DO_NOT_TRACK] ?: false,
             acceptCookies = prefs[Keys.ACCEPT_COOKIES] ?: true,
             blockThirdPartyCookies = prefs[Keys.BLOCK_THIRD_PARTY_COOKIES] ?: true,
             httpsOnly = prefs[Keys.HTTPS_ONLY] ?: true,
@@ -268,7 +323,10 @@ class BrowserPreferencesRepository(private val context: Context) {
             pcCursorSizePx = (prefs[Keys.PC_CURSOR_SIZE_PX]
                 ?: PcModeStore.getCursorSizePx(context))
                 .coerceIn(PcModeStore.MIN_CURSOR_SIZE_PX, PcModeStore.MAX_CURSOR_SIZE_PX),
-            pageZoomPercent = (prefs[Keys.PAGE_ZOOM_PERCENT] ?: 100).coerceIn(75, 150),
+            pageZoomPercent = (prefs[Keys.PAGE_ZOOM_PERCENT] ?: 100).coerceIn(50, 200),
+            forceEnableZoom = prefs[Keys.FORCE_ENABLE_ZOOM] ?: false,
+            preferredLanguage = prefs[Keys.PREFERRED_LANGUAGE]?.ifBlank { "System default" } ?: "System default",
+            offerTranslatePages = prefs[Keys.OFFER_TRANSLATE_PAGES] ?: true,
             autoplayAllowed = prefs[Keys.AUTOPLAY_ALLOWED] ?: true,
             websiteNotificationsEnabled = prefs[Keys.WEBSITE_NOTIFICATIONS_ENABLED] ?: true,
             notificationSoundEnabled = prefs[Keys.NOTIFICATION_SOUND] ?: true,
@@ -460,7 +518,58 @@ class BrowserPreferencesRepository(private val context: Context) {
     }
 
     suspend fun setPageZoomPercent(percent: Int) {
-        context.veyraPrefsDataStore.edit { it[Keys.PAGE_ZOOM_PERCENT] = percent.coerceIn(75, 150) }
+        context.veyraPrefsDataStore.edit { it[Keys.PAGE_ZOOM_PERCENT] = percent.coerceIn(50, 200) }
+    }
+
+    suspend fun setCustomSearchEngineUrl(url: String) {
+        context.veyraPrefsDataStore.edit { it[Keys.CUSTOM_SEARCH_ENGINE_URL] = url.trim() }
+    }
+
+    suspend fun setSavePasswordsEnabled(enabled: Boolean) {
+        context.veyraPrefsDataStore.edit { it[Keys.SAVE_PASSWORDS_ENABLED] = enabled }
+    }
+
+    suspend fun setAutofillEnabled(enabled: Boolean) {
+        context.veyraPrefsDataStore.edit { it[Keys.AUTOFILL_ENABLED] = enabled }
+    }
+
+    suspend fun setHomepageEnabled(enabled: Boolean) {
+        context.veyraPrefsDataStore.edit {
+            it[Keys.HOMEPAGE_ENABLED] = enabled
+            it[Keys.SHOW_HOME_BUTTON] = enabled
+        }
+    }
+
+    suspend fun setSafeBrowsingLevel(level: SafeBrowsingLevel) {
+        context.veyraPrefsDataStore.edit { it[Keys.SAFE_BROWSING_LEVEL] = level.name }
+    }
+
+    suspend fun setSendDoNotTrack(enabled: Boolean) {
+        context.veyraPrefsDataStore.edit { it[Keys.SEND_DO_NOT_TRACK] = enabled }
+    }
+
+    suspend fun setForceEnableZoom(enabled: Boolean) {
+        context.veyraPrefsDataStore.edit { it[Keys.FORCE_ENABLE_ZOOM] = enabled }
+    }
+
+    suspend fun setToolbarShortcut(action: ToolbarShortcutAction) {
+        context.veyraPrefsDataStore.edit { it[Keys.TOOLBAR_SHORTCUT] = action.name }
+    }
+
+    suspend fun setPreferredLanguage(language: String) {
+        context.veyraPrefsDataStore.edit { it[Keys.PREFERRED_LANGUAGE] = language.trim().ifBlank { "System default" } }
+    }
+
+    suspend fun setOfferTranslatePages(enabled: Boolean) {
+        context.veyraPrefsDataStore.edit { it[Keys.OFFER_TRANSLATE_PAGES] = enabled }
+    }
+
+    suspend fun resetAllSettingsToDefaults() {
+        context.veyraPrefsDataStore.edit { prefs ->
+            val onboardingDone = prefs[Keys.ONBOARDING_COMPLETED] ?: true
+            prefs.clear()
+            prefs[Keys.ONBOARDING_COMPLETED] = onboardingDone
+        }
     }
 
     suspend fun setAutoplayAllowed(allowed: Boolean) {

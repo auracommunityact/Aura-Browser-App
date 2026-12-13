@@ -13,12 +13,25 @@ import com.example.permissions.PermissionState
 import com.example.permissions.WebsitePermissionType
 import com.example.settings.BrowserPreferences
 
+enum class DeleteBrowsingTimeRange(val label: String, val durationMs: Long?) {
+    LAST_15_MINUTES("Last 15 minutes", 15L * 60L * 1000L),
+    LAST_HOUR("Last hour", 60L * 60L * 1000L),
+    LAST_24_HOURS("Last 24 hours", 24L * 60L * 60L * 1000L),
+    LAST_7_DAYS("Last 7 days", 7L * 24L * 60L * 60L * 1000L),
+    ALL_TIME("All time", null);
+
+    fun cutoffEpochMs(nowMs: Long = System.currentTimeMillis()): Long? =
+        durationMs?.let { (nowMs - it).coerceAtLeast(0L) }
+}
+
 data class ClearDataOptions(
     val clearHistory: Boolean = true,
     val clearCookies: Boolean = true,
     val clearCache: Boolean = true,
     val clearSiteStorage: Boolean = true,
-    val clearClosedTabs: Boolean = false
+    val clearSiteSettings: Boolean = false,
+    val clearClosedTabs: Boolean = false,
+    val timeRange: DeleteBrowsingTimeRange = DeleteBrowsingTimeRange.ALL_TIME
 )
 
 object PrivacyManager {

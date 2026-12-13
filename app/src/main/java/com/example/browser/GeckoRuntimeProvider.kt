@@ -7,6 +7,7 @@ import com.example.adblock.GeckoAdBlockBridge
 import com.example.permissions.OriginNormalizer
 import com.example.privacy.ClearDataOptions
 import com.example.settings.BrowserPreferences
+import com.example.settings.SafeBrowsingLevel
 import com.example.settings.ThemeMode
 import com.example.ui.pcmode.GeckoPcModeBridge
 import org.mozilla.geckoview.ContentBlocking
@@ -153,10 +154,7 @@ object GeckoRuntimeProvider {
      * `IllegalStateException: Not allowed when automatic font size adjustment is enabled`.
      */
     internal fun buildRuntimeSettings(preferences: BrowserPreferences): GeckoRuntimeSettings {
-        val safeBrowsingFlags = ContentBlocking.SafeBrowsing.PHISHING or
-            ContentBlocking.SafeBrowsing.MALWARE or
-            ContentBlocking.SafeBrowsing.UNWANTED or
-            ContentBlocking.SafeBrowsing.HARMFUL
+        val safeBrowsingFlags = resolveSafeBrowsingFlags(preferences.safeBrowsingLevel)
 
         val contentBlockingSettings = ContentBlocking.Settings.Builder()
             .antiTracking(resolveAntiTracking(preferences))
@@ -164,17 +162,20 @@ object GeckoRuntimeProvider {
             .cookieBehavior(resolveCookieBehavior(preferences))
             .cookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
             .cookiePurging(true)
-            .strictSocialTrackingProtection(preferences.trackingProtectionEnabled)
+            .strictSocialTrackingProtection(
+                preferences.trackingProtectionEnabled || preferences.safeBrowsingLevel == SafeBrowsingLevel.ENHANCED
+            )
             .build()
 
         val useAutoFont = preferences.pageZoomPercent == 100
-        val fontFactor = (preferences.pageZoomPercent / 100f).coerceIn(0.75f, 1.5f)
+        val fontFactor = (preferences.pageZoomPercent / 100f).coerceIn(0.5f, 2.0f)
 
         val builder = GeckoRuntimeSettings.Builder()
             .javaScriptEnabled(true)
             .consoleOutput(false)
             .doubleTapZoomingEnabled(!preferences.pcModeEnabled)
-            .loginAutofillEnabled(true)
+            .forceUserScalableEnabled(preferences.forceEnableZoom)
+            .loginAutofillEnabled(preferences.autofillEnabled && preferences.savePasswordsEnabled)
             .webManifest(true)
             .preferredColorScheme(resolveColorScheme(preferences.themeMode))
             .allowInsecureConnections(
@@ -227,32 +228,29 @@ object GeckoRuntimeProvider {
         val rt = runtime ?: return
         try {
             rt.settings.javaScriptEnabled = true
-            rt.settings.loginAutofillEnabled = true
+            rt.settings.loginAutofillEnabled = preferences.autofillEnabled && preferences.savePasswordsEnabled
             rt.settings.doubleTapZoomingEnabled = !preferences.pcModeEnabled
+            rt.settings.forceUserScalableEnabled = preferences.forceEnableZoom
             rt.settings.preferredColorScheme = resolveColorScheme(preferences.themeMode)
             rt.settings.allowInsecureConnections = if (preferences.httpsOnly) {
                 GeckoRuntimeSettings.HTTPS_ONLY
             } else {
                 GeckoRuntimeSettings.ALLOW_ALL
             }
-            if (preferences.pageZoomPercent == 100) {
-                rt.settings.automaticFontSizeAdjustment = true
-            } else {
-                rt.settings.automaticFontSizeAdjustment = false
-                rt.settings.fontSizeFactor = (preferences.pageZoomPercent / 100f).coerceIn(0.75f, 1.5f)
-            }
+            applyEffectivePageZoom(
+                zoomPercent = preferences.pageZoomPercent,
+                forceEnableZoom = preferences.forceEnableZoom,
+                pinchZoomLocked = false
+            )
             rt.settings.contentBlocking.setAntiTracking(resolveAntiTracking(preferences))
             rt.settings.contentBlocking.setCookieBehavior(resolveCookieBehavior(preferences))
             rt.settings.contentBlocking.setCookieBehaviorPrivateMode(
                 ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS
             )
-            rt.settings.contentBlocking.setSafeBrowsing(
-                ContentBlocking.SafeBrowsing.PHISHING or
-                    ContentBlocking.SafeBrowsing.MALWARE or
-                    ContentBlocking.SafeBrowsing.UNWANTED or
-                    ContentBlocking.SafeBrowsing.HARMFUL
+            rt.settings.contentBlocking.setSafeBrowsing(resolveSafeBrowsingFlags(preferences.safeBrowsingLevel))
+            rt.settings.contentBlocking.setStrictSocialTrackingProtection(
+                preferences.trackingProtectionEnabled || preferences.safeBrowsingLevel == SafeBrowsingLevel.ENHANCED
             )
-            rt.settings.contentBlocking.setStrictSocialTrackingProtection(preferences.trackingProtectionEnabled)
             rt.settings.contentBlocking.setCookiePurging(true)
             GeckoAdBlockBridge.syncWithRuntime(
                 runtime = rt,
@@ -268,6 +266,31 @@ object GeckoRuntimeProvider {
         } catch (e: Exception) {
             Log.w(TAG, "Unable to apply GeckoRuntime preferences: ${e.message}")
             WebAuthDiagnostics.logAuthError("GeckoRuntime", "Preference sync failed: ${e.javaClass.simpleName}")
+        }
+    }
+
+    /**
+     * Applies effective zoom scaling (50%..200%) and pinch-zoom override to the live GeckoRuntime
+     * for the currently active site/tab without violating GeckoView's automaticFontSizeAdjustment invariant.
+     */
+    fun applyEffectivePageZoom(
+        zoomPercent: Int,
+        forceEnableZoom: Boolean,
+        pinchZoomLocked: Boolean = false
+    ) {
+        val rt = runtime ?: return
+        try {
+            val clamped = zoomPercent.coerceIn(50, 200)
+            rt.settings.forceUserScalableEnabled = if (pinchZoomLocked) false else forceEnableZoom
+            rt.settings.doubleTapZoomingEnabled = !pinchZoomLocked
+            if (clamped == 100) {
+                rt.settings.automaticFontSizeAdjustment = true
+            } else {
+                rt.settings.automaticFontSizeAdjustment = false
+                rt.settings.fontSizeFactor = clamped / 100f
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to apply effective page zoom: ${e.message}")
         }
     }
 
@@ -306,6 +329,9 @@ object GeckoRuntimeProvider {
         }
         if (options.clearSiteStorage) {
             flags = flags or StorageController.ClearFlags.SITE_DATA or StorageController.ClearFlags.DOM_STORAGES
+        }
+        if (options.clearSiteSettings) {
+            flags = flags or StorageController.ClearFlags.SITE_SETTINGS
         }
         if (flags != 0L) {
             try {
@@ -367,11 +393,22 @@ object GeckoRuntimeProvider {
         )
     }
 
+    internal fun resolveSafeBrowsingFlags(level: SafeBrowsingLevel): Int {
+        return when (level) {
+            SafeBrowsingLevel.OFF -> ContentBlocking.SafeBrowsing.NONE
+            SafeBrowsingLevel.STANDARD,
+            SafeBrowsingLevel.ENHANCED -> ContentBlocking.SafeBrowsing.PHISHING or
+                ContentBlocking.SafeBrowsing.MALWARE or
+                ContentBlocking.SafeBrowsing.UNWANTED or
+                ContentBlocking.SafeBrowsing.HARMFUL
+        }
+    }
+
     internal fun resolveAntiTracking(preferences: BrowserPreferences): Int {
-        return if (preferences.trackingProtectionEnabled) {
-            ContentBlocking.AntiTracking.DEFAULT
-        } else {
-            ContentBlocking.AntiTracking.NONE
+        return when {
+            preferences.safeBrowsingLevel == SafeBrowsingLevel.ENHANCED -> ContentBlocking.AntiTracking.STRICT
+            preferences.trackingProtectionEnabled -> ContentBlocking.AntiTracking.DEFAULT
+            else -> ContentBlocking.AntiTracking.NONE
         }
     }
 
