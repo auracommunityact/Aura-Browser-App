@@ -24,9 +24,9 @@ object RazorpayCheckoutLauncher {
 
     fun resolveSafePaymentLinkUri(request: PaymentLinkLaunchRequest): Result<Uri> {
         val url = request.paymentLinkUrl.trim()
-        if (!PremiumBillingConfig.isTrustedRazorpayPaymentLinkUrl(url)) {
+        if (!PremiumBillingConfig.isTrustedRazorpayPaymentLinkUrl(url) || url != request.plan.paymentLinkUrl) {
             return Result.failure(
-                SecurityException("Blocked untrusted payment URL. Only official VEYRA Razorpay Payment Links are allowed.")
+                SecurityException("Blocked mismatched or untrusted payment URL for ${request.plan.displayTitle}.")
             )
         }
         val uri = Uri.parse(url)

@@ -281,7 +281,7 @@ data class PremiumStatusNotice(
 )
 
 data class PremiumUiState(
-    val selectedPlan: PremiumPlanType = PremiumPlanType.YEARLY,
+    val selectedPlan: PremiumPlanType = PremiumPlanType.MONTHLY,
     val plans: Map<PremiumPlanType, TrustedPlanPricing> = mapOf(
         PremiumPlanType.MONTHLY to TrustedPlanPricing(PremiumPlanType.MONTHLY),
         PremiumPlanType.YEARLY to TrustedPlanPricing(PremiumPlanType.YEARLY)

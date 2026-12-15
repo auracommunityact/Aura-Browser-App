@@ -1,10 +1,15 @@
 package com.example.ui.premium
 
+import android.app.Activity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,41 +26,30 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.ReceiptLong
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,40 +57,34 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.R
+import androidx.core.view.WindowCompat
 import com.example.auth.AuthUserProfile
 import com.example.premium.PremiumBillingConfig
-import com.example.premium.PremiumFeature
-import com.example.premium.PremiumNoticeSeverity
 import com.example.premium.PremiumPlanType
-import com.example.premium.PremiumStatusNotice
 import com.example.premium.PremiumUiState
-import com.example.premium.SubscriptionEntitlementStatus
 import com.example.premium.TrustedPlanPricing
+import com.example.settings.ThemeMode
+import com.example.ui.theme.SpaceGroteskFamily
+import com.example.ui.theme.resolveVeyraDarkState
 import java.text.DateFormat
 import java.util.Date
 
-private val SpaceBg = Color(0xFF060B17)
-private val CardNavy = Color(0xFF0E172B)
-private val CardNavyElevated = Color(0xFF13203A)
-private val CyanAccent = Color(0xFF00CFFF)
-private val GoldAccent = Color(0xFFFFC94D)
-private val GoldSoft = Color(0xFFFFE18C)
-private val SubtleInk = Color(0xFFA9BDD8)
-
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VeyraPremiumScreen(
     uiState: PremiumUiState,
     signedInUser: AuthUserProfile?,
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
+    onThemeModeChange: (ThemeMode) -> Unit = {},
     onBack: () -> Unit,
     onSelectPlan: (PremiumPlanType) -> Unit,
     onRequestSubscribe: (PremiumPlanType) -> Unit,
@@ -110,6 +98,29 @@ fun VeyraPremiumScreen(
     onClearNotice: () -> Unit
 ) {
     BackHandler(onBack = onBack)
+
+    val systemDark = isSystemInDarkTheme()
+    val isDark = resolveVeyraDarkState(
+        themeMode = themeMode,
+        isPrivate = false,
+        systemDark = systemDark
+    )
+    val palette = remember(isDark) {
+        if (isDark) darkPaywallPalette() else lightPaywallPalette()
+    }
+
+    // Keep system status/navigation bar icons readable against the active paywall theme
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window
+            if (window != null) {
+                val controller = WindowCompat.getInsetsController(window, view)
+                controller.isAppearanceLightStatusBars = !isDark
+                controller.isAppearanceLightNavigationBars = !isDark
+            }
+        }
+    }
 
     val isActive = uiState.isPremiumActive
     val selectedPlan = uiState.selectedPlan
@@ -128,486 +139,347 @@ fun VeyraPremiumScreen(
         }
     }
 
-    Scaffold(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .testTag("veyra_premium_screen"),
-        containerColor = SpaceBg,
-        contentWindowInsets = WindowInsets.safeDrawing,
-        topBar = {
-            TopAppBar(
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(text = "👑", fontSize = 18.sp)
-                        Text(
-                            text = stringResource(R.string.premium_screen_title),
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                },
-                navigationIcon = {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier.testTag("premium_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = Color.White
-                        )
-                    }
-                },
-                actions = {
-                    IconButton(
-                        onClick = onCheckOrRestoreStatus,
-                        enabled = !uiState.isBusy,
-                        modifier = Modifier.testTag("premium_refresh_action")
-                    ) {
-                        if (uiState.isRefreshingStatus) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp,
-                                color = CyanAccent
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = "Check premium status",
-                                tint = CyanAccent
-                            )
-                        }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = SpaceBg,
-                    titleContentColor = Color.White
-                )
-            )
-        }
-    ) { innerPadding ->
-        Box(
+            .testTag("veyra_premium_screen")
+            .semantics {
+                contentDescription = if (isDark) "VEYRA Premium Dark Theme" else "VEYRA Premium Light Theme"
+            }
+    ) {
+        // 1. Full-bleed Eggzy-inspired blue gradient & layered geometric backdrop
+        PaywallGeometricBackground(
+            palette = palette,
+            modifier = Modifier.testTag(if (isDark) "premium_bg_dark" else "premium_bg_light")
+        )
+
+        // 2. Scrollable responsive paywall content safely inset for notches & nav bars
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            SpaceBg,
-                            Color(0xFF0A1428),
-                            SpaceBg
-                        )
-                    )
-                )
-                .padding(innerPadding),
-            contentAlignment = Alignment.TopCenter
+                .windowInsetsPadding(WindowInsets.safeDrawing),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .widthIn(max = 600.dp)
-                    .testTag("veyra_premium_list"),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                // 1. Futuristic Hero Header (preserved design)
-                item {
-                    PremiumHeroBanner(
-                        isActive = isActive,
-                        entitlementStatus = uiState.entitlement.status,
-                        activePlan = uiState.entitlement.activePlan,
-                        formattedExpiry = formattedExpiry,
-                        signedInUser = signedInUser
-                    )
-                }
+            // Top Floating Navigation Row: Close (top-left), Theme Toggle + Restore Purchases (top-right)
+            PaywallTopBar(
+                isDark = isDark,
+                isRefreshing = uiState.isRefreshingStatus,
+                isBusy = uiState.isBusy,
+                palette = palette,
+                onBack = onBack,
+                onToggleTheme = {
+                    val nextMode = if (isDark) ThemeMode.LIGHT else ThemeMode.DARK
+                    onThemeModeChange(nextMode)
+                },
+                onRestorePurchases = onCheckOrRestoreStatus
+            )
 
-                // 2. Highlighted locked feature context banner
-                if (uiState.highlightedFeature != null && !isActive) {
-                    item {
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("premium_highlighted_feature_banner"),
-                            shape = RoundedCornerShape(16.dp),
-                            color = GoldAccent.copy(alpha = 0.12f),
-                            border = BorderStroke(1.dp, GoldAccent.copy(alpha = 0.45f))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .widthIn(max = 520.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp)
+                    .testTag("veyra_premium_list"),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Spacer(modifier = Modifier.height(6.dp))
+
+                // 3. VEYRA Crown Branding near top
+                VeyraCrownEmblem(
+                    palette = palette,
+                    isActive = isActive
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // 4. Large Centered "GO PREMIUM" Heading
+                Text(
+                    text = "GO PREMIUM",
+                    style = MaterialTheme.typography.displayLarge,
+                    fontFamily = SpaceGroteskFamily,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 34.sp,
+                    lineHeight = 38.sp,
+                    letterSpacing = 0.8.sp,
+                    color = palette.headingText,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.testTag("premium_heading_go_premium")
+                )
+
+                // Compact verified active pill OR highlighted feature context pill
+                if (isActive) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    val activePlanName = uiState.entitlement.activePlan?.displayTitle ?: "Premium"
+                    val expiryText = formattedExpiry?.let { " • Valid until $it" } ?: ""
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = palette.activeBadgeBg.copy(alpha = if (isDark) 0.28f else 0.14f),
+                        border = BorderStroke(1.dp, palette.activeBadgeBg.copy(alpha = 0.55f)),
+                        modifier = Modifier.testTag("premium_active_status_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Lock,
-                                    contentDescription = null,
-                                    tint = GoldAccent,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Unlock ${uiState.highlightedFeature.title}",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = GoldSoft
-                                    )
-                                    Text(
-                                        text = uiState.highlightedFeature.shortBenefit,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = Color(0xFFE2EBF7)
-                                    )
-                                }
-                            }
+                            Icon(
+                                imageVector = Icons.Rounded.Verified,
+                                contentDescription = null,
+                                tint = if (isDark) palette.yellowAccent else palette.activeBadgeBg,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "$activePlanName$expiryText",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.headingText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                } else if (uiState.highlightedFeature != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = palette.topBarControlBg,
+                        border = BorderStroke(1.dp, palette.yellowAccent.copy(alpha = 0.55f)),
+                        modifier = Modifier.testTag("premium_highlighted_feature_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = null,
+                                tint = palette.yellowBullet,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Unlock ${uiState.highlightedFeature.title}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.headingText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
 
-                // 3. Payment / Verification Status Notice Banner
-                item {
-                    AnimatedVisibility(visible = uiState.statusNotice != null) {
-                        uiState.statusNotice?.let { notice ->
-                            PremiumNoticeCard(
+                // Non-intrusive verification/status notice banner
+                AnimatedVisibility(
+                    visible = uiState.statusNotice != null,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    uiState.statusNotice?.let { notice ->
+                        Column {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            PaywallStatusNoticeBanner(
                                 notice = notice,
+                                palette = palette,
                                 onDismiss = onClearNotice
                             )
                         }
                     }
                 }
 
-                // 4. Current Premium Status Details (when signed in)
-                if (signedInUser != null) {
-                    item {
-                        SubscriptionStatusCard(
-                            status = uiState.entitlement.status,
-                            activePlan = uiState.entitlement.activePlan,
-                            lastPaymentId = uiState.entitlement.lastPaymentId,
-                            formattedActivatedAt = formattedActivatedAt,
-                            formattedExpiry = formattedExpiry,
-                            verifiedByServer = uiState.entitlement.verifiedByServer,
-                            accountEmail = signedInUser.email
-                        )
-                    }
+                Spacer(modifier = Modifier.height(22.dp))
+
+                // 5. Clean List of 6 VEYRA Premium Benefits with Yellow Bullets
+                PaywallFeatureList(
+                    features = VEYRA_PAYWALL_FEATURES,
+                    palette = palette
+                )
+
+                Spacer(modifier = Modifier.height(26.dp))
+
+                // 6. Two Selectable Plan Cards (Monthly default, Yearly with Best Value badge)
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    PaywallPlanCard(
+                        pricing = monthlyPricing,
+                        selected = selectedPlan == PremiumPlanType.MONTHLY,
+                        isCurrentActivePlan = isActive && uiState.entitlement.activePlan == PremiumPlanType.MONTHLY,
+                        showBestValueBadge = false,
+                        palette = palette,
+                        onClick = { onSelectPlan(PremiumPlanType.MONTHLY) },
+                        testTagName = "plan_card_monthly"
+                    )
+
+                    PaywallPlanCard(
+                        pricing = yearlyPricing,
+                        selected = selectedPlan == PremiumPlanType.YEARLY,
+                        isCurrentActivePlan = isActive && uiState.entitlement.activePlan == PremiumPlanType.YEARLY,
+                        showBestValueBadge = true,
+                        palette = palette,
+                        onClick = { onSelectPlan(PremiumPlanType.YEARLY) },
+                        testTagName = "plan_card_yearly"
+                    )
                 }
 
-                // 5. Manual Renewal Plans Section (Monthly 30 Days & Yearly 365 Days)
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Choose Your Plan",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = CyanAccent.copy(alpha = 0.14f),
-                                border = BorderStroke(1.dp, CyanAccent.copy(alpha = 0.45f))
-                            ) {
-                                Text(
-                                    text = "MANUAL RENEWAL",
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = CyanAccent,
-                                    letterSpacing = 0.6.sp
-                                )
-                            }
-                        }
+                Spacer(modifier = Modifier.height(22.dp))
 
-                        PlanSelectionCard(
-                            pricing = monthlyPricing,
-                            selected = selectedPlan == PremiumPlanType.MONTHLY,
-                            isCurrentActivePlan = isActive && uiState.entitlement.activePlan == PremiumPlanType.MONTHLY,
-                            badgeLabel = "30 DAYS",
-                            onClick = { onSelectPlan(PremiumPlanType.MONTHLY) },
-                            testTagName = "plan_card_monthly"
-                        )
-
-                        PlanSelectionCard(
-                            pricing = yearlyPricing,
-                            selected = selectedPlan == PremiumPlanType.YEARLY,
-                            isCurrentActivePlan = isActive && uiState.entitlement.activePlan == PremiumPlanType.YEARLY,
-                            badgeLabel = "365 DAYS",
-                            onClick = { onSelectPlan(PremiumPlanType.YEARLY) },
-                            testTagName = "plan_card_yearly"
-                        )
-
-                        if (isActive) {
-                            Text(
-                                text = "Renewing early automatically extends your existing expiry date by 30 or 365 days once verified.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = GoldSoft,
-                                modifier = Modifier.padding(horizontal = 4.dp)
-                            )
-                        }
-                    }
+                // 7. Large Rounded Yellow Pill Subscribe CTA Button
+                val ctaLabel = when {
+                    uiState.isInitiatingPaymentLink && selectedPlan == PremiumPlanType.MONTHLY ->
+                        "Opening Monthly Payment Link..."
+                    uiState.isInitiatingPaymentLink && selectedPlan == PremiumPlanType.YEARLY ->
+                        "Opening Yearly Payment Link..."
+                    selectedPlan == PremiumPlanType.YEARLY -> "Subscribe Yearly"
+                    else -> "Subscribe Monthly"
                 }
 
-                // 6. Separate Subscribe Monthly & Subscribe Yearly Buttons + Verification Controls
-                item {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
+                Button(
+                    onClick = {
                         if (signedInUser == null) {
-                            Button(
-                                onClick = onOpenSignIn,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 54.dp)
-                                    .testTag("premium_signin_button"),
-                                shape = RoundedCornerShape(16.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = CyanAccent,
-                                    contentColor = Color(0xFF041322)
-                                )
-                            ) {
-                                Text(
-                                    text = "Sign In with Google to Purchase Premium",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                            }
+                            onOpenSignIn()
                         } else {
-                            // Separate Subscribe Monthly Button (https://rzp.io/rzp/r4S9hTKY)
-                            Button(
-                                onClick = { onRequestSubscribe(PremiumPlanType.MONTHLY) },
-                                enabled = !uiState.isBusy,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 52.dp)
-                                    .testTag("premium_subscribe_monthly_button"),
-                                shape = RoundedCornerShape(16.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = CyanAccent,
-                                    contentColor = Color(0xFF041322),
-                                    disabledContainerColor = CyanAccent.copy(alpha = 0.35f),
-                                    disabledContentColor = Color(0xFF041322).copy(alpha = 0.7f)
-                                )
-                            ) {
-                                if (uiState.isInitiatingPaymentLink && uiState.selectedPlan == PremiumPlanType.MONTHLY) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp,
-                                        color = Color(0xFF041322)
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Text(
-                                        text = "Opening Monthly Payment Link...",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                } else {
-                                    Text(
-                                        text = "👑 Subscribe Monthly",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
-
-                            // Separate Subscribe Yearly Button (https://rzp.io/rzp/dQdoEXA)
-                            Button(
-                                onClick = { onRequestSubscribe(PremiumPlanType.YEARLY) },
-                                enabled = !uiState.isBusy,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 54.dp)
-                                    .testTag("premium_subscribe_yearly_button"),
-                                shape = RoundedCornerShape(16.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = GoldAccent,
-                                    contentColor = Color(0xFF141106),
-                                    disabledContainerColor = GoldAccent.copy(alpha = 0.35f),
-                                    disabledContentColor = Color(0xFF141106).copy(alpha = 0.7f)
-                                )
-                            ) {
-                                if (uiState.isInitiatingPaymentLink && uiState.selectedPlan == PremiumPlanType.YEARLY) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp,
-                                        color = Color(0xFF141106)
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Text(
-                                        text = "Opening Yearly Payment Link...",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                } else {
-                                    Text(
-                                        text = "👑 Subscribe Yearly",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
+                            onRequestSubscribe(selectedPlan)
                         }
+                    },
+                    enabled = !uiState.isBusy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(58.dp)
+                        .testTag("premium_subscribe_button"),
+                    shape = RoundedCornerShape(999.dp),
+                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp),
+                    elevation = ButtonDefaults.buttonElevation(
+                        defaultElevation = 4.dp,
+                        pressedElevation = 1.dp
+                    ),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.ctaContainer,
+                        contentColor = palette.ctaContent,
+                        disabledContainerColor = palette.ctaContainer.copy(alpha = 0.55f),
+                        disabledContentColor = palette.ctaContent.copy(alpha = 0.70f)
+                    )
+                ) {
+                    if (uiState.isInitiatingPaymentLink) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.2.dp,
+                            color = palette.ctaContent
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                    }
+                    Text(
+                        text = ctaLabel,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontFamily = SpaceGroteskFamily,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 17.sp,
+                        letterSpacing = 0.3.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
 
-                        OutlinedButton(
-                            onClick = onCheckOrRestoreStatus,
-                            enabled = !uiState.isBusy,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("premium_restore_button"),
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, CyanAccent.copy(alpha = 0.45f)),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = CyanAccent
-                            )
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.VerifiedUser,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
+                // Helpful compact secondary action below CTA
+                Spacer(modifier = Modifier.height(6.dp))
+                if (signedInUser == null) {
+                    Text(
+                        text = "Sign in with Google to link Premium to your account",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.mutedText,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .padding(vertical = 6.dp)
+                            .testTag("premium_signin_hint")
+                    )
+                } else {
+                    TextButton(
+                        onClick = onOpenVerifyPaymentId,
+                        enabled = !uiState.isBusy,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("premium_verify_payment_id_button")
+                    ) {
+                        if (uiState.isVerifyingPayment) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = palette.headingText
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Check / Restore Premium Status",
+                                text = "Verifying Payment ID...",
                                 style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold
+                                color = palette.headingText
                             )
-                        }
-
-                        if (signedInUser != null) {
-                            OutlinedButton(
-                                onClick = onOpenVerifyPaymentId,
-                                enabled = !uiState.isBusy,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .testTag("premium_verify_payment_id_button"),
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, GoldAccent.copy(alpha = 0.45f)),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    contentColor = GoldSoft
-                                )
-                            ) {
-                                if (uiState.isVerifyingPayment) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        strokeWidth = 2.dp,
-                                        color = GoldSoft
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = "Verifying Payment ID...",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Default.ReceiptLong,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = "Verify with Razorpay Payment ID",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 7. Premium Features List
-                item {
-                    Text(
-                        text = "Included with VEYRA Premium",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        modifier = Modifier.padding(top = 4.dp)
-                    )
-                }
-
-                items(PremiumFeature.entries, key = { it.id }) { feature ->
-                    PremiumFeatureCard(
-                        feature = feature,
-                        isUnlocked = isActive,
-                        isHighlighted = uiState.highlightedFeature == feature && !isActive
-                    )
-                }
-
-                // 8. Core Free Promise & Zero-Trust Verification Footer
-                item {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        color = CardNavy,
-                        border = BorderStroke(1.dp, Color(0xFF1F3052))
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Security,
-                                    contentDescription = null,
-                                    tint = CyanAccent,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = "Manual Renewal & Server-Verified Activation",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White
-                                )
-                            }
+                        } else {
                             Text(
-                                text = "Both Monthly (30 days) and Yearly (365 days) plans are one-time manual renewals with no automatic recurring charges. Returning from Razorpay never unlocks Premium on its own — access activates strictly after backend Razorpay API and signed webhook verification by ${PremiumBillingConfig.PUBLISHER_NAME}.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = SubtleInk
+                                text = "Already paid? Verify Razorpay Payment ID",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.headingText.copy(alpha = 0.88f)
                             )
-                            if (!uiState.backendReadiness.verificationEndpointAvailable ||
-                                !uiState.backendReadiness.statusEndpointAvailable
-                            ) {
-                                Text(
-                                    text = "Backend sync notice: Deploy the updated Cloudflare Worker payment-link & webhook routes so verified entitlements can sync live.",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = GoldSoft
-                                )
-                            }
                         }
                     }
                 }
 
-                item {
-                    Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(6.dp))
+
+                // 8. Clean Subscription Terms at the Bottom
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp)
+                        .testTag("premium_subscription_terms"),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val accountLine = signedInUser?.email?.takeIf { it.isNotBlank() }?.let { email ->
+                        val activatedPart = formattedActivatedAt?.let { " • Activated $it" } ?: ""
+                        "Account: $email$activatedPart"
+                    }
+                    if (accountLine != null) {
+                        Text(
+                            text = accountLine,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.mutedText,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Text(
+                        text = "Monthly (30 days) and Yearly (365 days) plans are one-time manual-renewal payments with no automatic recurring charges. Early renewals extend your active expiry date. Access unlocks only after server-side Razorpay verification by ${PremiumBillingConfig.PUBLISHER_NAME}.",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                        color = palette.termsText,
+                        textAlign = TextAlign.Center
+                    )
+
+                    if (!uiState.backendReadiness.verificationEndpointAvailable ||
+                        !uiState.backendReadiness.statusEndpointAvailable
+                    ) {
+                        Text(
+                            text = "Verification sync is temporarily unavailable. You can still browse plans and retry Restore Purchases once the server is ready.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.highlightAccent,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.testTag("premium_backend_unavailable_note")
+                        )
+                    }
                 }
+
+                Spacer(modifier = Modifier.height(20.dp))
             }
         }
     }
 
-    // Explicit LIVE Payment Link Confirmation Dialog
+    // Explicit LIVE Payment Link Confirmation Dialog (prevents wrong plan/link mapping)
     val confirmationPlan = uiState.pendingConfirmationPlan
     if (confirmationPlan != null) {
         val confirmPricing = uiState.plans[confirmationPlan] ?: selectedPricing
@@ -618,30 +490,31 @@ fun VeyraPremiumScreen(
         AlertDialog(
             onDismissRequest = onDismissSubscribeConfirmation,
             modifier = Modifier.testTag("premium_live_confirm_dialog"),
-            containerColor = CardNavyElevated,
-            titleContentColor = Color.White,
-            textContentColor = Color(0xFFD5E2F2),
+            containerColor = palette.dialogContainer,
+            titleContentColor = palette.dialogTitle,
+            textContentColor = palette.dialogBody,
             title = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(text = "👑", fontSize = 18.sp)
-                    Text(
-                        text = if (isActive) "Confirm Early Renewal" else "Confirm ${confirmationPlan.displayTitle}",
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+                Text(
+                    text = if (isActive) {
+                        "Confirm Early Renewal"
+                    } else {
+                        "Confirm ${confirmationPlan.displayTitle}"
+                    },
+                    fontFamily = SpaceGroteskFamily,
+                    fontWeight = FontWeight.Bold
+                )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "You are about to open the official Razorpay Payment Link for VEYRA ${confirmationPlan.displayTitle}."
+                        text = "Open the official Razorpay Payment Link for VEYRA ${confirmationPlan.displayTitle}.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.dialogBody
                     )
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = CardNavy,
-                        border = BorderStroke(1.dp, Color(0xFF233960))
+                        shape = RoundedCornerShape(14.dp),
+                        color = palette.dialogCardBg,
+                        border = BorderStroke(1.dp, palette.dialogCardBorder)
                     ) {
                         Column(
                             modifier = Modifier
@@ -650,50 +523,50 @@ fun VeyraPremiumScreen(
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
-                                text = "Plan: ${confirmationPlan.displayTitle} (${confirmationPlan.validityDays} days)",
+                                text = "Plan: ${confirmationPlan.displayTitle} (${confirmationPlan.validityDays} Days)",
                                 style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White
+                                fontWeight = FontWeight.Bold,
+                                color = palette.dialogTitle
                             )
                             Text(
-                                text = "Billing: Manual renewal only • No automatic recurring billing",
+                                text = "Billing: One-time payment • Manual renewal only",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = CyanAccent
+                                color = palette.highlightAccent
                             )
                             Text(
-                                text = "Payment Link: ${confirmPricing.paymentLinkUrl}",
+                                text = "Razorpay Link: ${confirmPricing.paymentLinkUrl}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = SubtleInk
+                                color = palette.dialogMuted
                             )
                             confirmPricing.formattedPrice?.let { trustedPrice ->
                                 Text(
                                     text = "Verified Price: $trustedPrice ${confirmationPlan.intervalSuffix}",
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = GoldSoft
+                                    color = palette.dialogTitle
                                 )
                             }
                             if (isActive) {
                                 Text(
-                                    text = "Early Renewal: Extends your active expiry to $projectedExpiryLabel once verified.",
+                                    text = "Early Renewal: Extends active expiry to $projectedExpiryLabel once verified.",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = GoldSoft
+                                    color = palette.highlightAccent
                                 )
                             }
                             signedInUser?.email?.takeIf { it.isNotBlank() }?.let { email ->
                                 Text(
                                     text = "Account Email: $email",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFFD5E4F7)
+                                    color = palette.dialogBody
                                 )
                             }
                         }
                     }
                     Text(
-                        text = "Important: Enter your same Google account email on Razorpay. Premium activates strictly after our backend verifies your payment via Razorpay APIs and webhooks.",
+                        text = "Use the same Google account email on Razorpay. Returning from payment alone will not unlock Premium until server verification succeeds.",
                         style = MaterialTheme.typography.labelSmall,
-                        color = SubtleInk
+                        color = palette.dialogMuted
                     )
                 }
             },
@@ -701,14 +574,15 @@ fun VeyraPremiumScreen(
                 Button(
                     onClick = onConfirmLivePaymentLink,
                     modifier = Modifier.testTag("premium_confirm_live_checkout_button"),
+                    shape = RoundedCornerShape(999.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = GoldAccent,
-                        contentColor = Color(0xFF141106)
+                        containerColor = palette.ctaContainer,
+                        contentColor = palette.ctaContent
                     )
                 ) {
                     Text(
-                        text = "Open Razorpay Payment Link",
-                        fontWeight = FontWeight.Bold
+                        text = "Continue to Razorpay",
+                        fontWeight = FontWeight.ExtraBold
                     )
                 }
             },
@@ -717,7 +591,7 @@ fun VeyraPremiumScreen(
                     onClick = onDismissSubscribeConfirmation,
                     modifier = Modifier.testTag("premium_cancel_confirm_button")
                 ) {
-                    Text(text = "Cancel", color = CyanAccent)
+                    Text(text = "Cancel", color = palette.highlightAccent)
                 }
             }
         )
@@ -729,20 +603,22 @@ fun VeyraPremiumScreen(
         AlertDialog(
             onDismissRequest = onDismissVerifyPaymentId,
             modifier = Modifier.testTag("premium_verify_payment_id_dialog"),
-            containerColor = CardNavyElevated,
-            titleContentColor = Color.White,
-            textContentColor = Color(0xFFD5E2F2),
+            containerColor = palette.dialogContainer,
+            titleContentColor = palette.dialogTitle,
+            textContentColor = palette.dialogBody,
             title = {
                 Text(
                     text = "Verify Razorpay Payment ID",
+                    fontFamily = SpaceGroteskFamily,
                     fontWeight = FontWeight.Bold
                 )
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Completed payment on Razorpay? Enter your Razorpay Payment ID (starts with pay_) from your payment receipt so VEYRA servers can verify it directly via Razorpay APIs.",
-                        style = MaterialTheme.typography.bodySmall
+                        text = "Enter the Razorpay Payment ID (starts with pay_) from your payment receipt so VEYRA servers can verify it via Razorpay APIs.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.dialogBody
                     )
                     OutlinedTextField(
                         value = paymentIdInput,
@@ -754,12 +630,12 @@ fun VeyraPremiumScreen(
                             .fillMaxWidth()
                             .testTag("premium_payment_id_input"),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = CyanAccent,
-                            unfocusedBorderColor = Color(0xFF2B436E),
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
-                            focusedLabelColor = CyanAccent,
-                            unfocusedLabelColor = SubtleInk
+                            focusedBorderColor = palette.highlightAccent,
+                            unfocusedBorderColor = palette.dialogCardBorder,
+                            focusedTextColor = palette.dialogTitle,
+                            unfocusedTextColor = palette.dialogTitle,
+                            focusedLabelColor = palette.highlightAccent,
+                            unfocusedLabelColor = palette.dialogMuted
                         )
                     )
                 }
@@ -769,12 +645,13 @@ fun VeyraPremiumScreen(
                     onClick = { onSubmitVerifyPaymentId(paymentIdInput) },
                     enabled = paymentIdInput.trim().isNotEmpty(),
                     modifier = Modifier.testTag("premium_submit_payment_id_button"),
+                    shape = RoundedCornerShape(999.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = GoldAccent,
-                        contentColor = Color(0xFF141106)
+                        containerColor = palette.ctaContainer,
+                        contentColor = palette.ctaContent
                     )
                 ) {
-                    Text(text = "Verify on Server", fontWeight = FontWeight.Bold)
+                    Text(text = "Verify on Server", fontWeight = FontWeight.ExtraBold)
                 }
             },
             dismissButton = {
@@ -782,7 +659,7 @@ fun VeyraPremiumScreen(
                     onClick = onDismissVerifyPaymentId,
                     modifier = Modifier.testTag("premium_cancel_verify_payment_id_button")
                 ) {
-                    Text(text = "Cancel", color = CyanAccent)
+                    Text(text = "Cancel", color = palette.highlightAccent)
                 }
             }
         )
@@ -790,443 +667,101 @@ fun VeyraPremiumScreen(
 }
 
 @Composable
-private fun PremiumHeroBanner(
-    isActive: Boolean,
-    entitlementStatus: SubscriptionEntitlementStatus,
-    activePlan: PremiumPlanType?,
-    formattedExpiry: String?,
-    signedInUser: AuthUserProfile?
+private fun PaywallTopBar(
+    isDark: Boolean,
+    isRefreshing: Boolean,
+    isBusy: Boolean,
+    palette: PremiumPaywallPalette,
+    onBack: () -> Unit,
+    onToggleTheme: () -> Unit,
+    onRestorePurchases: () -> Unit
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        color = Color.Transparent,
-        border = BorderStroke(
-            1.dp,
-            if (isActive) GoldAccent.copy(alpha = 0.65f) else CyanAccent.copy(alpha = 0.45f)
-        )
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(
-                    Brush.linearGradient(
-                        colors = listOf(
-                            Color(0xFF0E1B36),
-                            Color(0xFF13264A),
-                            Color(0xFF1F1D14)
-                        )
-                    )
-                )
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(52.dp)
-                        .clip(CircleShape)
-                        .background(GoldAccent.copy(alpha = 0.18f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(text = "👑", fontSize = 26.sp)
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (isActive) "VEYRA Premium Unlocked" else "Upgrade to VEYRA Premium",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = Color.White
-                    )
-                    Text(
-                        text = "By ${PremiumBillingConfig.PUBLISHER_NAME}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = GoldSoft
-                    )
-                }
-            }
-
-            Text(
-                text = if (isActive) {
-                    val planSummary = activePlan?.displayTitle ?: "Premium"
-                    val expirySuffix = formattedExpiry?.let { " • Valid until $it (manual renewal)" } ?: ""
-                    "Your verified $planSummary is active$expirySuffix."
-                } else {
-                    "Unlock next-generation privacy with Ghost Mode Pro, permanent AES-256 Encrypted Private Storage, Private DNS & Ad Blocker, and Pro customization."
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = Color(0xFFD7E4F5)
-            )
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = if (isActive) GoldAccent.copy(alpha = 0.22f) else CyanAccent.copy(alpha = 0.16f)
-                ) {
-                    Text(
-                        text = entitlementStatus.label,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = if (isActive) GoldSoft else CyanAccent
-                    )
-                }
-                if (signedInUser != null) {
-                    Text(
-                        text = signedInUser.email.ifBlank { signedInUser.displayName },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = SubtleInk,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SubscriptionStatusCard(
-    status: SubscriptionEntitlementStatus,
-    activePlan: PremiumPlanType?,
-    lastPaymentId: String?,
-    formattedActivatedAt: String?,
-    formattedExpiry: String?,
-    verifiedByServer: Boolean,
-    accountEmail: String
-) {
-    Surface(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .testTag("premium_status_card"),
-        shape = RoundedCornerShape(18.dp),
-        color = CardNavy,
-        border = BorderStroke(1.dp, Color(0xFF213458))
+            .widthIn(max = 560.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = "Premium Status",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White
-                )
-                Text(
-                    text = status.label,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = when (status) {
-                        SubscriptionEntitlementStatus.ACTIVE -> GoldAccent
-                        SubscriptionEntitlementStatus.PENDING_VERIFICATION -> CyanAccent
-                        SubscriptionEntitlementStatus.FREE -> SubtleInk
-                        else -> Color(0xFFFF8A80)
-                    }
-                )
-            }
-
-            if (accountEmail.isNotBlank()) {
-                Text(
-                    text = "Account: $accountEmail",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SubtleInk
-                )
-            }
-            activePlan?.let { plan ->
-                Text(
-                    text = "Plan: ${plan.displayTitle} (${plan.validityDays} days • Manual renewal)",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFFD5E4F7)
-                )
-            }
-            if (formattedActivatedAt != null) {
-                Text(
-                    text = "Activated On: $formattedActivatedAt",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SubtleInk
-                )
-            }
-            if (formattedExpiry != null) {
-                Text(
-                    text = "Expires On: $formattedExpiry",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = GoldSoft
-                )
-            }
-            if (!lastPaymentId.isNullOrBlank()) {
-                Text(
-                    text = "Verified Payment ID: $lastPaymentId",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = SubtleInk
-                )
-            }
-            Text(
-                text = if (verifiedByServer) {
-                    "Verified by VEYRA Payments Server • No automatic recurring billing"
-                } else {
-                    "Not yet server-verified for active Premium access"
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = if (verifiedByServer) CyanAccent else SubtleInk
-            )
-        }
-    }
-}
-
-@Composable
-private fun PlanSelectionCard(
-    pricing: TrustedPlanPricing,
-    selected: Boolean,
-    isCurrentActivePlan: Boolean,
-    badgeLabel: String,
-    onClick: () -> Unit,
-    testTagName: String
-) {
-    val borderColor = when {
-        isCurrentActivePlan -> GoldAccent
-        selected -> CyanAccent
-        else -> Color(0xFF23375A)
-    }
-    val containerColor = when {
-        selected -> CardNavyElevated
-        else -> CardNavy
-    }
-
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 76.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
-            .testTag(testTagName),
-        shape = RoundedCornerShape(18.dp),
-        color = containerColor,
-        border = BorderStroke(if (selected || isCurrentActivePlan) 1.5.dp else 1.dp, borderColor)
-    ) {
-        Row(
+        // Top-left Close / Back button (48dp touch target)
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = pricing.planType.displayTitle,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = if (isCurrentActivePlan) {
-                            GoldAccent.copy(alpha = 0.22f)
-                        } else {
-                            CyanAccent.copy(alpha = 0.16f)
-                        }
-                    ) {
-                        Text(
-                            text = if (isCurrentActivePlan) "ACTIVE" else badgeLabel,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isCurrentActivePlan) GoldSoft else CyanAccent,
-                            fontSize = 10.sp
-                        )
-                    }
-                }
-                Text(
-                    text = pricing.planType.billingCycleSummary,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SubtleInk
-                )
-                Text(
-                    text = "Razorpay Link: ${pricing.paymentLinkUrl}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF7FA2CC),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Spacer(modifier = Modifier.width(12.dp))
-
-            Column(horizontalAlignment = Alignment.End) {
-                val trustedPrice = pricing.formattedPrice
-                if (trustedPrice != null) {
-                    Text(
-                        text = trustedPrice,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = GoldSoft
-                    )
-                    Text(
-                        text = pricing.planType.intervalSuffix,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = SubtleInk
-                    )
-                } else {
-                    Text(
-                        text = "${pricing.validityDays} Days",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = GoldSoft
-                    )
-                    Text(
-                        text = "One-time",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = SubtleInk
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PremiumFeatureCard(
-    feature: PremiumFeature,
-    isUnlocked: Boolean,
-    isHighlighted: Boolean
-) {
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("premium_feature_card_${feature.id}"),
-        shape = RoundedCornerShape(16.dp),
-        color = if (isHighlighted) Color(0xFF18243E) else CardNavy,
-        border = BorderStroke(
-            width = 1.dp,
-            color = when {
-                isHighlighted -> GoldAccent.copy(alpha = 0.7f)
-                isUnlocked -> GoldAccent.copy(alpha = 0.35f)
-                else -> Color(0xFF1E3050)
-            }
-        )
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                .size(48.dp)
+                .clip(CircleShape)
+                .clickable(role = Role.Button, onClick = onBack)
+                .testTag("premium_back_button"),
+            contentAlignment = Alignment.Center
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(38.dp)
                     .clip(CircleShape)
-                    .background(
-                        if (isUnlocked) GoldAccent.copy(alpha = 0.16f)
-                        else CyanAccent.copy(alpha = 0.12f)
-                    ),
+                    .background(palette.topBarControlBg)
+                    .border(1.dp, palette.topBarControlBorder, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = if (isUnlocked) Icons.Default.CheckCircle else Icons.Default.Shield,
-                    contentDescription = null,
-                    tint = if (isUnlocked) GoldAccent else CyanAccent,
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Close",
+                    tint = palette.topBarContent,
                     modifier = Modifier.size(20.dp)
                 )
             }
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Text(
-                    text = feature.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White
-                )
-                Text(
-                    text = feature.shortBenefit,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SubtleInk
-                )
-            }
-
-            PremiumCrownBadge(
-                isLocked = !isUnlocked,
-                compact = true,
-                testTagName = "premium_feature_badge_${feature.id}"
-            )
         }
-    }
-}
 
-@Composable
-private fun PremiumNoticeCard(
-    notice: PremiumStatusNotice,
-    onDismiss: () -> Unit
-) {
-    val (accent, icon) = when (notice.severity) {
-        PremiumNoticeSeverity.SUCCESS -> GoldAccent to Icons.Default.CheckCircle
-        PremiumNoticeSeverity.INFO -> CyanAccent to Icons.Default.Info
-        PremiumNoticeSeverity.WARNING -> Color(0xFFFFB74D) to Icons.Default.Warning
-        PremiumNoticeSeverity.ERROR -> Color(0xFFFF6E6E) to Icons.Default.ErrorOutline
-    }
-
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("premium_status_notice"),
-        shape = RoundedCornerShape(16.dp),
-        color = accent.copy(alpha = 0.12f),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.55f))
-    ) {
+        // Top-right: Theme Switcher + Restore Purchases
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = accent,
+            Box(
                 modifier = Modifier
-                    .padding(top = 2.dp)
-                    .size(20.dp)
-            )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onToggleTheme)
+                    .testTag("premium_theme_toggle_button"),
+                contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = notice.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White
-                )
-                Text(
-                    text = notice.message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFFE0ECF9)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(palette.topBarControlBg)
+                        .border(1.dp, palette.topBarControlBorder, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                        contentDescription = if (isDark) "Switch to Light Mode" else "Switch to Dark Mode",
+                        tint = if (isDark) palette.yellowAccent else palette.topBarContent,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
             }
-            TextButton(onClick = onDismiss) {
-                Text(text = "OK", color = accent, fontWeight = FontWeight.Bold)
+
+            TextButton(
+                onClick = onRestorePurchases,
+                enabled = !isBusy,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("premium_restore_button"),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+            ) {
+                if (isRefreshing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(15.dp),
+                        strokeWidth = 2.dp,
+                        color = palette.topBarContent
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                Text(
+                    text = "Restore Purchases",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.topBarContent
+                )
             }
         }
     }

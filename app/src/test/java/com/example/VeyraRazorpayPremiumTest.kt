@@ -9,8 +9,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollToNode
-import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import com.example.auth.AuthProviderType
 import com.example.auth.AuthUserProfile
@@ -320,80 +319,33 @@ class VeyraRazorpayPremiumTest {
     }
 
     @Test
-    fun veyraPremiumScreen_rendersSeparateMonthlyAndYearlyButtonsAndVerifyDialog() {
+    fun veyraPremiumScreen_rendersEggzyPaywall_defaultsMonthly_updatesDynamicCta_andSwitchesDarkAndLightThemes() {
+        val selectedPlanState = androidx.compose.runtime.mutableStateOf(PremiumUiState().selectedPlan)
+        val themeModeState = androidx.compose.runtime.mutableStateOf(com.example.settings.ThemeMode.DARK)
         val requestedPlans = mutableListOf<PremiumPlanType>()
-        var submittedPaymentId: String? = null
+        var restoreCount = 0
+        var openVerifyCount = 0
 
-        val uiState = PremiumUiState(
-            selectedPlan = PremiumPlanType.YEARLY,
-            pendingConfirmationPlan = null,
-            showVerifyPaymentIdDialog = false,
-            highlightedFeature = PremiumFeature.PRIVATE_STORAGE
-        )
+        // Default selection MUST be Monthly Premium
+        assertEquals(PremiumPlanType.MONTHLY, selectedPlanState.value)
 
         composeRule.setContent {
-            VeyraBrowserTheme {
+            VeyraBrowserTheme(themeMode = themeModeState.value) {
                 VeyraPremiumScreen(
-                    uiState = uiState,
+                    uiState = PremiumUiState(
+                        selectedPlan = selectedPlanState.value,
+                        highlightedFeature = PremiumFeature.PRIVATE_STORAGE
+                    ),
                     signedInUser = testUser,
+                    themeMode = themeModeState.value,
+                    onThemeModeChange = { themeModeState.value = it },
                     onBack = {},
-                    onSelectPlan = {},
+                    onSelectPlan = { selectedPlanState.value = it },
                     onRequestSubscribe = { requestedPlans.add(it) },
                     onConfirmLivePaymentLink = {},
                     onDismissSubscribeConfirmation = {},
-                    onCheckOrRestoreStatus = {},
-                    onOpenVerifyPaymentId = {},
-                    onDismissVerifyPaymentId = {},
-                    onSubmitVerifyPaymentId = { submittedPaymentId = it },
-                    onOpenSignIn = {},
-                    onClearNotice = {}
-                )
-            }
-        }
-
-        composeRule.onNodeWithTag("veyra_premium_screen").assertIsDisplayed()
-
-        // Yearly and Monthly plan cards
-        composeRule.onNodeWithTag("veyra_premium_list")
-            .performScrollToNode(hasTestTag("plan_card_yearly"))
-        composeRule.onNodeWithTag("plan_card_yearly").assertIsDisplayed()
-        composeRule.onNodeWithTag("veyra_premium_list")
-            .performScrollToNode(hasTestTag("plan_card_monthly"))
-        composeRule.onNodeWithTag("plan_card_monthly").assertIsDisplayed()
-
-        // Dedicated Subscribe Yearly button
-        composeRule.onNodeWithTag("veyra_premium_list")
-            .performScrollToNode(hasTestTag("premium_subscribe_yearly_button"))
-        composeRule.onNodeWithText("Subscribe Yearly", substring = true).assertIsDisplayed()
-        composeRule.onNodeWithTag("premium_subscribe_yearly_button").performClick()
-
-        // Dedicated Subscribe Monthly button
-        composeRule.onNodeWithTag("veyra_premium_list")
-            .performScrollToNode(hasTestTag("premium_subscribe_monthly_button"))
-        composeRule.onNodeWithText("Subscribe Monthly", substring = true).assertIsDisplayed()
-        composeRule.onNodeWithTag("premium_subscribe_monthly_button").performClick()
-
-        assertEquals(listOf(PremiumPlanType.YEARLY, PremiumPlanType.MONTHLY), requestedPlans)
-        assertNull(submittedPaymentId)
-    }
-
-    @Test
-    fun veyraPremiumScreen_verifyPaymentIdAndRefreshButtons_invokeCallbacks() {
-        var openVerifyDialogCount = 0
-        var checkStatusCount = 0
-
-        composeRule.setContent {
-            VeyraBrowserTheme {
-                VeyraPremiumScreen(
-                    uiState = PremiumUiState(showVerifyPaymentIdDialog = false),
-                    signedInUser = testUser,
-                    onBack = {},
-                    onSelectPlan = {},
-                    onRequestSubscribe = {},
-                    onConfirmLivePaymentLink = {},
-                    onDismissSubscribeConfirmation = {},
-                    onCheckOrRestoreStatus = { checkStatusCount++ },
-                    onOpenVerifyPaymentId = { openVerifyDialogCount++ },
+                    onCheckOrRestoreStatus = { restoreCount++ },
+                    onOpenVerifyPaymentId = { openVerifyCount++ },
                     onDismissVerifyPaymentId = {},
                     onSubmitVerifyPaymentId = {},
                     onOpenSignIn = {},
@@ -402,15 +354,59 @@ class VeyraRazorpayPremiumTest {
             }
         }
 
-        composeRule.onNodeWithTag("veyra_premium_list")
-            .performScrollToNode(hasTestTag("premium_verify_payment_id_button"))
-        composeRule.onNodeWithTag("premium_verify_payment_id_button").assertIsDisplayed().performClick()
-        assertEquals(1, openVerifyDialogCount)
-
-        composeRule.onNodeWithTag("veyra_premium_list")
-            .performScrollToNode(hasTestTag("premium_restore_button"))
+        // Top controls, crown branding, GO PREMIUM heading, and dark theme active
+        composeRule.onNodeWithTag("veyra_premium_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("premium_bg_dark").assertIsDisplayed()
+        composeRule.onNodeWithTag("premium_back_button").assertIsDisplayed()
         composeRule.onNodeWithTag("premium_restore_button").assertIsDisplayed().performClick()
-        assertEquals(1, checkStatusCount)
+        assertEquals(1, restoreCount)
+        composeRule.onNodeWithTag("premium_crown_branding").assertIsDisplayed()
+        composeRule.onNodeWithTag("premium_heading_go_premium").assertIsDisplayed()
+        composeRule.onNodeWithText("GO PREMIUM").assertIsDisplayed()
+
+        // All 6 real implemented VEYRA Premium benefits
+        listOf(
+            "Ghost Mode Pro",
+            "Permanent AES-256 Encrypted Private Storage",
+            "Private DNS & Ad Blocker",
+            "Advanced Privacy Protection",
+            "Pro Customization",
+            "Premium Browser Experience"
+        ).forEach { featureText ->
+            composeRule.onNodeWithText(featureText).assertIsDisplayed()
+        }
+
+        // Default selection is Monthly -> blue checkmark on Monthly, CTA says "Subscribe Monthly"
+        composeRule.onNodeWithTag("plan_card_monthly").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("plan_card_monthly_selected_check", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("premium_best_value_badge", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("premium_subscribe_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Subscribe Monthly").assertIsDisplayed()
+        composeRule.onNodeWithTag("premium_subscribe_button").performClick()
+
+        // Switch to Yearly -> blue checkmark moves to Yearly, CTA updates to "Subscribe Yearly"
+        composeRule.onNodeWithTag("plan_card_yearly").performScrollTo().performClick()
+        assertEquals(PremiumPlanType.YEARLY, selectedPlanState.value)
+        composeRule.onNodeWithTag("plan_card_yearly_selected_check", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Subscribe Yearly").assertIsDisplayed()
+        composeRule.onNodeWithTag("premium_subscribe_button").performScrollTo().performClick()
+
+        assertEquals(listOf(PremiumPlanType.MONTHLY, PremiumPlanType.YEARLY), requestedPlans)
+
+        // Verify Payment ID secondary action + bottom terms
+        composeRule.onNodeWithTag("premium_verify_payment_id_button").performScrollTo().performClick()
+        assertEquals(1, openVerifyCount)
+        composeRule.onNodeWithTag("premium_subscription_terms").performScrollTo().assertIsDisplayed()
+
+        // Switch Dark -> Light theme via theme toggle button and verify full screen switches
+        composeRule.onNodeWithTag("premium_theme_toggle_button").performClick()
+        assertEquals(com.example.settings.ThemeMode.LIGHT, themeModeState.value)
+        composeRule.onNodeWithTag("premium_bg_light").assertIsDisplayed()
+
+        // Switch Light -> Dark theme
+        composeRule.onNodeWithTag("premium_theme_toggle_button").performClick()
+        assertEquals(com.example.settings.ThemeMode.DARK, themeModeState.value)
+        composeRule.onNodeWithTag("premium_bg_dark").assertIsDisplayed()
     }
 
     @Test

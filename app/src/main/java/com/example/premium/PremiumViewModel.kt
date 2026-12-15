@@ -219,8 +219,11 @@ class PremiumViewModel(
                 when (val initResult = apiClient.initiatePaymentLink(idToken, plan)) {
                     is PaymentsApiResult.Success -> {
                         val data = initResult.data
-                        val safeUrl = if (PremiumBillingConfig.isTrustedRazorpayPaymentLinkUrl(data.paymentLinkUrl)) {
-                            data.paymentLinkUrl
+                        val safeUrl = if (
+                            data.paymentLinkUrl.trim() == plan.paymentLinkUrl &&
+                            PremiumBillingConfig.isTrustedRazorpayPaymentLinkUrl(data.paymentLinkUrl)
+                        ) {
+                            data.paymentLinkUrl.trim()
                         } else {
                             plan.paymentLinkUrl
                         }

@@ -1609,6 +1609,8 @@ private fun VeyraBrowserApp(
                                 VeyraPremiumScreen(
                                     uiState = premiumUiState,
                                     signedInUser = signedInUser,
+                                    themeMode = preferences.themeMode,
+                                    onThemeModeChange = { mode -> viewModel.updateThemeMode(mode) },
                                     onBack = { viewModel.returnToMainView() },
                                     onSelectPlan = { plan -> premiumViewModel.selectPlan(plan) },
                                     onRequestSubscribe = { plan ->
