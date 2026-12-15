@@ -4,18 +4,22 @@ import android.content.Context
 
 /**
  * Lightweight UID-bound cache of the last SERVER-VERIFIED entitlement snapshot.
+ * Reuses the existing `veyra_premium_entitlement_cache` store (no duplicate database tables).
  *
  * Security rules:
  * - Only persists snapshots where [PremiumEntitlementSnapshot.verifiedByServer] is true (or explicit
- *   expired/cancelled/halted server states).
+ *   expired/cancelled server states).
  * - Always bound to a specific Firebase UID; switching accounts or signing out clears cached state.
- * - Never treated as authoritative over live backend responses; refreshed on sign-in and manual check.
+ * - Automatically expires cached entitlements when [PremiumEntitlementSnapshot.currentPeriodEndEpochMs]
+ *   has passed.
+ * - Never treated as authoritative over live backend responses; refreshed on sign-in, return from
+ *   payment link, and manual status checks.
  */
 class PremiumEntitlementStore(context: Context) {
 
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun loadForUid(firebaseUid: String?): PremiumEntitlementSnapshot {
+    fun loadForUid(firebaseUid: String?, nowEpochMs: Long = System.currentTimeMillis()): PremiumEntitlementSnapshot {
         val uid = firebaseUid?.trim().orEmpty()
         if (uid.isEmpty()) return PremiumEntitlementSnapshot()
 
@@ -27,24 +31,25 @@ class PremiumEntitlementStore(context: Context) {
         val status = runCatching { SubscriptionEntitlementStatus.valueOf(statusName ?: "") }
             .getOrDefault(SubscriptionEntitlementStatus.FREE)
         val plan = PremiumPlanType.fromRaw(prefs.getString(KEY_PLAN, null))
-        val subId = prefs.getString(KEY_SUBSCRIPTION_ID, null)
+        val paymentId = prefs.getString(KEY_LAST_PAYMENT_ID, null)
+            ?: prefs.getString(KEY_LEGACY_SUBSCRIPTION_ID, null)
         val rawStatus = prefs.getString(KEY_RAW_STATUS, null)
+        val activatedAt = prefs.getLong(KEY_ACTIVATED_AT_MS, -1L).takeIf { it > 0L }
         val periodEnd = prefs.getLong(KEY_PERIOD_END_MS, -1L).takeIf { it > 0L }
-        val hasAutoRenew = prefs.contains(KEY_AUTO_RENEW)
-        val autoRenew = if (hasAutoRenew) prefs.getBoolean(KEY_AUTO_RENEW, false) else null
         val syncedAt = prefs.getLong(KEY_LAST_SYNCED_MS, -1L).takeIf { it > 0L }
 
         return PremiumEntitlementSnapshot(
             firebaseUid = uid,
             status = status,
             activePlan = plan,
-            subscriptionId = subId,
+            lastPaymentId = paymentId,
             razorpayStatusRaw = rawStatus,
+            activatedAtEpochMs = activatedAt,
             currentPeriodEndEpochMs = periodEnd,
-            autoRenewEnabled = autoRenew,
+            autoRenewEnabled = false,
             verifiedByServer = verified,
             lastSyncedAtEpochMs = syncedAt
-        ).normalizedForCurrentTime()
+        ).normalizedForCurrentTime(nowEpochMs)
     }
 
     fun saveVerifiedSnapshot(snapshot: PremiumEntitlementSnapshot) {
@@ -53,28 +58,31 @@ class PremiumEntitlementStore(context: Context) {
             clear()
             return
         }
-        // Defense in depth: never persist an unverified ACTIVE entitlement
-        val safeSnapshot = if (snapshot.status == SubscriptionEntitlementStatus.ACTIVE && !snapshot.verifiedByServer) {
-            snapshot.copy(status = SubscriptionEntitlementStatus.PENDING_VERIFICATION)
+        // Defense in depth: never persist an unverified ACTIVE entitlement or an ACTIVE entitlement without expiry
+        val safeSnapshot = if (
+            snapshot.status == SubscriptionEntitlementStatus.ACTIVE &&
+            (!snapshot.verifiedByServer || snapshot.currentPeriodEndEpochMs == null)
+        ) {
+            snapshot.copy(
+                status = SubscriptionEntitlementStatus.PENDING_VERIFICATION,
+                verifiedByServer = false
+            )
         } else {
-            snapshot
+            snapshot.normalizedForCurrentTime()
         }
-        val editor = prefs.edit()
+
+        prefs.edit()
             .putString(KEY_UID, uid)
             .putBoolean(KEY_VERIFIED, safeSnapshot.verifiedByServer)
             .putString(KEY_STATUS, safeSnapshot.status.name)
             .putString(KEY_PLAN, safeSnapshot.activePlan?.apiValue)
-            .putString(KEY_SUBSCRIPTION_ID, safeSnapshot.subscriptionId)
+            .putString(KEY_LAST_PAYMENT_ID, safeSnapshot.lastPaymentId)
             .putString(KEY_RAW_STATUS, safeSnapshot.razorpayStatusRaw)
+            .putLong(KEY_ACTIVATED_AT_MS, safeSnapshot.activatedAtEpochMs ?: -1L)
             .putLong(KEY_PERIOD_END_MS, safeSnapshot.currentPeriodEndEpochMs ?: -1L)
+            .putBoolean(KEY_AUTO_RENEW, false)
             .putLong(KEY_LAST_SYNCED_MS, safeSnapshot.lastSyncedAtEpochMs ?: System.currentTimeMillis())
-
-        if (safeSnapshot.autoRenewEnabled != null) {
-            editor.putBoolean(KEY_AUTO_RENEW, safeSnapshot.autoRenewEnabled)
-        } else {
-            editor.remove(KEY_AUTO_RENEW)
-        }
-        editor.apply()
+            .apply()
     }
 
     fun clear() {
@@ -87,8 +95,10 @@ class PremiumEntitlementStore(context: Context) {
         private const val KEY_VERIFIED = "verified_by_server"
         private const val KEY_STATUS = "status"
         private const val KEY_PLAN = "plan"
-        private const val KEY_SUBSCRIPTION_ID = "subscription_id"
+        private const val KEY_LAST_PAYMENT_ID = "last_payment_id"
+        private const val KEY_LEGACY_SUBSCRIPTION_ID = "subscription_id"
         private const val KEY_RAW_STATUS = "raw_status"
+        private const val KEY_ACTIVATED_AT_MS = "activated_at_ms"
         private const val KEY_PERIOD_END_MS = "period_end_ms"
         private const val KEY_AUTO_RENEW = "auto_renew"
         private const val KEY_LAST_SYNCED_MS = "last_synced_ms"

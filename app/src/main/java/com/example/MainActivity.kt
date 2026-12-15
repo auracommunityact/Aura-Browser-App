@@ -113,16 +113,15 @@ import com.example.ui.settings.VeyraWebsitePermissionsDestinationHost
 import com.example.ui.splash.VeyraSplashScreen
 import com.example.ui.tabs.TabManagerScreen
 import com.example.ui.theme.VeyraBrowserTheme
-import com.razorpay.PaymentData
-import com.razorpay.PaymentResultWithDataListener
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-class MainActivity : FragmentActivity(), PaymentResultWithDataListener {
+class MainActivity : FragmentActivity() {
 
     private var activeViewModel: BrowserViewModel? = null
     private var activePremiumViewModel: PremiumViewModel? = null
+    private var activeSignedInUser: com.example.auth.AuthUserProfile? = null
     private val pcModeActivationManager = PcModeActivationManager()
     private var pcModeHardwareKeyHandler: ((KeyEvent) -> Boolean)? = null
     private var mobileHardwareKeyHandler: ((KeyEvent) -> Boolean)? = null
@@ -166,7 +165,6 @@ class MainActivity : FragmentActivity(), PaymentResultWithDataListener {
         GeckoRuntimeProvider.webAuthnActivityDelegate.bindActivity(this, bridgeLauncher)
         GeckoRuntimeProvider.ensureActivityDelegateAttached()
 
-        RazorpayCheckoutLauncher.preloadSafely(this)
         handleIncomingIntent(intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
@@ -217,6 +215,7 @@ class MainActivity : FragmentActivity(), PaymentResultWithDataListener {
                 onConsumePrivateStorageUnlock = { pendingOpenPrivateStorageUnlock.value = false },
                 onBindViewModel = { vm -> activeViewModel = vm },
                 onBindPremiumViewModel = { vm -> activePremiumViewModel = vm },
+                onBindSignedInUser = { user -> activeSignedInUser = user },
                 onRegisterPcHardwareKeyHandler = { handler -> pcModeHardwareKeyHandler = handler },
                 onRegisterMobileHardwareKeyHandler = { handler -> mobileHardwareKeyHandler = handler },
                 onApplyPcModeWindowState = { enabled -> applyPcModeSystemWindowState(enabled) }
@@ -372,6 +371,8 @@ class MainActivity : FragmentActivity(), PaymentResultWithDataListener {
         activeViewModel?.tabManager?.onResume()
         activeViewModel?.refreshAndroidPermissionStatus()
         activeViewModel?.refreshApkInstallPermissionState()
+        activePremiumViewModel?.checkAutomaticExpiry()
+        activePremiumViewModel?.onReturnedFromPaymentLink(activeSignedInUser)
     }
 
     override fun onDestroy() {
@@ -409,25 +410,6 @@ class MainActivity : FragmentActivity(), PaymentResultWithDataListener {
         return if (scheme == "http" || scheme == "https") data.toString() else null
     }
 
-    override fun onPaymentSuccess(razorpayPaymentId: String?, paymentData: PaymentData?) {
-        val premiumVm = activePremiumViewModel ?: return
-        val callback = RazorpayCheckoutLauncher.parseSuccessCallback(
-            razorpayPaymentId = razorpayPaymentId,
-            paymentData = paymentData,
-            expectedSubscriptionId = premiumVm.currentExpectedCheckoutSubscriptionId()
-        )
-        premiumVm.handleRazorpayCallback(callback)
-    }
-
-    override fun onPaymentError(code: Int, response: String?, paymentData: PaymentData?) {
-        val premiumVm = activePremiumViewModel ?: return
-        val callback = RazorpayCheckoutLauncher.parseErrorCallback(
-            code = code,
-            rawResponse = response
-        )
-        premiumVm.handleRazorpayCallback(callback)
-    }
-
     companion object {
         internal const val PREFS_FIRST_LAUNCH = "veyra_first_launch_prefs"
         internal const val KEY_FIRST_LAUNCH_PROMPTS_SHOWN = "first_launch_prompts_shown"
@@ -451,6 +433,7 @@ private fun VeyraBrowserApp(
     onConsumePrivateStorageUnlock: () -> Unit,
     onBindViewModel: (BrowserViewModel?) -> Unit,
     onBindPremiumViewModel: (PremiumViewModel?) -> Unit,
+    onBindSignedInUser: (com.example.auth.AuthUserProfile?) -> Unit,
     onRegisterPcHardwareKeyHandler: (((KeyEvent) -> Boolean)?) -> Unit,
     onRegisterMobileHardwareKeyHandler: (((KeyEvent) -> Boolean)?) -> Unit,
     onApplyPcModeWindowState: (Boolean) -> Unit
@@ -528,22 +511,23 @@ private fun VeyraBrowserApp(
     val premiumUiState by premiumViewModel.uiState.collectAsStateWithLifecycle()
 
     LaunchedEffect(signedInUser?.uid) {
+        onBindSignedInUser(signedInUser)
         premiumViewModel.syncForUser(signedInUser)
     }
 
-    LaunchedEffect(premiumUiState.pendingCheckoutLaunch) {
-        val launchRequest = premiumUiState.pendingCheckoutLaunch ?: return@LaunchedEffect
-        premiumViewModel.consumePendingCheckoutLaunch()
+    LaunchedEffect(premiumUiState.pendingPaymentLinkLaunch) {
+        val launchRequest = premiumUiState.pendingPaymentLinkLaunch ?: return@LaunchedEffect
+        premiumViewModel.consumePendingPaymentLinkLaunch()
         val activity = PcModeActivationManager.findValidHostActivity(context)
         if (activity == null) {
-            premiumViewModel.onCheckoutLaunchFailed(
-                "Unable to open Razorpay Checkout because no active screen context was found."
+            premiumViewModel.onPaymentLinkLaunchFailed(
+                "Unable to open Razorpay Payment Link because no active screen context was found."
             )
             return@LaunchedEffect
         }
-        RazorpayCheckoutLauncher.openCheckout(activity, launchRequest).onFailure { err ->
-            premiumViewModel.onCheckoutLaunchFailed(
-                err.message ?: "Unable to launch Razorpay Checkout."
+        RazorpayCheckoutLauncher.openPaymentLink(activity, launchRequest).onFailure { err ->
+            premiumViewModel.onPaymentLinkLaunchFailed(
+                err.message ?: "Unable to open Razorpay Payment Link."
             )
         }
     }
@@ -1630,17 +1614,26 @@ private fun VeyraBrowserApp(
                                     onRequestSubscribe = { plan ->
                                         premiumViewModel.requestSubscribeConfirmation(plan, signedInUser)
                                     },
-                                    onConfirmLiveSubscribe = {
-                                        premiumViewModel.confirmAndCreateLiveSubscription(signedInUser)
+                                    onConfirmLivePaymentLink = {
+                                        premiumViewModel.confirmAndOpenPaymentLink(signedInUser)
                                     },
                                     onDismissSubscribeConfirmation = {
-                                        premiumViewModel.dismissCheckoutConfirmation()
+                                        premiumViewModel.dismissPaymentConfirmation()
                                     },
                                     onCheckOrRestoreStatus = {
-                                        premiumViewModel.refreshSubscriptionAndPlans(
+                                        premiumViewModel.refreshPremiumStatusAndPlans(
                                             user = signedInUser,
                                             userInitiated = true
                                         )
+                                    },
+                                    onOpenVerifyPaymentId = {
+                                        premiumViewModel.openVerifyPaymentIdDialog()
+                                    },
+                                    onDismissVerifyPaymentId = {
+                                        premiumViewModel.dismissVerifyPaymentIdDialog()
+                                    },
+                                    onSubmitVerifyPaymentId = { paymentId ->
+                                        premiumViewModel.verifyPaymentIdOnServer(paymentId, signedInUser)
                                     },
                                     onOpenSignIn = {
                                         authViewModel.clearFormError()

@@ -27,10 +27,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
@@ -45,6 +47,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -52,7 +56,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -93,9 +100,12 @@ fun VeyraPremiumScreen(
     onBack: () -> Unit,
     onSelectPlan: (PremiumPlanType) -> Unit,
     onRequestSubscribe: (PremiumPlanType) -> Unit,
-    onConfirmLiveSubscribe: () -> Unit,
+    onConfirmLivePaymentLink: () -> Unit,
     onDismissSubscribeConfirmation: () -> Unit,
     onCheckOrRestoreStatus: () -> Unit,
+    onOpenVerifyPaymentId: () -> Unit,
+    onDismissVerifyPaymentId: () -> Unit,
+    onSubmitVerifyPaymentId: (String) -> Unit,
     onOpenSignIn: () -> Unit,
     onClearNotice: () -> Unit
 ) {
@@ -107,6 +117,11 @@ fun VeyraPremiumScreen(
     val yearlyPricing = uiState.plans[PremiumPlanType.YEARLY] ?: TrustedPlanPricing(PremiumPlanType.YEARLY)
     val selectedPricing = uiState.plans[selectedPlan] ?: TrustedPlanPricing(selectedPlan)
 
+    val formattedActivatedAt = remember(uiState.entitlement.activatedAtEpochMs) {
+        uiState.entitlement.activatedAtEpochMs?.let { epochMs ->
+            DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(epochMs))
+        }
+    }
     val formattedExpiry = remember(uiState.entitlement.currentPeriodEndEpochMs) {
         uiState.entitlement.currentPeriodEndEpochMs?.let { epochMs ->
             DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(epochMs))
@@ -163,7 +178,7 @@ fun VeyraPremiumScreen(
                         } else {
                             Icon(
                                 imageVector = Icons.Default.Refresh,
-                                contentDescription = "Check subscription status",
+                                contentDescription = "Check premium status",
                                 tint = CyanAccent
                             )
                         }
@@ -199,7 +214,7 @@ fun VeyraPremiumScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // 1. Futuristic Hero Header
+                // 1. Futuristic Hero Header (preserved design)
                 item {
                     PremiumHeroBanner(
                         isActive = isActive,
@@ -210,7 +225,7 @@ fun VeyraPremiumScreen(
                     )
                 }
 
-                // 2. Highlighted locked feature context banner (when user tapped a locked feature)
+                // 2. Highlighted locked feature context banner
                 if (uiState.highlightedFeature != null && !isActive) {
                     item {
                         Surface(
@@ -262,13 +277,14 @@ fun VeyraPremiumScreen(
                     }
                 }
 
-                // 4. Current Subscription Status Details (when signed in)
+                // 4. Current Premium Status Details (when signed in)
                 if (signedInUser != null) {
                     item {
                         SubscriptionStatusCard(
                             status = uiState.entitlement.status,
                             activePlan = uiState.entitlement.activePlan,
-                            subscriptionId = uiState.entitlement.subscriptionId,
+                            lastPaymentId = uiState.entitlement.lastPaymentId,
+                            formattedActivatedAt = formattedActivatedAt,
                             formattedExpiry = formattedExpiry,
                             verifiedByServer = uiState.entitlement.verifiedByServer,
                             accountEmail = signedInUser.email
@@ -276,7 +292,7 @@ fun VeyraPremiumScreen(
                     }
                 }
 
-                // 5. Subscription Plans Section (Monthly & Yearly)
+                // 5. Manual Renewal Plans Section (Monthly 30 Days & Yearly 365 Days)
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
@@ -296,7 +312,7 @@ fun VeyraPremiumScreen(
                                 border = BorderStroke(1.dp, CyanAccent.copy(alpha = 0.45f))
                             ) {
                                 Text(
-                                    text = "RAZORPAY LIVE",
+                                    text = "MANUAL RENEWAL",
                                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
@@ -307,26 +323,35 @@ fun VeyraPremiumScreen(
                         }
 
                         PlanSelectionCard(
+                            pricing = monthlyPricing,
+                            selected = selectedPlan == PremiumPlanType.MONTHLY,
+                            isCurrentActivePlan = isActive && uiState.entitlement.activePlan == PremiumPlanType.MONTHLY,
+                            badgeLabel = "30 DAYS",
+                            onClick = { onSelectPlan(PremiumPlanType.MONTHLY) },
+                            testTagName = "plan_card_monthly"
+                        )
+
+                        PlanSelectionCard(
                             pricing = yearlyPricing,
                             selected = selectedPlan == PremiumPlanType.YEARLY,
                             isCurrentActivePlan = isActive && uiState.entitlement.activePlan == PremiumPlanType.YEARLY,
-                            badgeLabel = "ANNUAL",
+                            badgeLabel = "365 DAYS",
                             onClick = { onSelectPlan(PremiumPlanType.YEARLY) },
                             testTagName = "plan_card_yearly"
                         )
 
-                        PlanSelectionCard(
-                            pricing = monthlyPricing,
-                            selected = selectedPlan == PremiumPlanType.MONTHLY,
-                            isCurrentActivePlan = isActive && uiState.entitlement.activePlan == PremiumPlanType.MONTHLY,
-                            badgeLabel = "FLEXIBLE",
-                            onClick = { onSelectPlan(PremiumPlanType.MONTHLY) },
-                            testTagName = "plan_card_monthly"
-                        )
+                        if (isActive) {
+                            Text(
+                                text = "Renewing early automatically extends your existing expiry date by 30 or 365 days once verified.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = GoldSoft,
+                                modifier = Modifier.padding(horizontal = 4.dp)
+                            )
+                        }
                     }
                 }
 
-                // 6. Primary Subscribe / Sign-In Action & Restore/Check Button
+                // 6. Separate Subscribe Monthly & Subscribe Yearly Buttons + Verification Controls
                 item {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
@@ -346,21 +371,63 @@ fun VeyraPremiumScreen(
                                 )
                             ) {
                                 Text(
-                                    text = "Sign In with Google to Subscribe",
+                                    text = "Sign In with Google to Purchase Premium",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.ExtraBold
                                 )
                             }
                         } else {
-                            val isAlreadyOnSelectedPlan =
-                                isActive && uiState.entitlement.activePlan == selectedPlan
+                            // Separate Subscribe Monthly Button (https://rzp.io/rzp/r4S9hTKY)
                             Button(
-                                onClick = { onRequestSubscribe(selectedPlan) },
-                                enabled = !uiState.isBusy && !isAlreadyOnSelectedPlan,
+                                onClick = { onRequestSubscribe(PremiumPlanType.MONTHLY) },
+                                enabled = !uiState.isBusy,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 52.dp)
+                                    .testTag("premium_subscribe_monthly_button"),
+                                shape = RoundedCornerShape(16.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = CyanAccent,
+                                    contentColor = Color(0xFF041322),
+                                    disabledContainerColor = CyanAccent.copy(alpha = 0.35f),
+                                    disabledContentColor = Color(0xFF041322).copy(alpha = 0.7f)
+                                )
+                            ) {
+                                if (uiState.isInitiatingPaymentLink && uiState.selectedPlan == PremiumPlanType.MONTHLY) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Color(0xFF041322)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = "Opening Monthly Payment Link...",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                } else {
+                                    Text(
+                                        text = "👑 Subscribe Monthly",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+
+                            // Separate Subscribe Yearly Button (https://rzp.io/rzp/dQdoEXA)
+                            Button(
+                                onClick = { onRequestSubscribe(PremiumPlanType.YEARLY) },
+                                enabled = !uiState.isBusy,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 54.dp)
-                                    .testTag("premium_subscribe_button"),
+                                    .testTag("premium_subscribe_yearly_button"),
                                 shape = RoundedCornerShape(16.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = GoldAccent,
@@ -369,7 +436,7 @@ fun VeyraPremiumScreen(
                                     disabledContentColor = Color(0xFF141106).copy(alpha = 0.7f)
                                 )
                             ) {
-                                if (uiState.isCreatingSubscription || uiState.isVerifyingPayment) {
+                                if (uiState.isInitiatingPaymentLink && uiState.selectedPlan == PremiumPlanType.YEARLY) {
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(18.dp),
                                         strokeWidth = 2.dp,
@@ -377,22 +444,21 @@ fun VeyraPremiumScreen(
                                     )
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Text(
-                                        text = if (uiState.isVerifyingPayment) {
-                                            "Verifying Payment on Server..."
-                                        } else {
-                                            "Creating LIVE Subscription..."
-                                        },
+                                        text = "Opening Yearly Payment Link...",
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold
                                     )
                                 } else {
                                     Text(
-                                        text = when {
-                                            isAlreadyOnSelectedPlan -> "👑 ${selectedPlan.displayTitle} Plan Active"
-                                            else -> "👑 Subscribe ${selectedPlan.displayTitle}"
-                                        },
+                                        text = "👑 Subscribe Yearly",
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.ExtraBold
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
                                     )
                                 }
                             }
@@ -418,10 +484,52 @@ fun VeyraPremiumScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Restore / Check Subscription Status",
+                                text = "Check / Restore Premium Status",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold
                             )
+                        }
+
+                        if (signedInUser != null) {
+                            OutlinedButton(
+                                onClick = onOpenVerifyPaymentId,
+                                enabled = !uiState.isBusy,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("premium_verify_payment_id_button"),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, GoldAccent.copy(alpha = 0.45f)),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = GoldSoft
+                                )
+                            ) {
+                                if (uiState.isVerifyingPayment) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = GoldSoft
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Verifying Payment ID...",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.ReceiptLong,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Verify with Razorpay Payment ID",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -468,14 +576,14 @@ fun VeyraPremiumScreen(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(
-                                    text = "Server-Verified Billing & Free Core Guarantee",
+                                    text = "Manual Renewal & Server-Verified Activation",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White
                                 )
                             }
                             Text(
-                                text = "Core browsing, tabs, search, bookmarks, downloads, history, settings, basic Incognito browsing, and Google Sign-In always stay free. Premium unlocks only after cryptographic server verification by ${PremiumBillingConfig.PUBLISHER_NAME}.",
+                                text = "Both Monthly (30 days) and Yearly (365 days) plans are one-time manual renewals with no automatic recurring charges. Returning from Razorpay never unlocks Premium on its own — access activates strictly after backend Razorpay API and signed webhook verification by ${PremiumBillingConfig.PUBLISHER_NAME}.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SubtleInk
                             )
@@ -483,7 +591,7 @@ fun VeyraPremiumScreen(
                                 !uiState.backendReadiness.statusEndpointAvailable
                             ) {
                                 Text(
-                                    text = "Backend sync notice: Waiting for server verification/status endpoints on Cloudflare Workers before paid entitlements can activate.",
+                                    text = "Backend sync notice: Deploy the updated Cloudflare Worker payment-link & webhook routes so verified entitlements can sync live.",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = GoldSoft
                                 )
@@ -499,10 +607,14 @@ fun VeyraPremiumScreen(
         }
     }
 
-    // Explicit LIVE Payment Confirmation Dialog — prevents accidental LIVE charges
+    // Explicit LIVE Payment Link Confirmation Dialog
     val confirmationPlan = uiState.pendingConfirmationPlan
     if (confirmationPlan != null) {
         val confirmPricing = uiState.plans[confirmationPlan] ?: selectedPricing
+        val projectedExpiryLabel = remember(confirmationPlan, uiState.entitlement) {
+            val projectedMs = uiState.entitlement.projectedExpiryAfterRenewal(confirmationPlan)
+            DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(projectedMs))
+        }
         AlertDialog(
             onDismissRequest = onDismissSubscribeConfirmation,
             modifier = Modifier.testTag("premium_live_confirm_dialog"),
@@ -516,7 +628,7 @@ fun VeyraPremiumScreen(
                 ) {
                     Text(text = "👑", fontSize = 18.sp)
                     Text(
-                        text = "Confirm LIVE Subscription",
+                        text = if (isActive) "Confirm Early Renewal" else "Confirm ${confirmationPlan.displayTitle}",
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -524,7 +636,7 @@ fun VeyraPremiumScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "You are about to open Razorpay LIVE Checkout for VEYRA Premium (${confirmationPlan.displayTitle})."
+                        text = "You are about to open the official Razorpay Payment Link for VEYRA ${confirmationPlan.displayTitle}."
                     )
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -538,15 +650,20 @@ fun VeyraPremiumScreen(
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
-                                text = "Plan: ${confirmationPlan.displayTitle} (${confirmationPlan.billingCycleSummary})",
+                                text = "Plan: ${confirmationPlan.displayTitle} (${confirmationPlan.validityDays} days)",
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = Color.White
                             )
                             Text(
-                                text = "Plan ID: ${confirmPricing.razorpayPlanId}",
+                                text = "Billing: Manual renewal only • No automatic recurring billing",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = CyanAccent
+                            )
+                            Text(
+                                text = "Payment Link: ${confirmPricing.paymentLinkUrl}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SubtleInk
                             )
                             confirmPricing.formattedPrice?.let { trustedPrice ->
                                 Text(
@@ -555,22 +672,26 @@ fun VeyraPremiumScreen(
                                     fontWeight = FontWeight.Bold,
                                     color = GoldSoft
                                 )
-                            } ?: Text(
-                                text = "Final recurring price is shown directly inside Razorpay LIVE Checkout.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = SubtleInk
-                            )
+                            }
+                            if (isActive) {
+                                Text(
+                                    text = "Early Renewal: Extends your active expiry to $projectedExpiryLabel once verified.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = GoldSoft
+                                )
+                            }
                             signedInUser?.email?.takeIf { it.isNotBlank() }?.let { email ->
                                 Text(
-                                    text = "Account: $email",
+                                    text = "Account Email: $email",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = SubtleInk
+                                    color = Color(0xFFD5E4F7)
                                 )
                             }
                         }
                     }
                     Text(
-                        text = "Access activates once our server verifies Razorpay's signed payment confirmation.",
+                        text = "Important: Enter your same Google account email on Razorpay. Premium activates strictly after our backend verifies your payment via Razorpay APIs and webhooks.",
                         style = MaterialTheme.typography.labelSmall,
                         color = SubtleInk
                     )
@@ -578,7 +699,7 @@ fun VeyraPremiumScreen(
             },
             confirmButton = {
                 Button(
-                    onClick = onConfirmLiveSubscribe,
+                    onClick = onConfirmLivePaymentLink,
                     modifier = Modifier.testTag("premium_confirm_live_checkout_button"),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = GoldAccent,
@@ -586,7 +707,7 @@ fun VeyraPremiumScreen(
                     )
                 ) {
                     Text(
-                        text = "Continue to LIVE Checkout",
+                        text = "Open Razorpay Payment Link",
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -595,6 +716,71 @@ fun VeyraPremiumScreen(
                 TextButton(
                     onClick = onDismissSubscribeConfirmation,
                     modifier = Modifier.testTag("premium_cancel_confirm_button")
+                ) {
+                    Text(text = "Cancel", color = CyanAccent)
+                }
+            }
+        )
+    }
+
+    // Optional Backend Payment ID Verification Dialog (`pay_...`)
+    if (uiState.showVerifyPaymentIdDialog) {
+        var paymentIdInput by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = onDismissVerifyPaymentId,
+            modifier = Modifier.testTag("premium_verify_payment_id_dialog"),
+            containerColor = CardNavyElevated,
+            titleContentColor = Color.White,
+            textContentColor = Color(0xFFD5E2F2),
+            title = {
+                Text(
+                    text = "Verify Razorpay Payment ID",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Completed payment on Razorpay? Enter your Razorpay Payment ID (starts with pay_) from your payment receipt so VEYRA servers can verify it directly via Razorpay APIs.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = paymentIdInput,
+                        onValueChange = { paymentIdInput = it },
+                        singleLine = true,
+                        label = { Text("Razorpay Payment ID") },
+                        placeholder = { Text("pay_...") },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("premium_payment_id_input"),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = CyanAccent,
+                            unfocusedBorderColor = Color(0xFF2B436E),
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedLabelColor = CyanAccent,
+                            unfocusedLabelColor = SubtleInk
+                        )
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { onSubmitVerifyPaymentId(paymentIdInput) },
+                    enabled = paymentIdInput.trim().isNotEmpty(),
+                    modifier = Modifier.testTag("premium_submit_payment_id_button"),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = GoldAccent,
+                        contentColor = Color(0xFF141106)
+                    )
+                ) {
+                    Text(text = "Verify on Server", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = onDismissVerifyPaymentId,
+                    modifier = Modifier.testTag("premium_cancel_verify_payment_id_button")
                 ) {
                     Text(text = "Cancel", color = CyanAccent)
                 }
@@ -666,8 +852,8 @@ private fun PremiumHeroBanner(
             Text(
                 text = if (isActive) {
                     val planSummary = activePlan?.displayTitle ?: "Premium"
-                    val expirySuffix = formattedExpiry?.let { " • Renews/Valid through $it" } ?: ""
-                    "Your verified $planSummary plan is active$expirySuffix."
+                    val expirySuffix = formattedExpiry?.let { " • Valid until $it (manual renewal)" } ?: ""
+                    "Your verified $planSummary is active$expirySuffix."
                 } else {
                     "Unlock next-generation privacy with Ghost Mode Pro, permanent AES-256 Encrypted Private Storage, Private DNS & Ad Blocker, and Pro customization."
                 },
@@ -709,7 +895,8 @@ private fun PremiumHeroBanner(
 private fun SubscriptionStatusCard(
     status: SubscriptionEntitlementStatus,
     activePlan: PremiumPlanType?,
-    subscriptionId: String?,
+    lastPaymentId: String?,
+    formattedActivatedAt: String?,
     formattedExpiry: String?,
     verifiedByServer: Boolean,
     accountEmail: String
@@ -732,7 +919,7 @@ private fun SubscriptionStatusCard(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "Subscription Status",
+                    text = "Premium Status",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = Color.White
@@ -759,28 +946,35 @@ private fun SubscriptionStatusCard(
             }
             activePlan?.let { plan ->
                 Text(
-                    text = "Plan: ${plan.displayTitle} (${plan.razorpayPlanId})",
+                    text = "Plan: ${plan.displayTitle} (${plan.validityDays} days • Manual renewal)",
                     style = MaterialTheme.typography.bodySmall,
                     color = Color(0xFFD5E4F7)
                 )
             }
+            if (formattedActivatedAt != null) {
+                Text(
+                    text = "Activated On: $formattedActivatedAt",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SubtleInk
+                )
+            }
             if (formattedExpiry != null) {
                 Text(
-                    text = "Renewal / Expiry Date: $formattedExpiry",
+                    text = "Expires On: $formattedExpiry",
                     style = MaterialTheme.typography.bodySmall,
                     color = GoldSoft
                 )
             }
-            if (!subscriptionId.isNullOrBlank()) {
+            if (!lastPaymentId.isNullOrBlank()) {
                 Text(
-                    text = "Subscription ID: $subscriptionId",
+                    text = "Verified Payment ID: $lastPaymentId",
                     style = MaterialTheme.typography.labelSmall,
                     color = SubtleInk
                 )
             }
             Text(
                 text = if (verifiedByServer) {
-                    "Verified cryptographically by VEYRA Payments Server"
+                    "Verified by VEYRA Payments Server • No automatic recurring billing"
                 } else {
                     "Not yet server-verified for active Premium access"
                 },
@@ -851,7 +1045,7 @@ private fun PlanSelectionCard(
                         }
                     ) {
                         Text(
-                            text = if (isCurrentActivePlan) "CURRENT" else badgeLabel,
+                            text = if (isCurrentActivePlan) "ACTIVE" else badgeLabel,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
@@ -866,9 +1060,11 @@ private fun PlanSelectionCard(
                     color = SubtleInk
                 )
                 Text(
-                    text = "Plan ID: ${pricing.razorpayPlanId}",
+                    text = "Razorpay Link: ${pricing.paymentLinkUrl}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF7FA2CC)
+                    color = Color(0xFF7FA2CC),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -890,13 +1086,13 @@ private fun PlanSelectionCard(
                     )
                 } else {
                     Text(
-                        text = "Live Price",
+                        text = "${pricing.validityDays} Days",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
                         color = GoldSoft
                     )
                     Text(
-                        text = "in Checkout",
+                        text = "One-time",
                         style = MaterialTheme.typography.labelSmall,
                         color = SubtleInk
                     )

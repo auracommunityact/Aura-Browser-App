@@ -1,87 +1,99 @@
 package com.example.premium
 
-import com.example.BuildConfig
 import java.text.NumberFormat
 import java.util.Currency
 import java.util.Locale
 
 /**
- * Trusted configuration for VEYRA Browser LIVE Razorpay Subscriptions backed by Cloudflare Workers.
+ * Trusted configuration for VEYRA Browser LIVE Razorpay Payment Links backed by Cloudflare Workers.
  *
- * Security notes:
- * - Only non-secret public identifiers and endpoints are declared here.
+ * Billing & Security Invariants:
+ * - Manual renewal only via two official Razorpay Payment Links (NO automatic recurring billing).
+ * - Monthly Premium: https://rzp.io/rzp/r4S9hTKY (30 days validity).
+ * - Yearly Premium:  https://rzp.io/rzp/dQdoEXA  (365 days validity).
  * - Razorpay Key Secret and Webhook Secret MUST NEVER exist in Android code, BuildConfig, or APK.
- * - The public Live Razorpay Key ID (`rzp_live_...`) is supplied separately via Secrets / BuildConfig.
+ * - Client-side return from a payment page NEVER unlocks Premium; backend verification via
+ *   Razorpay REST APIs and signed webhooks is the sole source of truth.
  */
 object PremiumBillingConfig {
     const val APP_NAME = "VEYRA Browser"
     const val PUBLISHER_NAME = "Aura Community ACT"
     const val PAYMENT_MODE = "LIVE"
+    const val RENEWAL_MODE = "Manual Renewal Only"
     const val WORKER_BASE_URL = "https://veyra-payments-api.auralearning.workers.dev"
     const val FIREBASE_PROJECT_ID = "gen-lang-client-0843144820"
 
-    const val MONTHLY_PLAN_ID = "plan_UAhPh8vJKD9Q12"
-    const val MONTHLY_TOTAL_COUNT = 12
+    const val MONTHLY_PAYMENT_LINK_URL = "https://rzp.io/rzp/r4S9hTKY"
+    const val MONTHLY_SHORT_CODE = "r4S9hTKY"
+    const val MONTHLY_VALIDITY_DAYS = 30
+    const val MONTHLY_VALIDITY_MS = 30L * 24L * 60L * 60L * 1000L
 
-    const val YEARLY_PLAN_ID = "plan_UAhRPaNcy1lpQh"
-    const val YEARLY_TOTAL_COUNT = 1
+    const val YEARLY_PAYMENT_LINK_URL = "https://rzp.io/rzp/dQdoEXA"
+    const val YEARLY_SHORT_CODE = "dQdoEXA"
+    const val YEARLY_VALIDITY_DAYS = 365
+    const val YEARLY_VALIDITY_MS = 365L * 24L * 60L * 60L * 1000L
 
     const val ENDPOINT_HEALTH = "/health"
     const val ENDPOINT_AUTH_VERIFY = "/api/auth/verify"
-    const val ENDPOINT_SUBSCRIPTIONS_CREATE = "/api/subscriptions/create"
-    const val ENDPOINT_SUBSCRIPTIONS_PLANS = "/api/subscriptions/plans"
-    const val ENDPOINT_SUBSCRIPTIONS_VERIFY = "/api/subscriptions/verify"
-    const val ENDPOINT_SUBSCRIPTIONS_STATUS = "/api/subscriptions/status"
+    const val ENDPOINT_PLANS = "/api/subscriptions/plans"
+    const val ENDPOINT_PAYMENT_LINK_INITIATE = "/api/payment-links/initiate"
+    const val ENDPOINT_PAYMENT_LINK_VERIFY = "/api/payment-links/verify"
+    const val ENDPOINT_PREMIUM_STATUS = "/api/subscriptions/status"
 
-    private const val PLACEHOLDER_KEY_VALUE = "RAZORPAY_LIVE_KEY_ID_PLACEHOLDER"
+    private val TRUSTED_PAYMENT_LINK_URLS = setOf(
+        MONTHLY_PAYMENT_LINK_URL,
+        YEARLY_PAYMENT_LINK_URL
+    )
+
+    private val RAZORPAY_PAYMENT_ID_REGEX = Regex("^pay_[A-Za-z0-9]{8,40}$")
 
     /**
-     * Resolves a validated LIVE Razorpay public Key ID (`rzp_live_...`).
-     * Prefers the separately configured [BuildConfig.RAZORPAY_KEY_ID] (from Secrets panel),
-     * falling back to a backend-provided public `key_id` only if it is a valid live public key.
-     * Never accepts placeholder values, blank strings, or test keys in LIVE mode.
+     * Strict allowlist ensuring the Android client ONLY ever opens the two official
+     * VEYRA Razorpay Payment Links and can never be redirected to untrusted URLs.
      */
-    fun resolveLivePublicKeyId(
-        configuredKeyId: String = BuildConfig.RAZORPAY_KEY_ID,
-        backendKeyId: String? = null
-    ): String? {
-        val local = configuredKeyId.trim()
-        if (isValidLivePublicKeyId(local)) return local
-        val remote = backendKeyId?.trim().orEmpty()
-        if (isValidLivePublicKeyId(remote)) return remote
-        return null
+    fun isTrustedRazorpayPaymentLinkUrl(candidate: String?): Boolean {
+        val clean = candidate?.trim().orEmpty()
+        return clean in TRUSTED_PAYMENT_LINK_URLS
     }
 
-    fun isValidLivePublicKeyId(candidate: String): Boolean {
-        if (candidate.isBlank()) return false
-        if (candidate.equals(PLACEHOLDER_KEY_VALUE, ignoreCase = true)) return false
-        return candidate.startsWith("rzp_live_") && candidate.length >= 14
+    fun isValidRazorpayPaymentId(candidate: String?): Boolean {
+        val clean = candidate?.trim().orEmpty()
+        return RAZORPAY_PAYMENT_ID_REGEX.matches(clean)
     }
 }
 
 enum class PremiumPlanType(
     val apiValue: String,
-    val razorpayPlanId: String,
-    val totalCount: Int,
+    val paymentLinkUrl: String,
+    val shortCode: String,
+    val validityDays: Int,
+    val validityDurationMs: Long,
     val displayTitle: String,
+    val subscribeButtonLabel: String,
     val billingCycleSummary: String,
     val intervalSuffix: String
 ) {
     MONTHLY(
         apiValue = "monthly",
-        razorpayPlanId = PremiumBillingConfig.MONTHLY_PLAN_ID,
-        totalCount = PremiumBillingConfig.MONTHLY_TOTAL_COUNT,
-        displayTitle = "Monthly",
-        billingCycleSummary = "12 monthly billing cycles",
-        intervalSuffix = "/ month"
+        paymentLinkUrl = PremiumBillingConfig.MONTHLY_PAYMENT_LINK_URL,
+        shortCode = PremiumBillingConfig.MONTHLY_SHORT_CODE,
+        validityDays = PremiumBillingConfig.MONTHLY_VALIDITY_DAYS,
+        validityDurationMs = PremiumBillingConfig.MONTHLY_VALIDITY_MS,
+        displayTitle = "Monthly Premium",
+        subscribeButtonLabel = "Subscribe Monthly",
+        billingCycleSummary = "30 days validity • Manual renewal only • No auto-billing",
+        intervalSuffix = "/ 30 days"
     ),
     YEARLY(
         apiValue = "yearly",
-        razorpayPlanId = PremiumBillingConfig.YEARLY_PLAN_ID,
-        totalCount = PremiumBillingConfig.YEARLY_TOTAL_COUNT,
-        displayTitle = "Yearly",
-        billingCycleSummary = "1 annual billing cycle",
-        intervalSuffix = "/ year"
+        paymentLinkUrl = PremiumBillingConfig.YEARLY_PAYMENT_LINK_URL,
+        shortCode = PremiumBillingConfig.YEARLY_SHORT_CODE,
+        validityDays = PremiumBillingConfig.YEARLY_VALIDITY_DAYS,
+        validityDurationMs = PremiumBillingConfig.YEARLY_VALIDITY_MS,
+        displayTitle = "Yearly Premium",
+        subscribeButtonLabel = "Subscribe Yearly",
+        billingCycleSummary = "365 days validity • Manual renewal only • No auto-billing",
+        intervalSuffix = "/ 365 days"
     );
 
     companion object {
@@ -90,7 +102,8 @@ enum class PremiumPlanType(
             if (normalized.isEmpty()) return null
             return entries.firstOrNull {
                 it.apiValue.equals(normalized, ignoreCase = true) ||
-                    it.razorpayPlanId.equals(normalized, ignoreCase = true) ||
+                    it.shortCode.equals(normalized, ignoreCase = true) ||
+                    it.paymentLinkUrl.equals(normalized, ignoreCase = true) ||
                     it.name.equals(normalized, ignoreCase = true)
             }
         }
@@ -98,14 +111,15 @@ enum class PremiumPlanType(
 }
 
 /**
- * Trusted plan pricing metadata loaded from the backend Razorpay Plan API.
+ * Trusted plan pricing metadata loaded from the backend Razorpay Payment Links API.
  * Prices are NEVER fabricated client-side; when unavailable from the server,
- * [formattedPrice] remains null and the UI shows the official Razorpay Plan ID instead.
+ * [formattedPrice] remains null and the UI directs the user to view the live price on Razorpay.
  */
 data class TrustedPlanPricing(
     val planType: PremiumPlanType,
-    val razorpayPlanId: String = planType.razorpayPlanId,
-    val totalCount: Int = planType.totalCount,
+    val paymentLinkUrl: String = planType.paymentLinkUrl,
+    val paymentLinkId: String? = null,
+    val validityDays: Int = planType.validityDays,
     val amountSubunits: Long? = null,
     val currency: String? = null,
     val serverFormattedPrice: String? = null,
@@ -134,7 +148,7 @@ data class TrustedPlanPricing(
 }
 
 /**
- * Paid features gated by verified VEYRA Premium subscription entitlement.
+ * Paid features gated by verified VEYRA Premium entitlement.
  * Core browsing, tabs, search, bookmarks, downloads, history, settings, basic Incognito tab,
  * and Google authentication remain 100% free.
  */
@@ -169,14 +183,14 @@ enum class SubscriptionEntitlementStatus(val label: String) {
     FREE("Free Plan"),
     ACTIVE("Premium Active"),
     PENDING_VERIFICATION("Verification Pending"),
-    EXPIRED("Subscription Expired"),
-    CANCELLED("Subscription Cancelled"),
+    EXPIRED("Premium Expired"),
+    CANCELLED("Cancelled"),
     HALTED("Payment Action Needed");
 
     companion object {
         fun fromServerStatus(raw: String?): SubscriptionEntitlementStatus {
             return when (raw?.trim()?.lowercase(Locale.US)) {
-                "active", "authenticated" -> ACTIVE
+                "active", "authenticated", "paid", "captured" -> ACTIVE
                 "created", "pending", "pending_verification" -> PENDING_VERIFICATION
                 "expired", "completed" -> EXPIRED
                 "cancelled", "canceled" -> CANCELLED
@@ -189,60 +203,66 @@ enum class SubscriptionEntitlementStatus(val label: String) {
 
 /**
  * Authoritative entitlement snapshot derived exclusively from server-verified responses.
- * Client-side Checkout callbacks NEVER set [verifiedByServer] to true.
+ * Returning from a Razorpay Payment Link NEVER sets [verifiedByServer] to true.
  */
 data class PremiumEntitlementSnapshot(
     val firebaseUid: String? = null,
     val status: SubscriptionEntitlementStatus = SubscriptionEntitlementStatus.FREE,
     val activePlan: PremiumPlanType? = null,
-    val subscriptionId: String? = null,
+    val lastPaymentId: String? = null,
     val razorpayStatusRaw: String? = null,
+    val activatedAtEpochMs: Long? = null,
     val currentPeriodEndEpochMs: Long? = null,
-    val autoRenewEnabled: Boolean? = null,
+    val autoRenewEnabled: Boolean = false,
     val verifiedByServer: Boolean = false,
     val lastSyncedAtEpochMs: Long? = null
 ) {
     fun isPremiumUnlocked(nowEpochMs: Long = System.currentTimeMillis()): Boolean {
         if (!verifiedByServer) return false
         if (status != SubscriptionEntitlementStatus.ACTIVE) return false
-        val expiry = currentPeriodEndEpochMs
-        if (expiry != null && expiry <= nowEpochMs) return false
+        val expiry = currentPeriodEndEpochMs ?: return false
+        if (expiry <= nowEpochMs) return false
         return true
     }
 
     fun normalizedForCurrentTime(nowEpochMs: Long = System.currentTimeMillis()): PremiumEntitlementSnapshot {
         val expiry = currentPeriodEndEpochMs
         if (status == SubscriptionEntitlementStatus.ACTIVE && expiry != null && expiry <= nowEpochMs) {
-            return copy(status = SubscriptionEntitlementStatus.EXPIRED)
+            return copy(status = SubscriptionEntitlementStatus.EXPIRED, verifiedByServer = false)
         }
         return this
     }
+
+    /**
+     * Calculates the projected expiry timestamp if this user completes a verified purchase now:
+     * - Early renewal (active & expiry > now): extends existing expiry by +30d or +365d.
+     * - New or expired purchase: starts from now + 30d or +365d.
+     */
+    fun projectedExpiryAfterRenewal(
+        plan: PremiumPlanType,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): Long {
+        val currentExpiry = currentPeriodEndEpochMs
+        return if (isPremiumUnlocked(nowEpochMs) && currentExpiry != null && currentExpiry > nowEpochMs) {
+            currentExpiry + plan.validityDurationMs
+        } else {
+            nowEpochMs + plan.validityDurationMs
+        }
+    }
 }
 
-data class CheckoutLaunchRequest(
-    val subscriptionId: String,
-    val razorpayKeyId: String,
+data class PaymentLinkLaunchRequest(
     val plan: PremiumPlanType,
-    val userEmail: String?,
-    val userName: String?,
-    val userContact: String? = null
+    val paymentLinkUrl: String,
+    val intentId: String? = null,
+    val userEmail: String? = null
 )
-
-sealed interface RazorpayCheckoutCallback {
-    data class Success(
-        val paymentId: String,
-        val subscriptionId: String,
-        val signature: String
-    ) : RazorpayCheckoutCallback
-
-    data class Cancelled(val message: String) : RazorpayCheckoutCallback
-    data class Error(val code: Int, val message: String) : RazorpayCheckoutCallback
-}
 
 data class BackendReadinessInfo(
     val healthReachable: Boolean? = null,
     val authVerified: Boolean? = null,
     val plansEndpointAvailable: Boolean = true,
+    val initiateEndpointAvailable: Boolean = true,
     val verificationEndpointAvailable: Boolean = true,
     val statusEndpointAvailable: Boolean = true
 )
@@ -268,17 +288,18 @@ data class PremiumUiState(
     ),
     val entitlement: PremiumEntitlementSnapshot = PremiumEntitlementSnapshot(),
     val isRefreshingStatus: Boolean = false,
-    val isCreatingSubscription: Boolean = false,
-    val isCheckoutActive: Boolean = false,
+    val isInitiatingPaymentLink: Boolean = false,
+    val awaitingReturnVerificationPlan: PremiumPlanType? = null,
     val isVerifyingPayment: Boolean = false,
     val pendingConfirmationPlan: PremiumPlanType? = null,
-    val pendingCheckoutLaunch: CheckoutLaunchRequest? = null,
+    val pendingPaymentLinkLaunch: PaymentLinkLaunchRequest? = null,
+    val showVerifyPaymentIdDialog: Boolean = false,
     val highlightedFeature: PremiumFeature? = null,
     val statusNotice: PremiumStatusNotice? = null,
     val backendReadiness: BackendReadinessInfo = BackendReadinessInfo()
 ) {
     val isBusy: Boolean
-        get() = isRefreshingStatus || isCreatingSubscription || isCheckoutActive || isVerifyingPayment
+        get() = isRefreshingStatus || isInitiatingPaymentLink || isVerifyingPayment
 
     val isPremiumActive: Boolean
         get() = entitlement.isPremiumUnlocked()

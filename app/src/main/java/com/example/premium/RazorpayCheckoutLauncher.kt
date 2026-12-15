@@ -1,165 +1,68 @@
 package com.example.premium
 
 import android.app.Activity
-import android.content.Context
-import android.util.Log
-import com.razorpay.Checkout
-import com.razorpay.PaymentData
-import org.json.JSONObject
+import android.content.Intent
+import android.graphics.Color
+import android.net.Uri
+import androidx.browser.customtabs.CustomTabColorSchemeParams
+import androidx.browser.customtabs.CustomTabsIntent
 
 /**
- * Encapsulates official Razorpay Android Checkout SDK initialization, payload construction,
- * and callback normalization for VEYRA Browser LIVE subscriptions.
+ * Launches the two official, allowlisted VEYRA Razorpay Payment Links securely via
+ * Chrome Custom Tabs (with safe external browser fallback).
+ *
+ * Security invariants:
+ * - Strictly enforces [PremiumBillingConfig.isTrustedRazorpayPaymentLinkUrl] so ONLY
+ *   `https://rzp.io/rzp/r4S9hTKY` (Monthly) and `https://rzp.io/rzp/dQdoEXA` (Yearly) can open.
+ * - Contains ZERO Razorpay secret keys or client-side payment success callbacks.
+ * - Returning from the payment page NEVER activates Premium; all activation occurs exclusively
+ *   through backend Razorpay API and signed webhook verification.
  */
 object RazorpayCheckoutLauncher {
 
-    private const val TAG = "VeyraRazorpayCheckout"
-    private const val VEYRA_THEME_HEX = "#00CFFF"
+    private const val VEYRA_SPACE_BG = 0xFF060B17.toInt()
 
-    fun preloadSafely(context: Context) {
-        runCatching {
-            Checkout.preload(context.applicationContext)
-        }.onFailure { err ->
-            Log.w(TAG, "Razorpay preload skipped: ${err.javaClass.simpleName}")
-        }
-    }
-
-    /**
-     * Builds the official Razorpay Subscription Checkout options payload.
-     * Uses ONLY the backend-generated `subscription_id` and public presentation options.
-     */
-    fun buildSubscriptionCheckoutOptions(request: CheckoutLaunchRequest): JSONObject {
-        return JSONObject().apply {
-            put("name", PremiumBillingConfig.APP_NAME)
-            put("description", "VEYRA Premium • ${request.plan.displayTitle}")
-            put("subscription_id", request.subscriptionId)
-            put("send_sms_hash", true)
-            put(
-                "theme",
-                JSONObject().apply {
-                    put("color", VEYRA_THEME_HEX)
-                }
-            )
-            put(
-                "retry",
-                JSONObject().apply {
-                    put("enabled", true)
-                    put("max_count", 2)
-                }
-            )
-            val prefill = JSONObject().apply {
-                request.userEmail?.trim()?.takeIf { it.isNotEmpty() }?.let { put("email", it) }
-                request.userName?.trim()?.takeIf { it.isNotEmpty() }?.let { put("name", it) }
-                request.userContact?.trim()?.takeIf { it.isNotEmpty() }?.let { put("contact", it) }
-            }
-            if (prefill.length() > 0) {
-                put("prefill", prefill)
-            }
-            put(
-                "notes",
-                JSONObject().apply {
-                    put("app", PremiumBillingConfig.APP_NAME)
-                    put("publisher", PremiumBillingConfig.PUBLISHER_NAME)
-                    put("plan", request.plan.apiValue)
-                    put("plan_id", request.plan.razorpayPlanId)
-                }
-            )
-        }
-    }
-
-    fun openCheckout(
-        activity: Activity,
-        request: CheckoutLaunchRequest
-    ): Result<Unit> {
-        if (!PremiumBillingConfig.isValidLivePublicKeyId(request.razorpayKeyId)) {
+    fun resolveSafePaymentLinkUri(request: PaymentLinkLaunchRequest): Result<Uri> {
+        val url = request.paymentLinkUrl.trim()
+        if (!PremiumBillingConfig.isTrustedRazorpayPaymentLinkUrl(url)) {
             return Result.failure(
-                IllegalStateException(
-                    "Razorpay LIVE public Key ID (rzp_live_...) is not configured. Set RAZORPAY_KEY_ID in Secrets."
-                )
+                SecurityException("Blocked untrusted payment URL. Only official VEYRA Razorpay Payment Links are allowed.")
             )
         }
-        if (request.subscriptionId.isBlank()) {
-            return Result.failure(IllegalArgumentException("Missing Razorpay subscription ID."))
+        val uri = Uri.parse(url)
+        if (!uri.scheme.equals("https", ignoreCase = true) || !uri.host.equals("rzp.io", ignoreCase = true)) {
+            return Result.failure(
+                SecurityException("Payment link must use HTTPS on rzp.io.")
+            )
         }
+        return Result.success(uri)
+    }
+
+    fun openPaymentLink(
+        activity: Activity,
+        request: PaymentLinkLaunchRequest
+    ): Result<Unit> {
+        val uri = resolveSafePaymentLinkUri(request).getOrElse { return Result.failure(it) }
         return runCatching {
-            val checkout = Checkout()
-            checkout.setKeyID(request.razorpayKeyId)
-            val options = buildSubscriptionCheckoutOptions(request)
-            checkout.open(activity, options)
-        }
-    }
+            val colorParams = CustomTabColorSchemeParams.Builder()
+                .setToolbarColor(VEYRA_SPACE_BG)
+                .setSecondaryToolbarColor(Color.BLACK)
+                .build()
 
-    /**
-     * Extracts Razorpay subscription payment callback details from [PaymentData].
-     * Never unlocks Premium locally — caller MUST verify signature server-side.
-     */
-    fun parseSuccessCallback(
-        razorpayPaymentId: String?,
-        paymentData: PaymentData?,
-        expectedSubscriptionId: String?
-    ): RazorpayCheckoutCallback {
-        val rawData = paymentData?.data
-        val paymentId = paymentData?.paymentId?.trim()?.takeIf { it.isNotEmpty() }
-            ?: razorpayPaymentId?.trim()?.takeIf { it.isNotEmpty() }
-            ?: rawData?.optString("razorpay_payment_id")?.trim()?.takeIf { it.isNotEmpty() }
-            .orEmpty()
+            val customTabsIntent = CustomTabsIntent.Builder()
+                .setDefaultColorSchemeParams(colorParams)
+                .setShowTitle(true)
+                .setUrlBarHidingEnabled(false)
+                .build()
 
-        val subscriptionId = rawData?.optString("razorpay_subscription_id")?.trim()?.takeIf { it.isNotEmpty() }
-            ?: expectedSubscriptionId?.trim()?.takeIf { it.isNotEmpty() }
-            .orEmpty()
-
-        val signature = paymentData?.signature?.trim()?.takeIf { it.isNotEmpty() }
-            ?: rawData?.optString("razorpay_signature")?.trim()?.takeIf { it.isNotEmpty() }
-            .orEmpty()
-
-        if (paymentId.isBlank() || subscriptionId.isBlank() || signature.isBlank()) {
-            return RazorpayCheckoutCallback.Error(
-                code = -1,
-                message = "Checkout completed without full verification parameters. Tap Check Subscription Status to sync."
-            )
-        }
-        return RazorpayCheckoutCallback.Success(
-            paymentId = paymentId,
-            subscriptionId = subscriptionId,
-            signature = signature
-        )
-    }
-
-    fun parseErrorCallback(
-        code: Int,
-        rawResponse: String?
-    ): RazorpayCheckoutCallback {
-        val extractedDescription = runCatching {
-            if (rawResponse.isNullOrBlank()) null
-            else {
-                val root = JSONObject(rawResponse)
-                root.optJSONObject("error")?.optString("description")?.takeIf { it.isNotBlank() }
-                    ?: root.optString("description").takeIf { it.isNotBlank() }
+            try {
+                customTabsIntent.launchUrl(activity, uri)
+            } catch (_: Throwable) {
+                val fallbackIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                    addCategory(Intent.CATEGORY_BROWSABLE)
+                }
+                activity.startActivity(fallbackIntent)
             }
-        }.getOrNull()
-
-        return when (code) {
-            Checkout.PAYMENT_CANCELED -> RazorpayCheckoutCallback.Cancelled(
-                "Payment was cancelled before completion. Your account has not been charged."
-            )
-            Checkout.NETWORK_ERROR -> RazorpayCheckoutCallback.Error(
-                code = code,
-                message = "Network error during Razorpay Checkout. Check your connection and try again."
-            )
-            Checkout.TLS_ERROR -> RazorpayCheckoutCallback.Error(
-                code = code,
-                message = "Secure connection (TLS) error during Checkout. Please update Android System WebView and retry."
-            )
-            Checkout.INVALID_OPTIONS -> RazorpayCheckoutCallback.Error(
-                code = code,
-                message = extractedDescription
-                    ?: "Checkout configuration rejected by Razorpay. Verify your LIVE Key ID matches the backend."
-            )
-            else -> RazorpayCheckoutCallback.Error(
-                code = code,
-                message = extractedDescription
-                    ?: "Payment could not be completed (code $code). You can retry safely."
-            )
         }
     }
 }

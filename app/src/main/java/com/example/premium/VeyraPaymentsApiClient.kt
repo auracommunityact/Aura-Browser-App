@@ -25,24 +25,26 @@ data class AuthVerifyResult(
     val uid: String?
 )
 
-data class CreateSubscriptionResult(
-    val subscriptionId: String,
+data class InitiatePaymentLinkResult(
+    val intentId: String?,
     val plan: PremiumPlanType,
-    val planId: String?,
-    val razorpayKeyId: String?,
-    val status: String?
+    val paymentLinkUrl: String,
+    val validityDays: Int
 )
 
 data class ServerEntitlementResponse(
     val verified: Boolean,
     val status: SubscriptionEntitlementStatus,
     val plan: PremiumPlanType?,
-    val subscriptionId: String?,
+    val lastPaymentId: String?,
     val razorpayStatusRaw: String?,
+    val activatedAtEpochMs: Long?,
     val currentPeriodEndEpochMs: Long?,
-    val autoRenewEnabled: Boolean?,
+    val autoRenewEnabled: Boolean,
     val uid: String?,
-    val message: String?
+    val duplicateIgnored: Boolean = false,
+    val extendedFromExistingExpiry: Boolean = false,
+    val message: String? = null
 )
 
 /**
@@ -52,8 +54,8 @@ data class ServerEntitlementResponse(
  * Security guarantees:
  * - Authenticates user requests strictly via `Authorization: Bearer <FIREBASE_ID_TOKEN>`.
  * - Never sends client-asserted Firebase UID or client-asserted `isPremium` flags.
- * - Never logs Bearer tokens, payment signatures, or private customer data.
- * - Cleanly distinguishes missing backend verification routes (404/405) from verified entitlements.
+ * - Never opens or accepts untrusted payment URLs outside the two official Razorpay Payment Links.
+ * - Never logs Bearer tokens, payment credentials, or private customer data.
  */
 class VeyraPaymentsApiClient(
     private val baseUrl: String = PremiumBillingConfig.WORKER_BASE_URL,
@@ -91,96 +93,102 @@ class VeyraPaymentsApiClient(
             }
         }
 
-    suspend fun createSubscription(
-        firebaseIdToken: String,
-        plan: PremiumPlanType
-    ): PaymentsApiResult<CreateSubscriptionResult> = withContext(Dispatchers.IO) {
-        val payload = JSONObject().apply {
-            put("plan", plan.apiValue)
-        }
-        val request = Request.Builder()
-            .url(buildEndpointUrl(PremiumBillingConfig.ENDPOINT_SUBSCRIPTIONS_CREATE))
-            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-            .header("Authorization", "Bearer $firebaseIdToken")
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json")
-            .build()
-
-        executeRequest(request, PremiumBillingConfig.ENDPOINT_SUBSCRIPTIONS_CREATE) { bodyText ->
-            val json = parseJsonOrNull(bodyText)
-                ?: return@executeRequest PaymentsApiResult.ServerError(
-                    502,
-                    "Unexpected response from subscription creation service."
-                )
-            val nested = json.optJSONObject("subscription") ?: json.optJSONObject("data")
-            val subscriptionId = json.firstNonBlankString("subscription_id", "subscriptionId", "id")
-                ?: nested?.firstNonBlankString("subscription_id", "subscriptionId", "id")
-            if (subscriptionId.isNullOrBlank()) {
-                return@executeRequest PaymentsApiResult.ServerError(
-                    502,
-                    "Subscription service did not return a Razorpay subscription ID."
-                )
-            }
-            val keyId = json.firstNonBlankString("key_id", "keyId", "razorpay_key_id", "razorpayKeyId")
-                ?: nested?.firstNonBlankString("key_id", "keyId")
-            val planId = json.firstNonBlankString("plan_id", "planId")
-                ?: nested?.firstNonBlankString("plan_id", "planId")
-            val status = json.firstNonBlankString("status")
-                ?: nested?.firstNonBlankString("status")
-
-            PaymentsApiResult.Success(
-                CreateSubscriptionResult(
-                    subscriptionId = subscriptionId,
-                    plan = plan,
-                    planId = planId,
-                    razorpayKeyId = keyId,
-                    status = status
-                )
-            )
-        }
-    }
-
     suspend fun fetchTrustedPlans(
         firebaseIdToken: String?
     ): PaymentsApiResult<Map<PremiumPlanType, TrustedPlanPricing>> = withContext(Dispatchers.IO) {
         val builder = Request.Builder()
-            .url(buildEndpointUrl(PremiumBillingConfig.ENDPOINT_SUBSCRIPTIONS_PLANS))
+            .url(buildEndpointUrl(PremiumBillingConfig.ENDPOINT_PLANS))
             .get()
             .header("Accept", "application/json")
         if (!firebaseIdToken.isNullOrBlank()) {
             builder.header("Authorization", "Bearer $firebaseIdToken")
         }
-        executeRequest(builder.build(), PremiumBillingConfig.ENDPOINT_SUBSCRIPTIONS_PLANS) { bodyText ->
+        executeRequest(builder.build(), PremiumBillingConfig.ENDPOINT_PLANS) { bodyText ->
             val json = parseJsonOrNull(bodyText)
                 ?: return@executeRequest PaymentsApiResult.ServerError(
                     502,
                     "Invalid plan pricing response."
                 )
-            val parsed = parsePlansPayload(json)
-            PaymentsApiResult.Success(parsed)
+            PaymentsApiResult.Success(parsePlansPayload(json))
         }
     }
 
-    suspend fun verifySubscriptionPayment(
+    /**
+     * Registers an authenticated payment-link checkout intent on the Cloudflare Worker before
+     * opening the official Razorpay Payment Link so the backend can associate verified webhook
+     * payments with the signed-in user's account.
+     */
+    suspend fun initiatePaymentLink(
         firebaseIdToken: String,
-        paymentId: String,
-        subscriptionId: String,
-        signature: String
-    ): PaymentsApiResult<ServerEntitlementResponse> = withContext(Dispatchers.IO) {
+        plan: PremiumPlanType
+    ): PaymentsApiResult<InitiatePaymentLinkResult> = withContext(Dispatchers.IO) {
         val payload = JSONObject().apply {
-            put("razorpay_payment_id", paymentId)
-            put("razorpay_subscription_id", subscriptionId)
-            put("razorpay_signature", signature)
+            put("plan", plan.apiValue)
         }
         val request = Request.Builder()
-            .url(buildEndpointUrl(PremiumBillingConfig.ENDPOINT_SUBSCRIPTIONS_VERIFY))
+            .url(buildEndpointUrl(PremiumBillingConfig.ENDPOINT_PAYMENT_LINK_INITIATE))
             .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
             .header("Authorization", "Bearer $firebaseIdToken")
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
             .build()
 
-        executeRequest(request, PremiumBillingConfig.ENDPOINT_SUBSCRIPTIONS_VERIFY) { bodyText ->
+        executeRequest(request, PremiumBillingConfig.ENDPOINT_PAYMENT_LINK_INITIATE) { bodyText ->
+            val json = parseJsonOrNull(bodyText)
+            val returnedUrl = json?.firstNonBlankString("payment_link_url", "paymentLinkUrl", "url")
+            val safeUrl = if (PremiumBillingConfig.isTrustedRazorpayPaymentLinkUrl(returnedUrl)) {
+                returnedUrl!!
+            } else {
+                plan.paymentLinkUrl
+            }
+            val intentId = json?.firstNonBlankString("intent_id", "intentId")
+            val validityDays = json?.optInt("validity_days", plan.validityDays)
+                ?.takeIf { it > 0 }
+                ?: plan.validityDays
+
+            PaymentsApiResult.Success(
+                InitiatePaymentLinkResult(
+                    intentId = intentId,
+                    plan = plan,
+                    paymentLinkUrl = safeUrl,
+                    validityDays = validityDays
+                )
+            )
+        }
+    }
+
+    /**
+     * Submits a Razorpay Payment ID (`pay_...`) for authoritative server-side verification via
+     * Razorpay REST APIs. The backend independently validates payment status, amount, currency,
+     * payment-link identity, account ownership, and duplicate protection.
+     */
+    suspend fun verifyPaymentLinkPayment(
+        firebaseIdToken: String,
+        paymentId: String,
+        planHint: PremiumPlanType? = null
+    ): PaymentsApiResult<ServerEntitlementResponse> = withContext(Dispatchers.IO) {
+        val cleanPaymentId = paymentId.trim()
+        if (!PremiumBillingConfig.isValidRazorpayPaymentId(cleanPaymentId)) {
+            return@withContext PaymentsApiResult.ServerError(
+                400,
+                "Please enter a valid Razorpay Payment ID (starts with pay_)."
+            )
+        }
+        val payload = JSONObject().apply {
+            put("payment_id", cleanPaymentId)
+            if (planHint != null) {
+                put("plan", planHint.apiValue)
+            }
+        }
+        val request = Request.Builder()
+            .url(buildEndpointUrl(PremiumBillingConfig.ENDPOINT_PAYMENT_LINK_VERIFY))
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .header("Authorization", "Bearer $firebaseIdToken")
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+            .build()
+
+        executeRequest(request, PremiumBillingConfig.ENDPOINT_PAYMENT_LINK_VERIFY) { bodyText ->
             val json = parseJsonOrNull(bodyText)
                 ?: return@executeRequest PaymentsApiResult.ServerError(
                     502,
@@ -190,21 +198,21 @@ class VeyraPaymentsApiClient(
         }
     }
 
-    suspend fun fetchSubscriptionStatus(
+    suspend fun fetchPremiumStatus(
         firebaseIdToken: String
     ): PaymentsApiResult<ServerEntitlementResponse> = withContext(Dispatchers.IO) {
         val request = Request.Builder()
-            .url(buildEndpointUrl(PremiumBillingConfig.ENDPOINT_SUBSCRIPTIONS_STATUS))
+            .url(buildEndpointUrl(PremiumBillingConfig.ENDPOINT_PREMIUM_STATUS))
             .get()
             .header("Authorization", "Bearer $firebaseIdToken")
             .header("Accept", "application/json")
             .build()
 
-        executeRequest(request, PremiumBillingConfig.ENDPOINT_SUBSCRIPTIONS_STATUS) { bodyText ->
+        executeRequest(request, PremiumBillingConfig.ENDPOINT_PREMIUM_STATUS) { bodyText ->
             val json = parseJsonOrNull(bodyText)
                 ?: return@executeRequest PaymentsApiResult.ServerError(
                     502,
-                    "Invalid subscription status response."
+                    "Invalid premium status response."
                 )
             PaymentsApiResult.Success(parseEntitlementPayload(json, defaultVerifiedFlag = false))
         }
@@ -220,8 +228,13 @@ class VeyraPaymentsApiClient(
                 val bodyText = response.body?.string().orEmpty()
                 when (response.code) {
                     in 200..299 -> onSuccessBody(bodyText)
-                    401, 403 -> PaymentsApiResult.Unauthorized(
+                    401 -> PaymentsApiResult.Unauthorized(
                         extractErrorMessage(bodyText) ?: "Authentication expired. Please sign in with Google again."
+                    )
+                    403 -> PaymentsApiResult.ServerError(
+                        httpCode = 403,
+                        message = extractErrorMessage(bodyText)
+                            ?: "Payment verification was rejected by VEYRA servers."
                     )
                     404, 405, 501 -> PaymentsApiResult.EndpointNotImplemented(
                         endpoint = endpoint,
@@ -272,7 +285,7 @@ class VeyraPaymentsApiClient(
         if (plansArray != null) {
             for (i in 0 until plansArray.length()) {
                 val item = plansArray.optJSONObject(i) ?: continue
-                val key = item.firstNonBlankString("plan", "key", "plan_id", "planId", "id")
+                val key = item.firstNonBlankString("plan", "key", "short_code", "payment_link_url")
                 val planType = PremiumPlanType.fromRaw(key) ?: continue
                 result[planType] = parseSinglePlan(planType, item)
             }
@@ -287,13 +300,22 @@ class VeyraPaymentsApiClient(
         val currency = obj.firstNonBlankString("currency")
             ?: itemObj?.firstNonBlankString("currency")
         val formatted = obj.firstNonBlankString("formatted_price", "formattedPrice", "display_price")
-        val planId = obj.firstNonBlankString("plan_id", "planId", "id") ?: planType.razorpayPlanId
-        val totalCount = obj.optInt("total_count", planType.totalCount).takeIf { it > 0 } ?: planType.totalCount
+        val linkId = obj.firstNonBlankString("payment_link_id", "paymentLinkId")
+        val returnedUrl = obj.firstNonBlankString("payment_link_url", "paymentLinkUrl")
+        val safeUrl = if (PremiumBillingConfig.isTrustedRazorpayPaymentLinkUrl(returnedUrl)) {
+            returnedUrl!!
+        } else {
+            planType.paymentLinkUrl
+        }
+        val validityDays = obj.optInt("validity_days", planType.validityDays)
+            .takeIf { it > 0 }
+            ?: planType.validityDays
 
         return TrustedPlanPricing(
             planType = planType,
-            razorpayPlanId = planId,
-            totalCount = totalCount,
+            paymentLinkUrl = safeUrl,
+            paymentLinkId = linkId,
+            validityDays = validityDays,
             amountSubunits = amountSubunits,
             currency = currency,
             serverFormattedPrice = formatted,
@@ -305,11 +327,11 @@ class VeyraPaymentsApiClient(
         json: JSONObject,
         defaultVerifiedFlag: Boolean
     ): ServerEntitlementResponse {
-        val subObj = json.optJSONObject("subscription") ?: json.optJSONObject("entitlement")
+        val subObj = json.optJSONObject("entitlement") ?: json.optJSONObject("subscription")
         val verified = when {
             json.has("verified") -> json.optBoolean("verified", false)
             subObj?.has("verified") == true -> subObj.optBoolean("verified", false)
-            json.has("premium") -> json.optBoolean("premium", false)
+            json.has("is_premium") -> json.optBoolean("is_premium", false)
             json.has("isPremium") -> json.optBoolean("isPremium", false)
             else -> defaultVerifiedFlag
         }
@@ -322,37 +344,40 @@ class VeyraPaymentsApiClient(
             parsedStatus
         }
 
-        val planRaw = json.firstNonBlankString("plan", "plan_id", "planId")
-            ?: subObj?.firstNonBlankString("plan", "plan_id", "planId")
-        val subId = json.firstNonBlankString("subscription_id", "subscriptionId")
-            ?: subObj?.firstNonBlankString("subscription_id", "subscriptionId", "id")
-        val rawExpiry = json.optLongOrNull("current_period_end", "current_end", "currentPeriodEnd", "expires_at", "expiresAt")
-            ?: subObj?.optLongOrNull("current_period_end", "current_end", "currentPeriodEnd", "expires_at", "expiresAt")
-        val expiryMs = rawExpiry?.let { value ->
-            // Razorpay timestamps are Unix seconds; normalize to milliseconds if < 10^12
-            if (value in 1L..999_999_999_999L) value * 1000L else value
-        }
-        val autoRenew = when {
-            json.has("auto_renew") -> json.optBoolean("auto_renew")
-            subObj?.has("auto_renew") == true -> subObj.optBoolean("auto_renew")
-            else -> null
-        }
+        val planRaw = json.firstNonBlankString("plan", "payment_link_url")
+            ?: subObj?.firstNonBlankString("plan", "payment_link_url")
+        val paymentId = json.firstNonBlankString("last_payment_id", "payment_id", "subscription_id")
+            ?: subObj?.firstNonBlankString("last_payment_id", "payment_id", "subscription_id")
+        val rawActivated = json.optLongOrNull("activated_at", "activatedAt", "current_start")
+            ?: subObj?.optLongOrNull("activated_at", "activatedAt", "current_start")
+        val activatedMs = rawActivated?.let { normalizeEpochMs(it) }
+        val rawExpiry = json.optLongOrNull("expires_at", "expiresAt", "current_period_end", "currentPeriodEnd", "current_end")
+            ?: subObj?.optLongOrNull("expires_at", "expiresAt", "current_period_end", "currentPeriodEnd", "current_end")
+        val expiryMs = rawExpiry?.let { normalizeEpochMs(it) }
         val uid = json.firstNonBlankString("uid", "firebaseUid")
             ?: subObj?.firstNonBlankString("uid", "firebaseUid")
+        val duplicateIgnored = json.optBoolean("duplicate_ignored", false)
+        val extended = json.optBoolean("extended_from_existing_expiry", false)
         val message = json.firstNonBlankString("message")
 
         return ServerEntitlementResponse(
             verified = verified,
             status = effectiveStatus,
             plan = PremiumPlanType.fromRaw(planRaw),
-            subscriptionId = subId,
+            lastPaymentId = paymentId,
             razorpayStatusRaw = rawStatus,
+            activatedAtEpochMs = activatedMs,
             currentPeriodEndEpochMs = expiryMs,
-            autoRenewEnabled = autoRenew,
+            autoRenewEnabled = false,
             uid = uid,
+            duplicateIgnored = duplicateIgnored,
+            extendedFromExistingExpiry = extended,
             message = message
         )
     }
+
+    private fun normalizeEpochMs(value: Long): Long =
+        if (value in 1L..999_999_999_999L) value * 1000L else value
 
     private fun parseJsonOrNull(text: String): JSONObject? = runCatching {
         if (text.isBlank()) null else JSONObject(text)

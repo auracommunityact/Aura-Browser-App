@@ -10,12 +10,12 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.core.app.ApplicationProvider
 import com.example.auth.AuthProviderType
 import com.example.auth.AuthUserProfile
-import com.example.premium.CheckoutLaunchRequest
 import com.example.premium.FirebaseIdTokenProvider
-import com.example.premium.PaymentsApiResult
+import com.example.premium.PaymentLinkLaunchRequest
 import com.example.premium.PremiumBillingConfig
 import com.example.premium.PremiumEntitlementSnapshot
 import com.example.premium.PremiumEntitlementStore
@@ -23,14 +23,12 @@ import com.example.premium.PremiumFeature
 import com.example.premium.PremiumPlanType
 import com.example.premium.PremiumUiState
 import com.example.premium.PremiumViewModel
-import com.example.premium.RazorpayCheckoutCallback
 import com.example.premium.RazorpayCheckoutLauncher
 import com.example.premium.SubscriptionEntitlementStatus
 import com.example.premium.VeyraPaymentsApiClient
 import com.example.ui.premium.PremiumCrownBadge
 import com.example.ui.premium.VeyraPremiumScreen
 import com.example.ui.theme.VeyraBrowserTheme
-import com.razorpay.Checkout
 import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -77,35 +75,87 @@ class VeyraRazorpayPremiumTest {
     }
 
     @Test
-    fun billingConfig_matchesExactLiveWorkerAndPlanIds_andRejectsInvalidKeys() {
+    fun billingConfig_matchesExactPaymentLinksValidityAndAllowlist() {
         assertEquals("https://veyra-payments-api.auralearning.workers.dev", PremiumBillingConfig.WORKER_BASE_URL)
         assertEquals("gen-lang-client-0843144820", PremiumBillingConfig.FIREBASE_PROJECT_ID)
-        assertEquals("plan_UAhPh8vJKD9Q12", PremiumPlanType.MONTHLY.razorpayPlanId)
-        assertEquals(12, PremiumPlanType.MONTHLY.totalCount)
-        assertEquals("plan_UAhRPaNcy1lpQh", PremiumPlanType.YEARLY.razorpayPlanId)
-        assertEquals(1, PremiumPlanType.YEARLY.totalCount)
 
-        assertFalse(PremiumBillingConfig.isValidLivePublicKeyId(""))
-        assertFalse(PremiumBillingConfig.isValidLivePublicKeyId("RAZORPAY_LIVE_KEY_ID_PLACEHOLDER"))
-        assertFalse(PremiumBillingConfig.isValidLivePublicKeyId("rzp_test_1234567890abcd"))
-        assertTrue(PremiumBillingConfig.isValidLivePublicKeyId("rzp_live_1234567890abcd"))
-        assertNull(PremiumBillingConfig.resolveLivePublicKeyId("rzp_test_1234567890abcd", null))
-        assertEquals(
-            "rzp_live_abcdef123456",
-            PremiumBillingConfig.resolveLivePublicKeyId("RAZORPAY_LIVE_KEY_ID_PLACEHOLDER", "rzp_live_abcdef123456")
-        )
+        assertEquals("https://rzp.io/rzp/r4S9hTKY", PremiumPlanType.MONTHLY.paymentLinkUrl)
+        assertEquals(30, PremiumPlanType.MONTHLY.validityDays)
+        assertEquals(30L * 24L * 60L * 60L * 1000L, PremiumPlanType.MONTHLY.validityDurationMs)
+
+        assertEquals("https://rzp.io/rzp/dQdoEXA", PremiumPlanType.YEARLY.paymentLinkUrl)
+        assertEquals(365, PremiumPlanType.YEARLY.validityDays)
+        assertEquals(365L * 24L * 60L * 60L * 1000L, PremiumPlanType.YEARLY.validityDurationMs)
+
+        // Allowlist permits ONLY the two official HTTPS Razorpay Payment Links
+        assertTrue(PremiumBillingConfig.isTrustedRazorpayPaymentLinkUrl("https://rzp.io/rzp/r4S9hTKY"))
+        assertTrue(PremiumBillingConfig.isTrustedRazorpayPaymentLinkUrl("https://rzp.io/rzp/dQdoEXA"))
+        assertFalse(PremiumBillingConfig.isTrustedRazorpayPaymentLinkUrl("http://rzp.io/rzp/r4S9hTKY"))
+        assertFalse(PremiumBillingConfig.isTrustedRazorpayPaymentLinkUrl("https://rzp.io/rzp/evil1234"))
+        assertFalse(PremiumBillingConfig.isTrustedRazorpayPaymentLinkUrl("https://evil.example/rzp/r4S9hTKY"))
+        assertFalse(PremiumBillingConfig.isTrustedRazorpayPaymentLinkUrl("javascript:alert(1)"))
+
+        // Payment ID validation
+        assertTrue(PremiumBillingConfig.isValidRazorpayPaymentId("pay_P1a2B3c4D5e6F7"))
+        assertFalse(PremiumBillingConfig.isValidRazorpayPaymentId("sub_1234567890"))
+        assertFalse(PremiumBillingConfig.isValidRazorpayPaymentId("pay_short"))
+        assertFalse(PremiumBillingConfig.isValidRazorpayPaymentId("pay_bad!chars#123"))
     }
 
     @Test
-    fun paymentsApiClient_parsesPlansAndEnforcesZeroTrustVerificationAndExpiry() {
+    fun checkoutLauncher_allowsOfficialLinksAndBlocksUntrustedUrls() {
+        val monthlyUri = RazorpayCheckoutLauncher.resolveSafePaymentLinkUri(
+            PaymentLinkLaunchRequest(
+                plan = PremiumPlanType.MONTHLY,
+                paymentLinkUrl = PremiumBillingConfig.MONTHLY_PAYMENT_LINK_URL,
+                intentId = "int_monthly_1"
+            )
+        )
+        assertTrue(monthlyUri.isSuccess)
+        assertEquals("https://rzp.io/rzp/r4S9hTKY", monthlyUri.getOrNull().toString())
+
+        val yearlyUri = RazorpayCheckoutLauncher.resolveSafePaymentLinkUri(
+            PaymentLinkLaunchRequest(
+                plan = PremiumPlanType.YEARLY,
+                paymentLinkUrl = PremiumBillingConfig.YEARLY_PAYMENT_LINK_URL,
+                intentId = "int_yearly_1"
+            )
+        )
+        assertTrue(yearlyUri.isSuccess)
+        assertEquals("https://rzp.io/rzp/dQdoEXA", yearlyUri.getOrNull().toString())
+
+        val untrusted = RazorpayCheckoutLauncher.resolveSafePaymentLinkUri(
+            PaymentLinkLaunchRequest(
+                plan = PremiumPlanType.MONTHLY,
+                paymentLinkUrl = "https://phishing.example/pay",
+                intentId = null
+            )
+        )
+        assertTrue(untrusted.isFailure)
+    }
+
+    @Test
+    fun paymentsApiClient_parsesPlansEnforcesZeroTrustAndComputesEarlyRenewalExtension() {
         val client = VeyraPaymentsApiClient()
 
         val plansJson = JSONObject(
             """
             {
               "plans": {
-                "monthly": { "plan_id": "plan_UAhPh8vJKD9Q12", "amount": 9900, "currency": "INR", "total_count": 12 },
-                "yearly": { "plan_id": "plan_UAhRPaNcy1lpQh", "amount": 99900, "currency": "INR", "total_count": 1 }
+                "monthly": {
+                  "payment_link_url": "https://rzp.io/rzp/r4S9hTKY",
+                  "amount": 9900,
+                  "currency": "INR",
+                  "validity_days": 30,
+                  "manual_renewal": true
+                },
+                "yearly": {
+                  "payment_link_url": "https://rzp.io/rzp/dQdoEXA",
+                  "amount": 99900,
+                  "currency": "INR",
+                  "validity_days": 365,
+                  "manual_renewal": true
+                }
               }
             }
             """.trimIndent()
@@ -113,7 +163,9 @@ class VeyraRazorpayPremiumTest {
         val plans = client.parsePlansPayload(plansJson)
         assertTrue(plans.getValue(PremiumPlanType.MONTHLY).isPricingLoadedFromServer)
         assertNotNull(plans.getValue(PremiumPlanType.MONTHLY).formattedPrice)
-        assertEquals(99900L, plans.getValue(PremiumPlanType.YEARLY).amountSubunits)
+        assertEquals(30, plans.getValue(PremiumPlanType.MONTHLY).validityDays)
+        assertEquals(365, plans.getValue(PremiumPlanType.YEARLY).validityDays)
+        assertEquals("https://rzp.io/rzp/dQdoEXA", plans.getValue(PremiumPlanType.YEARLY).paymentLinkUrl)
 
         // Unverified active payload MUST NOT unlock Premium
         val unverifiedActive = client.parseEntitlementPayload(
@@ -123,65 +175,81 @@ class VeyraRazorpayPremiumTest {
         assertFalse(unverifiedActive.verified)
         assertEquals(SubscriptionEntitlementStatus.PENDING_VERIFICATION, unverifiedActive.status)
 
-        // Expired timestamp must downgrade ACTIVE -> EXPIRED
+        // Expired timestamp must automatically downgrade ACTIVE -> EXPIRED
+        val nowMs = 1_800_000_000_000L
         val expiredSnapshot = PremiumEntitlementSnapshot(
             firebaseUid = testUser.uid,
             status = SubscriptionEntitlementStatus.ACTIVE,
             activePlan = PremiumPlanType.MONTHLY,
-            currentPeriodEndEpochMs = System.currentTimeMillis() - 60_000L,
+            activatedAtEpochMs = nowMs - 31L * 86_400_000L,
+            currentPeriodEndEpochMs = nowMs - 60_000L,
             verifiedByServer = true
         )
-        assertFalse(expiredSnapshot.isPremiumUnlocked())
+        assertFalse(expiredSnapshot.isPremiumUnlocked(nowMs))
         assertEquals(
             SubscriptionEntitlementStatus.EXPIRED,
-            expiredSnapshot.normalizedForCurrentTime().status
+            expiredSnapshot.normalizedForCurrentTime(nowMs).status
+        )
+
+        // Early renewal MUST extend existing expiry instead of resetting from now
+        val activeExpiry = nowMs + 10L * 86_400_000L
+        val activeSnapshot = PremiumEntitlementSnapshot(
+            firebaseUid = testUser.uid,
+            status = SubscriptionEntitlementStatus.ACTIVE,
+            activePlan = PremiumPlanType.MONTHLY,
+            activatedAtEpochMs = nowMs - 20L * 86_400_000L,
+            currentPeriodEndEpochMs = activeExpiry,
+            verifiedByServer = true
+        )
+        assertEquals(
+            activeExpiry + PremiumPlanType.MONTHLY.validityDurationMs,
+            activeSnapshot.projectedExpiryAfterRenewal(PremiumPlanType.MONTHLY, nowMs)
+        )
+        assertEquals(
+            activeExpiry + PremiumPlanType.YEARLY.validityDurationMs,
+            activeSnapshot.projectedExpiryAfterRenewal(PremiumPlanType.YEARLY, nowMs)
         )
     }
 
     @Test
-    fun checkoutLauncher_buildsOfficialOptionsAndParsesCancellationAndNetworkErrors() {
-        val req = CheckoutLaunchRequest(
-            subscriptionId = "sub_Live123456",
-            razorpayKeyId = "rzp_live_9876543210abcd",
-            plan = PremiumPlanType.YEARLY,
-            userEmail = testUser.email,
-            userName = testUser.displayName
-        )
-        val options = RazorpayCheckoutLauncher.buildSubscriptionCheckoutOptions(req)
-        assertEquals("VEYRA Browser", options.getString("name"))
-        assertEquals("sub_Live123456", options.getString("subscription_id"))
-        assertEquals("#00CFFF", options.getJSONObject("theme").getString("color"))
-        assertEquals(testUser.email, options.getJSONObject("prefill").getString("email"))
-        assertFalse(options.toString().contains("secret", ignoreCase = true))
-
-        val cancelled = RazorpayCheckoutLauncher.parseErrorCallback(Checkout.PAYMENT_CANCELED, null)
-        assertTrue(cancelled is RazorpayCheckoutCallback.Cancelled)
-
-        val networkErr = RazorpayCheckoutLauncher.parseErrorCallback(Checkout.NETWORK_ERROR, null)
-        assertTrue(networkErr is RazorpayCheckoutCallback.Error)
-    }
-
-    @Test
-    fun premiumViewModel_requiresExplicitConfirmation_neverUnlocksWithoutServerVerification_andUnlocksWhenVerified() = runBlocking {
-        var verifyEndpointReturnsSuccess = false
-        val capturedCreateBodies = mutableListOf<String>()
+    fun premiumViewModel_launchesExactLinks_neverUnlocksOnReturn_verifiesViaBackend_andSupportsEarlyRenewalAndExpiry() = runBlocking {
+        var backendStatusJson = """{"uid":"${testUser.uid}","verified":false,"status":"free","auto_renew":false}"""
+        val capturedInitiateBodies = mutableListOf<String>()
+        val capturedVerifyBodies = mutableListOf<String>()
+        val nowMs = System.currentTimeMillis()
+        val firstActivatedMs = nowMs
+        val firstExpiryMs = nowMs + PremiumPlanType.MONTHLY.validityDurationMs
+        val extendedExpiryMs = firstExpiryMs + PremiumPlanType.YEARLY.validityDurationMs
 
         val mockClient = buildMockApiClient { path, body ->
             when (path) {
                 "/health" -> 200 to """{"ok":true}"""
                 "/api/auth/verify" -> 200 to """{"ok":true,"uid":"${testUser.uid}"}"""
-                "/api/subscriptions/plans" -> 404 to """{"error":"Not Found"}"""
-                "/api/subscriptions/status" -> 404 to """{"error":"Not Found"}"""
-                "/api/subscriptions/create" -> {
-                    capturedCreateBodies.add(body)
-                    200 to """{"subscription_id":"sub_TestLive777","status":"created"}"""
-                }
-                "/api/subscriptions/verify" -> {
-                    if (!verifyEndpointReturnsSuccess) {
-                        404 to """{"error":"Not Found"}"""
+                "/api/subscriptions/plans" -> 200 to """{"plans":{"monthly":{"amount":9900,"currency":"INR","validity_days":30},"yearly":{"amount":99900,"currency":"INR","validity_days":365}}}"""
+                "/api/subscriptions/status" -> 200 to backendStatusJson
+                "/api/payment-links/initiate" -> {
+                    capturedInitiateBodies.add(body)
+                    val plan = JSONObject(body).getString("plan")
+                    val link = if (plan == "yearly") {
+                        PremiumBillingConfig.YEARLY_PAYMENT_LINK_URL
                     } else {
-                        val futureEndMs = System.currentTimeMillis() + 86_400_000L * 30L
-                        200 to """{"uid":"${testUser.uid}","verified":true,"status":"active","plan":"yearly","subscription_id":"sub_TestLive777","current_period_end":$futureEndMs}"""
+                        PremiumBillingConfig.MONTHLY_PAYMENT_LINK_URL
+                    }
+                    200 to """{"intent_id":"int_live_101","plan":"$plan","payment_link_url":"$link"}"""
+                }
+                "/api/payment-links/verify" -> {
+                    capturedVerifyBodies.add(body)
+                    val req = JSONObject(body)
+                    when (req.getString("payment_id")) {
+                        "pay_MonthlyValid01" -> {
+                            backendStatusJson = """{"uid":"${testUser.uid}","verified":true,"status":"active","plan":"monthly","activated_at":$firstActivatedMs,"expires_at":$firstExpiryMs,"last_payment_id":"pay_MonthlyValid01","auto_renew":false}"""
+                            200 to """{"uid":"${testUser.uid}","verified":true,"status":"active","plan":"monthly","activated_at":$firstActivatedMs,"expires_at":$firstExpiryMs,"last_payment_id":"pay_MonthlyValid01","auto_renew":false,"duplicate_ignored":false,"extended_from_existing_expiry":false}"""
+                        }
+                        "pay_YearlyEarly02" -> {
+                            backendStatusJson = """{"uid":"${testUser.uid}","verified":true,"status":"active","plan":"yearly","activated_at":$firstActivatedMs,"expires_at":$extendedExpiryMs,"last_payment_id":"pay_YearlyEarly02","auto_renew":false}"""
+                            200 to """{"uid":"${testUser.uid}","verified":true,"status":"active","plan":"yearly","activated_at":$firstActivatedMs,"expires_at":$extendedExpiryMs,"last_payment_id":"pay_YearlyEarly02","auto_renew":false,"duplicate_ignored":false,"extended_from_existing_expiry":true}"""
+                        }
+                        else -> 403 to """{"error":"Payment verification failed."}"""
                     }
                 }
                 else -> 404 to """{"error":"Not Found"}"""
@@ -198,65 +266,68 @@ class VeyraRazorpayPremiumTest {
             apiClient = mockClient,
             entitlementStore = PremiumEntitlementStore(context),
             tokenProvider = fakeTokenProvider,
-            configuredPublicKeyIdProvider = { "rzp_live_validpublickey99" },
             networkCheck = { true }
         )
 
-        // 1. Requesting subscription opens confirmation dialog only — NEVER auto-launches checkout
-        vm.requestSubscribeConfirmation(PremiumPlanType.YEARLY, testUser)
-        assertEquals(PremiumPlanType.YEARLY, vm.uiState.value.pendingConfirmationPlan)
-        assertNull(vm.uiState.value.pendingCheckoutLaunch)
+        // 1. Selecting Subscribe Monthly opens confirmation dialog — NEVER opens link immediately
+        vm.requestSubscribeConfirmation(PremiumPlanType.MONTHLY, testUser)
+        assertEquals(PremiumPlanType.MONTHLY, vm.uiState.value.pendingConfirmationPlan)
+        assertNull(vm.uiState.value.pendingPaymentLinkLaunch)
 
-        // 2. Confirming calls POST /api/subscriptions/create with {"plan":"yearly"} and emits CheckoutLaunchRequest
-        vm.confirmAndCreateLiveSubscription(testUser)
-        waitUntil { vm.uiState.value.pendingCheckoutLaunch != null }
+        // 2. Confirming initiates on backend and emits exact Monthly Razorpay Payment Link
+        vm.confirmAndOpenPaymentLink(testUser)
+        waitUntil { vm.uiState.value.pendingPaymentLinkLaunch != null }
 
-        assertEquals(1, capturedCreateBodies.size)
-        assertEquals("yearly", JSONObject(capturedCreateBodies.first()).getString("plan"))
-        assertEquals("sub_TestLive777", vm.uiState.value.pendingCheckoutLaunch?.subscriptionId)
-        assertEquals("rzp_live_validpublickey99", vm.uiState.value.pendingCheckoutLaunch?.razorpayKeyId)
-        vm.consumePendingCheckoutLaunch()
+        assertEquals(1, capturedInitiateBodies.size)
+        assertEquals("monthly", JSONObject(capturedInitiateBodies.first()).getString("plan"))
+        assertEquals(PremiumBillingConfig.MONTHLY_PAYMENT_LINK_URL, vm.uiState.value.pendingPaymentLinkLaunch?.paymentLinkUrl)
+        assertEquals(PremiumPlanType.MONTHLY, vm.uiState.value.awaitingReturnVerificationPlan)
+        vm.consumePendingPaymentLinkLaunch()
 
-        // 3. Razorpay client success callback MUST NOT unlock Premium when backend verify route is 404!
-        vm.handleRazorpayCallback(
-            RazorpayCheckoutCallback.Success(
-                paymentId = "pay_Live001",
-                subscriptionId = "sub_TestLive777",
-                signature = "sig_hmac_test"
-            )
-        )
-        waitUntil { !vm.uiState.value.isVerifyingPayment }
+        // 3. CRITICAL: Returning from the Razorpay Payment Link page MUST NOT activate Premium!
+        vm.onReturnedFromPaymentLink(testUser)
+        waitUntil { !vm.uiState.value.isRefreshingStatus }
+        assertFalse("Returning from payment page must NEVER unlock Premium locally", vm.uiState.value.isPremiumActive)
+        assertEquals(SubscriptionEntitlementStatus.FREE, vm.uiState.value.entitlement.status)
 
-        assertFalse("Premium must stay locked without server verification", vm.uiState.value.isPremiumActive)
-        assertFalse(vm.uiState.value.backendReadiness.verificationEndpointAvailable)
-
-        // 4. Once backend /api/subscriptions/verify confirms signature + active status, Premium unlocks!
-        verifyEndpointReturnsSuccess = true
-        vm.handleRazorpayCallback(
-            RazorpayCheckoutCallback.Success(
-                paymentId = "pay_Live002",
-                subscriptionId = "sub_TestLive777",
-                signature = "sig_hmac_valid"
-            )
-        )
+        // 4. Server-verified Monthly payment unlocks Premium with 30-day expiry & manual renewal
+        vm.verifyPaymentIdOnServer("pay_MonthlyValid01", testUser)
         waitUntil { !vm.uiState.value.isVerifyingPayment && vm.uiState.value.isPremiumActive }
 
         assertTrue(vm.uiState.value.isPremiumActive)
-        assertEquals(PremiumPlanType.YEARLY, vm.uiState.value.entitlement.activePlan)
-        assertTrue(vm.uiState.value.entitlement.verifiedByServer)
+        assertEquals(PremiumPlanType.MONTHLY, vm.uiState.value.entitlement.activePlan)
+        assertEquals(firstActivatedMs, vm.uiState.value.entitlement.activatedAtEpochMs)
+        assertEquals(firstExpiryMs, vm.uiState.value.entitlement.currentPeriodEndEpochMs)
+        assertFalse(vm.uiState.value.entitlement.autoRenewEnabled)
 
-        // 5. Signing out immediately revokes Premium access back to Free locked state
+        // 5. Active Premium user can manually renew early with Yearly link & extend existing expiry
+        vm.requestSubscribeConfirmation(PremiumPlanType.YEARLY, testUser)
+        assertEquals(PremiumPlanType.YEARLY, vm.uiState.value.pendingConfirmationPlan)
+        vm.confirmAndOpenPaymentLink(testUser)
+        waitUntil { vm.uiState.value.pendingPaymentLinkLaunch != null }
+        assertEquals(PremiumBillingConfig.YEARLY_PAYMENT_LINK_URL, vm.uiState.value.pendingPaymentLinkLaunch?.paymentLinkUrl)
+        vm.consumePendingPaymentLinkLaunch()
+
+        vm.verifyPaymentIdOnServer("pay_YearlyEarly02", testUser)
+        waitUntil { !vm.uiState.value.isVerifyingPayment && vm.uiState.value.entitlement.currentPeriodEndEpochMs == extendedExpiryMs }
+        assertEquals(extendedExpiryMs, vm.uiState.value.entitlement.currentPeriodEndEpochMs)
+        assertEquals(PremiumPlanType.YEARLY, vm.uiState.value.entitlement.activePlan)
+
+        // 6. Signing out immediately revokes cached Premium access back to Free locked state
         vm.syncForUser(null)
         assertFalse(vm.uiState.value.isPremiumActive)
         assertEquals(SubscriptionEntitlementStatus.FREE, vm.uiState.value.entitlement.status)
     }
 
     @Test
-    fun veyraPremiumScreen_andCrownBadge_renderPlansConfirmationAndLockStates() {
-        var subscribeRequestedPlan: PremiumPlanType? = null
+    fun veyraPremiumScreen_rendersSeparateMonthlyAndYearlyButtonsAndVerifyDialog() {
+        val requestedPlans = mutableListOf<PremiumPlanType>()
+        var submittedPaymentId: String? = null
+
         val uiState = PremiumUiState(
-            selectedPlan = PremiumPlanType.MONTHLY,
+            selectedPlan = PremiumPlanType.YEARLY,
             pendingConfirmationPlan = null,
+            showVerifyPaymentIdDialog = false,
             highlightedFeature = PremiumFeature.PRIVATE_STORAGE
         )
 
@@ -267,10 +338,13 @@ class VeyraRazorpayPremiumTest {
                     signedInUser = testUser,
                     onBack = {},
                     onSelectPlan = {},
-                    onRequestSubscribe = { subscribeRequestedPlan = it },
-                    onConfirmLiveSubscribe = {},
+                    onRequestSubscribe = { requestedPlans.add(it) },
+                    onConfirmLivePaymentLink = {},
                     onDismissSubscribeConfirmation = {},
                     onCheckOrRestoreStatus = {},
+                    onOpenVerifyPaymentId = {},
+                    onDismissVerifyPaymentId = {},
+                    onSubmitVerifyPaymentId = { submittedPaymentId = it },
                     onOpenSignIn = {},
                     onClearNotice = {}
                 )
@@ -278,19 +352,65 @@ class VeyraRazorpayPremiumTest {
         }
 
         composeRule.onNodeWithTag("veyra_premium_screen").assertIsDisplayed()
+
+        // Yearly and Monthly plan cards
         composeRule.onNodeWithTag("veyra_premium_list")
             .performScrollToNode(hasTestTag("plan_card_yearly"))
         composeRule.onNodeWithTag("plan_card_yearly").assertIsDisplayed()
         composeRule.onNodeWithTag("veyra_premium_list")
             .performScrollToNode(hasTestTag("plan_card_monthly"))
         composeRule.onNodeWithTag("plan_card_monthly").assertIsDisplayed()
-        composeRule.onNodeWithText("Plan ID: plan_UAhPh8vJKD9Q12").assertIsDisplayed()
-        composeRule.onNodeWithText("Plan ID: plan_UAhRPaNcy1lpQh").assertIsDisplayed()
+
+        // Dedicated Subscribe Yearly button
+        composeRule.onNodeWithTag("veyra_premium_list")
+            .performScrollToNode(hasTestTag("premium_subscribe_yearly_button"))
+        composeRule.onNodeWithText("Subscribe Yearly", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("premium_subscribe_yearly_button").performClick()
+
+        // Dedicated Subscribe Monthly button
+        composeRule.onNodeWithTag("veyra_premium_list")
+            .performScrollToNode(hasTestTag("premium_subscribe_monthly_button"))
+        composeRule.onNodeWithText("Subscribe Monthly", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("premium_subscribe_monthly_button").performClick()
+
+        assertEquals(listOf(PremiumPlanType.YEARLY, PremiumPlanType.MONTHLY), requestedPlans)
+        assertNull(submittedPaymentId)
+    }
+
+    @Test
+    fun veyraPremiumScreen_verifyPaymentIdAndRefreshButtons_invokeCallbacks() {
+        var openVerifyDialogCount = 0
+        var checkStatusCount = 0
+
+        composeRule.setContent {
+            VeyraBrowserTheme {
+                VeyraPremiumScreen(
+                    uiState = PremiumUiState(showVerifyPaymentIdDialog = false),
+                    signedInUser = testUser,
+                    onBack = {},
+                    onSelectPlan = {},
+                    onRequestSubscribe = {},
+                    onConfirmLivePaymentLink = {},
+                    onDismissSubscribeConfirmation = {},
+                    onCheckOrRestoreStatus = { checkStatusCount++ },
+                    onOpenVerifyPaymentId = { openVerifyDialogCount++ },
+                    onDismissVerifyPaymentId = {},
+                    onSubmitVerifyPaymentId = {},
+                    onOpenSignIn = {},
+                    onClearNotice = {}
+                )
+            }
+        }
 
         composeRule.onNodeWithTag("veyra_premium_list")
-            .performScrollToNode(hasTestTag("premium_subscribe_button"))
-        composeRule.onNodeWithTag("premium_subscribe_button").performClick()
-        assertEquals(PremiumPlanType.MONTHLY, subscribeRequestedPlan)
+            .performScrollToNode(hasTestTag("premium_verify_payment_id_button"))
+        composeRule.onNodeWithTag("premium_verify_payment_id_button").assertIsDisplayed().performClick()
+        assertEquals(1, openVerifyDialogCount)
+
+        composeRule.onNodeWithTag("veyra_premium_list")
+            .performScrollToNode(hasTestTag("premium_restore_button"))
+        composeRule.onNodeWithTag("premium_restore_button").assertIsDisplayed().performClick()
+        assertEquals(1, checkStatusCount)
     }
 
     @Test
