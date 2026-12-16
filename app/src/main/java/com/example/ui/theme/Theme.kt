@@ -1,16 +1,20 @@
 package com.example.ui.theme
 
 import android.app.Activity
+import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
@@ -155,8 +159,10 @@ fun VeyraBrowserTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     accentPreset: AccentPreset = AccentPreset.ELECTRIC_CYAN,
     isPrivate: Boolean = false,
+    dynamicColor: Boolean = true,
     content: @Composable () -> Unit
 ) {
+    val context = LocalContext.current
     val systemDark = isSystemInDarkTheme()
     val useDark = resolveVeyraDarkState(
         themeMode = themeMode,
@@ -164,12 +170,21 @@ fun VeyraBrowserTheme(
         systemDark = systemDark
     )
 
-    val colorScheme = resolveVeyraColorScheme(
-        themeMode = themeMode,
-        accentPreset = accentPreset,
-        isPrivate = isPrivate,
-        systemDark = systemDark
-    )
+    val colorScheme = if (
+        dynamicColor &&
+        !isPrivate &&
+        themeMode == ThemeMode.SYSTEM &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    ) {
+        if (useDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    } else {
+        resolveVeyraColorScheme(
+            themeMode = themeMode,
+            accentPreset = accentPreset,
+            isPrivate = isPrivate,
+            systemDark = systemDark
+        )
+    }
 
     val view = LocalView.current
     if (!view.isInEditMode) {

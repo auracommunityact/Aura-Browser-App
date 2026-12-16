@@ -157,7 +157,7 @@ class VeyraChromeReplicaUiTest {
     }
 
     @Test(timeout = 20_000L)
-    fun newTabPage_preservesVeyraBrandingAndRenders2x4CircularShortcutsAndNeverShowsChrome() {
+    fun newTabPage_preservesVeyraBrandingAndRendersHomepageV2WithoutShortcuts() {
         composeRule.setContent {
             VeyraBrowserTheme(themeMode = ThemeMode.LIGHT, isPrivate = false) {
                 HomeScreen(
@@ -175,9 +175,7 @@ class VeyraChromeReplicaUiTest {
                     onOpenLibrary = {},
                     onOpenNotificationCenter = {},
                     onOpenWebsitePermissions = {},
-                    onOpenSettings = {},
-                    onAddCustomShortcut = { _, _ -> },
-                    onRemoveCustomShortcut = {}
+                    onOpenSettings = {}
                 )
             }
         }
@@ -186,8 +184,10 @@ class VeyraChromeReplicaUiTest {
         composeRule.onNodeWithTag("ntp_veyra_brand_header").assertIsDisplayed()
         composeRule.onNodeWithText("Veyra").assertIsDisplayed()
         composeRule.onNodeWithTag("ntp_search_pill").assertIsDisplayed()
-        composeRule.onNodeWithTag("ntp_shortcuts_grid").assertIsDisplayed()
-        composeRule.onNodeWithTag("home_add_shortcut_tile").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_weather_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_discover_section").assertIsDisplayed()
+        composeRule.onNodeWithTag("ntp_shortcuts_grid").assertDoesNotExist()
+        composeRule.onNodeWithTag("home_add_shortcut_tile").assertDoesNotExist()
         composeRule.onNodeWithText("Chrome", substring = true, ignoreCase = true).assertDoesNotExist()
     }
 

@@ -81,6 +81,7 @@ import com.example.ui.browser.PopupGeckoOverlay
 import com.example.ui.browser.ShortcutBottomSheet
 import com.example.ui.downloads.ApkSecurityInstallDialog
 import com.example.ui.downloads.PendingDownloadConfirmationDialog
+import com.example.ui.home.HomeFeedViewModel
 import com.example.ui.home.HomeScreen
 import com.example.ui.library.LibraryScreen
 import com.example.ui.notifications.NotificationCenterScreen
@@ -464,6 +465,14 @@ private fun VeyraBrowserApp(
         }
     )
 
+    val homeFeedViewModel: HomeFeedViewModel = viewModel(
+        factory = viewModelFactory {
+            initializer {
+                HomeFeedViewModel(application = context.applicationContext as android.app.Application)
+            }
+        }
+    )
+
     DisposableEffect(viewModel) {
         onBindViewModel(viewModel)
         onDispose { onBindViewModel(null) }
@@ -551,6 +560,16 @@ private fun VeyraBrowserApp(
     val privateStorageNodes by viewModel.privateStorageNodes.collectAsStateWithLifecycle()
     val privateStorageUsage by viewModel.privateStorageUsage.collectAsStateWithLifecycle()
     val readingModeState by viewModel.readingModeState.collectAsStateWithLifecycle()
+    val weatherUiState by homeFeedViewModel.weatherUiState.collectAsStateWithLifecycle()
+    val cityPickerState by homeFeedViewModel.cityPickerState.collectAsStateWithLifecycle()
+    val discoverUiState by homeFeedViewModel.discoverUiState.collectAsStateWithLifecycle()
+    val homeFeedNotice by homeFeedViewModel.noticeMessage.collectAsStateWithLifecycle()
+
+    LaunchedEffect(homeFeedNotice) {
+        val msg = homeFeedNotice ?: return@LaunchedEffect
+        homeFeedViewModel.consumeNotice()
+        viewModel.showMessage(msg)
+    }
 
     LaunchedEffect(pendingOpenPrivateStorageUnlock) {
         if (pendingOpenPrivateStorageUnlock) {
@@ -1165,6 +1184,7 @@ private fun VeyraBrowserApp(
                                     bookmarks = bookmarks,
                                     unreadNotificationCount = unreadNotificationCount,
                                     faviconStates = faviconStates,
+                                    recentSearches = recentSearches,
                                     isSearchSubmitting = isSearchSubmitting,
                                     searchError = searchError,
                                     accountTitle = signedInUser?.displayName?.ifBlank { signedInUser.email },
@@ -1195,7 +1215,38 @@ private fun VeyraBrowserApp(
                                     privateStorageFileCount = privateStorageUsage.totalFileCount,
                                     onOpenGhostControlCenter = { viewModel.openGhostControlCenter() },
                                     onExecuteGhostPanic = { viewModel.executeGhostPanic() },
-                                    onOpenPrivateStorage = { viewModel.openPrivateStorage() }
+                                    onOpenPrivateStorage = { viewModel.openPrivateStorage() },
+                                    weatherUiState = weatherUiState,
+                                    cityPickerState = cityPickerState,
+                                    discoverUiState = discoverUiState,
+                                    onHomepageOpened = { homeFeedViewModel.onHomepageOpened() },
+                                    onLocationPermissionResult = { granted ->
+                                        homeFeedViewModel.onLocationPermissionResult(granted)
+                                    },
+                                    onRefreshWeather = { homeFeedViewModel.refreshWeather(force = true) },
+                                    onCitySearchQueryChange = { homeFeedViewModel.onCitySearchQueryChanged(it) },
+                                    onSelectManualCity = { homeFeedViewModel.selectManualCity(it) },
+                                    onUseDeviceLocationForWeather = { homeFeedViewModel.useDeviceLocationForWeather() },
+                                    onClearCityPicker = { homeFeedViewModel.clearCityPickerState() },
+                                    onRefreshDiscover = { homeFeedViewModel.refreshDiscover(force = true) },
+                                    onSelectDiscoverFilter = { homeFeedViewModel.selectFilter(it) },
+                                    onLoadMoreDiscover = { homeFeedViewModel.loadMoreArticles() },
+                                    onDiscoverArticleClick = { homeFeedViewModel.onArticleClicked(it) },
+                                    onToggleSaveDiscoverArticle = { homeFeedViewModel.onToggleSaveArticle(it) },
+                                    onHideDiscoverStory = { homeFeedViewModel.onHideStory(it) },
+                                    onNotInterestedDiscoverTopic = { homeFeedViewModel.onNotInterestedInTopic(it) },
+                                    onLessFromDiscoverSource = { homeFeedViewModel.onLessFromSource(it) },
+                                    onMoreFromDiscoverTopic = { homeFeedViewModel.onMoreFromTopic(it) },
+                                    onReportDiscoverContent = { homeFeedViewModel.onReportContent(it) },
+                                    onToggleDiscoverInterest = { cat, selected ->
+                                        homeFeedViewModel.onToggleInterest(cat, selected)
+                                    },
+                                    onToggleDiscoverLanguage = { lang, selected ->
+                                        homeFeedViewModel.onToggleLanguage(lang, selected)
+                                    },
+                                    onResetDiscoverPersonalization = {
+                                        homeFeedViewModel.onResetPersonalization()
+                                    }
                                 )
                             }
 
