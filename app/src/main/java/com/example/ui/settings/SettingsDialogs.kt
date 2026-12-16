@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.BuildConfig
 import com.example.R
+import com.example.ai.ui.LocalAiDiagnosticDialog
 import com.example.browser.GeckoEngineInfo
 import com.example.browser.PasskeyCapabilityReport
 import com.example.browser.WebAuthDiagnostics
@@ -98,6 +99,7 @@ internal enum class SettingsDialogType {
     PASSKEYS_AND_AUTOFILL,
     ENGINE_INFO,
     DEBUG_INFO,
+    LOCAL_AI_DIAGNOSTIC,
     OPEN_SOURCE,
     PRIVACY_POLICY,
     TERMS,
@@ -855,6 +857,10 @@ internal fun SettingsDialogHost(
                 mono = true,
                 onDismiss = onDismiss
             )
+        }
+
+        SettingsDialogType.LOCAL_AI_DIAGNOSTIC -> {
+            LocalAiDiagnosticDialog(onDismiss = onDismiss)
         }
 
         SettingsDialogType.OPEN_SOURCE -> {

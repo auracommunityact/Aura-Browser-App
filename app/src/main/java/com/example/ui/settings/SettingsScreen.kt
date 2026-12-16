@@ -1177,6 +1177,25 @@ fun SettingsScreen(
         add(
             SearchableSettingRow(
                 SettingsSearchEntry(
+                    id = "local_ai_diagnostic",
+                    section = SECTION_ADVANCED,
+                    title = "Local AI Runtime (Phase 1 Diagnostic)",
+                    subtitle = "Gemma 4 / llama.cpp ARM64 runtime, RAM check & local GGUF test",
+                    keywords = "local ai gemma gemma4 gguf llama llama.cpp native runtime diagnostic inference offline"
+                )
+            ) {
+                VeyraSettingsItem(
+                    icon = Icons.Default.Memory,
+                    title = "Local AI Runtime (Phase 1 Diagnostic)",
+                    subtitle = "ARM64 llama.cpp runtime, RAM check & local .gguf test",
+                    onClick = { activeDialog = SettingsDialogType.LOCAL_AI_DIAGNOSTIC },
+                    modifier = Modifier.testTag("settings_local_ai_diagnostic_row")
+                )
+            }
+        )
+        add(
+            SearchableSettingRow(
+                SettingsSearchEntry(
                     id = "reset_all_settings",
                     section = SECTION_ADVANCED,
                     title = "Reset all settings to default",

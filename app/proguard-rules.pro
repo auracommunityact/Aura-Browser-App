@@ -37,3 +37,10 @@
 -keep class org.mozilla.geckoview.WebAuthnTokenManager { *; }
 -keep class org.mozilla.gecko.util.WebAuthnUtils { *; }
 -keep class org.mozilla.gecko.util.WebAuthnUtils$* { *; }
+
+# Preserve VEYRA local llama.cpp JNI bridge and streaming callbacks
+-keep class com.example.ai.nativebridge.VeyraLlamaNative { *; }
+-keep class com.example.ai.nativebridge.TokenStreamCallback { *; }
+-keepclasseswithmembernames class com.example.ai.nativebridge.** {
+    native <methods>;
+}

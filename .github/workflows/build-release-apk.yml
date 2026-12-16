@@ -31,12 +31,12 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Accept Android SDK licenses and ensure SDK 36.1
+      - name: Accept Android SDK licenses and ensure SDK 36.1, NDK 28.2, CMake 3.22.1
         run: |
           SDKMANAGER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
           if [ -x "$SDKMANAGER" ]; then
             yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
-            "$SDKMANAGER" "platforms;android-36.1" "build-tools;36.0.0" > /dev/null 2>&1 || true
+            "$SDKMANAGER" "platforms;android-36.1" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1" > /dev/null 2>&1 || true
           fi
 
       - name: Set up Gradle

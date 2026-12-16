@@ -176,4 +176,6 @@
     <string name="premium_screen_title">VEYRA Premium</string>
     <string name="premium_badge_locked_desc">Premium feature locked</string>
     <string name="premium_badge_unlocked_desc">Premium feature unlocked</string>
+    <string name="local_ai_diagnostic_title">Local AI Runtime Diagnostic</string>
+    <string name="local_ai_diagnostic_subtitle">Phase 1 Gemma 4 / llama.cpp ARM64 verification</string>
 </resources>
