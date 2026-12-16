@@ -337,10 +337,12 @@ class BrowserViewModel(
         },
         onGeckoRuntimeReady = {
             privateDnsController.onGeckoRuntimeReady()
+            val runtime = com.example.browser.GeckoRuntimeProvider.getRuntimeOrNull()
             com.example.ui.pcmode.GeckoPcModeBridge.syncWithRuntime(
-                runtime = com.example.browser.GeckoRuntimeProvider.getRuntimeOrNull(),
+                runtime = runtime,
                 enabled = com.example.settings.PcModeStore.isPcModeEnabled(appContext)
             )
+            com.example.reader.GeckoReaderBridge.ensureInstalled(runtime)
         }
     )
 
@@ -366,6 +368,12 @@ class BrowserViewModel(
 
     private val _shortcutSheetState = MutableStateFlow(ShortcutSheetUiState())
     val shortcutSheetState: StateFlow<ShortcutSheetUiState> = _shortcutSheetState.asStateFlow()
+
+    private val _readingModeState = MutableStateFlow<com.example.reader.ReadingModeUiState>(
+        com.example.reader.ReadingModeUiState.Inactive
+    )
+    val readingModeState: StateFlow<com.example.reader.ReadingModeUiState> = _readingModeState.asStateFlow()
+    private var readingModeJob: kotlinx.coroutines.Job? = null
 
     val activeTab: StateFlow<BrowserTab?> = combine(tabs, activeTabId) { list, id ->
         list.firstOrNull { it.id == id } ?: list.firstOrNull()
@@ -1807,6 +1815,73 @@ class BrowserViewModel(
     }
     fun updateOpenLinksInNewTab(enabled: Boolean) = viewModelScope.launch { settingsRepo.setOpenLinksInNewTab(enabled) }
     fun updateThemeMode(mode: ThemeMode) = viewModelScope.launch { settingsRepo.setThemeMode(mode) }
+    fun updateReadingModeTheme(theme: com.example.reader.ReadingModeTheme) =
+        viewModelScope.launch { settingsRepo.setReadingModeTheme(theme) }
+    fun updateReadingModeFontFamily(fontFamily: com.example.reader.ReadingModeFontFamily) =
+        viewModelScope.launch { settingsRepo.setReadingModeFontFamily(fontFamily) }
+    fun updateReadingModeFontSizePercent(percent: Int) =
+        viewModelScope.launch { settingsRepo.setReadingModeFontSizePercent(percent) }
+    fun updateReadingModeLineSpacing(lineSpacing: com.example.reader.ReadingModeLineSpacing) =
+        viewModelScope.launch { settingsRepo.setReadingModeLineSpacing(lineSpacing) }
+
+    fun toggleReadingMode() {
+        val current = _readingModeState.value
+        val tab = tabManager.getActiveTab()
+        if (current.isActive && current.activeTabId == tab?.id) {
+            exitReadingMode()
+        } else {
+            enterReadingMode()
+        }
+    }
+
+    fun exitReadingMode() {
+        readingModeJob?.cancel()
+        readingModeJob = null
+        _readingModeState.value = com.example.reader.ReadingModeUiState.Inactive
+    }
+
+    fun enterReadingMode() {
+        val tab = tabManager.getActiveTab() ?: return
+        val url = tab.url.trim()
+        if (tab.isHomePage || url.isBlank() || (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true))) {
+            showMessage("Reading mode is available on webpages")
+            return
+        }
+
+        readingModeJob?.cancel()
+        _readingModeState.value = com.example.reader.ReadingModeUiState.Loading(
+            tabId = tab.id,
+            url = url,
+            pageTitle = tab.title.ifBlank { com.example.reader.ArticleHtmlExtractor.extractHost(url) }
+        )
+
+        readingModeJob = viewModelScope.launch {
+            val extracted = com.example.reader.GeckoReaderBridge.extractArticleForPage(
+                runtime = com.example.browser.GeckoRuntimeProvider.getRuntimeOrNull(),
+                pageUrl = url,
+                fallbackTitle = tab.title
+            )
+            // Ensure tab hasn't changed away while extracting
+            val latestTab = tabManager.getActiveTab()
+            if (latestTab?.id != tab.id) {
+                _readingModeState.value = com.example.reader.ReadingModeUiState.Inactive
+                return@launch
+            }
+            if (extracted != null && extracted.blocks.isNotEmpty()) {
+                _readingModeState.value = com.example.reader.ReadingModeUiState.Ready(
+                    tabId = tab.id,
+                    article = extracted
+                )
+            } else {
+                _readingModeState.value = com.example.reader.ReadingModeUiState.Unavailable(
+                    tabId = tab.id,
+                    url = url,
+                    pageTitle = tab.title.ifBlank { com.example.reader.ArticleHtmlExtractor.extractHost(url) },
+                    reason = "Simplified view isn't available for this page. It may not contain a readable article."
+                )
+            }
+        }
+    }
     fun updateAccentPreset(preset: AccentPreset) = viewModelScope.launch { settingsRepo.setAccentPreset(preset) }
     fun updateHomeWallpaper(wallpaper: HomeWallpaper) = viewModelScope.launch { settingsRepo.setHomeWallpaper(wallpaper) }
     fun updateToolbarAtBottom(atBottom: Boolean) = viewModelScope.launch { settingsRepo.setToolbarAtBottom(atBottom) }

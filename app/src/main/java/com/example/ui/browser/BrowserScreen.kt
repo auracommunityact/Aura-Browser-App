@@ -89,6 +89,11 @@ import com.example.ghost.GhostSessionSnapshot
 import com.example.ghost.GhostShieldState
 import com.example.navigation.LibrarySection
 import com.example.network.NetworkSnapshot
+import com.example.reader.ReadingModeAppearance
+import com.example.reader.ReadingModeFontFamily
+import com.example.reader.ReadingModeLineSpacing
+import com.example.reader.ReadingModeTheme
+import com.example.reader.ReadingModeUiState
 import com.example.tabs.BrowserTab
 import com.example.ui.theme.VeyraChromeBlue
 import org.mozilla.geckoview.GeckoView
@@ -164,7 +169,16 @@ fun BrowserScreen(
     networkSnapshot: NetworkSnapshot = NetworkSnapshot(),
     onRetryWithConnectivityCheck: () -> Unit = onReloadOrStop,
     onOpenCaptivePortalLogin: () -> Unit = {},
-    onGoBackToSafety: () -> Unit = { if (!onGoBack()) onGoHome() }
+    onGoBackToSafety: () -> Unit = { if (!onGoBack()) onGoHome() },
+    readingModeState: ReadingModeUiState = ReadingModeUiState.Inactive,
+    readingModeAppearance: ReadingModeAppearance = ReadingModeAppearance(),
+    onToggleReadingMode: () -> Unit = {},
+    onExitReadingMode: () -> Unit = {},
+    onRetryReadingMode: () -> Unit = {},
+    onUpdateReadingModeTheme: (ReadingModeTheme) -> Unit = {},
+    onUpdateReadingModeFontFamily: (ReadingModeFontFamily) -> Unit = {},
+    onUpdateReadingModeFontSizePercent: (Int) -> Unit = {},
+    onUpdateReadingModeLineSpacing: (ReadingModeLineSpacing) -> Unit = {}
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -174,12 +188,39 @@ fun BrowserScreen(
     var findQuery by remember { mutableStateOf("") }
     var isMenuOpen by remember { mutableStateOf(false) }
 
+    val isWebArticleEligible = remember(tab.isHomePage, tab.url, tab.errorState) {
+        !tab.isHomePage &&
+            tab.errorState == null &&
+            (tab.url.startsWith("http://", ignoreCase = true) ||
+                tab.url.startsWith("https://", ignoreCase = true))
+    }
+    val isReadingModeForThisTab = readingModeState.isActive && readingModeState.activeTabId == tab.id
+
+    // Exit Reading Mode automatically when switching tabs or navigating away to a different URL.
+    LaunchedEffect(tab.id, tab.url, readingModeState) {
+        if (!readingModeState.isActive) return@LaunchedEffect
+        val stateTabId = readingModeState.activeTabId
+        val stateUrl = when (readingModeState) {
+            is ReadingModeUiState.Loading -> readingModeState.url
+            is ReadingModeUiState.Ready -> readingModeState.article.url
+            is ReadingModeUiState.Unavailable -> readingModeState.url
+            ReadingModeUiState.Inactive -> ""
+        }
+        val tabChanged = stateTabId != null && stateTabId != tab.id
+        val urlChanged = stateUrl.isNotBlank() &&
+            tab.url.isNotBlank() &&
+            !tab.url.equals(stateUrl, ignoreCase = true)
+        if (tabChanged || urlChanged || tab.isHomePage) {
+            onExitReadingMode()
+        }
+    }
+
     // Hardware-accelerated top toolbar auto-hide/reveal synced to GeckoView scrollY
     var lastScrollY by remember(tab.id) { mutableIntStateOf(0) }
     var toolbarVisible by remember(tab.id) { mutableStateOf(true) }
 
-    LaunchedEffect(activeTabScrollY, tab.isLoading, isFindInPageVisible, isMenuOpen) {
-        if (tab.isLoading || isFindInPageVisible || isMenuOpen || activeTabScrollY <= 16) {
+    LaunchedEffect(activeTabScrollY, tab.isLoading, isFindInPageVisible, isMenuOpen, isReadingModeForThisTab) {
+        if (tab.isLoading || isFindInPageVisible || isMenuOpen || isReadingModeForThisTab || activeTabScrollY <= 16) {
             toolbarVisible = true
         } else {
             val delta = activeTabScrollY - lastScrollY
@@ -219,6 +260,7 @@ fun BrowserScreen(
                 findQuery = ""
                 onToggleFindInPage(false)
             }
+            isReadingModeForThisTab -> onExitReadingMode()
             else -> onGoBack()
         }
     }
@@ -280,6 +322,9 @@ fun BrowserScreen(
                                 },
                                 onSiteInfoClick = onOpenSiteSettings,
                                 onReloadOrStop = onReloadOrStop,
+                                showReadingModeAction = isWebArticleEligible,
+                                isReadingModeActive = isReadingModeForThisTab,
+                                onToggleReadingMode = onToggleReadingMode,
                                 modifier = Modifier
                                     .weight(1f)
                                     .padding(start = if (showHomeButton) 0.dp else 8.dp)
@@ -386,7 +431,9 @@ fun BrowserScreen(
                                     },
                                     onFindInPage = { onToggleFindInPage(true) },
                                     onToggleDesktopSite = onToggleDesktopMode,
-                                    onOpenSettings = onOpenSettings
+                                    onOpenSettings = onOpenSettings,
+                                    isReadingModeActive = isReadingModeForThisTab,
+                                    onToggleReadingMode = onToggleReadingMode
                                 )
                             }
                         }
@@ -623,6 +670,39 @@ fun BrowserScreen(
                             onGoHome = onGoHome
                         )
                     }
+                }
+
+                // Chrome Simplified View / Reading Mode overlay (keeps live GeckoView session intact underneath)
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = isReadingModeForThisTab,
+                    enter = fadeIn(animationSpec = tween(160)),
+                    exit = fadeOut(animationSpec = tween(130))
+                ) {
+                    ChromeReadingModeView(
+                        state = readingModeState,
+                        appearance = readingModeAppearance,
+                        onExitReadingMode = onExitReadingMode,
+                        onRetryExtraction = onRetryReadingMode,
+                        onShareArticle = { shareTitle, shareUrl ->
+                            if (shareUrl.isNotBlank()) {
+                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, shareTitle)
+                                    putExtra(Intent.EXTRA_TEXT, shareUrl)
+                                }
+                                runCatching {
+                                    context.startActivity(
+                                        Intent.createChooser(shareIntent, "Share via Veyra")
+                                    )
+                                }
+                            }
+                        },
+                        onSelectTheme = onUpdateReadingModeTheme,
+                        onSelectFontFamily = onUpdateReadingModeFontFamily,
+                        onFontSizePercentChange = onUpdateReadingModeFontSizePercent,
+                        onSelectLineSpacing = onUpdateReadingModeLineSpacing,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
             }
         }

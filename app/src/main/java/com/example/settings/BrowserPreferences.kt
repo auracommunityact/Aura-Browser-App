@@ -153,7 +153,8 @@ data class BrowserPreferences(
     val largeFileThresholdMb: Int = 50,
     val privateDnsConfig: PrivateDnsConfig = PrivateDnsConfig(),
     val adBlockWhitelist: List<WhitelistEntry> = emptyList(),
-    val persistedProtectionStats: ProtectionStats = ProtectionStats()
+    val persistedProtectionStats: ProtectionStats = ProtectionStats(),
+    val readingModeAppearance: com.example.reader.ReadingModeAppearance = com.example.reader.ReadingModeAppearance()
 ) {
     val restoreSessionOnStart: Boolean
         get() = startupBehavior == StartupBehavior.RESTORE_LAST_SESSION
@@ -243,6 +244,12 @@ class BrowserPreferencesRepository(private val context: Context) {
         val TOOLBAR_SHORTCUT = stringPreferencesKey("toolbar_shortcut")
         val PREFERRED_LANGUAGE = stringPreferencesKey("preferred_language")
         val OFFER_TRANSLATE_PAGES = booleanPreferencesKey("offer_translate_pages")
+
+        // Chrome Reading Mode typography preferences
+        val READING_MODE_THEME = stringPreferencesKey("reading_mode_theme")
+        val READING_MODE_FONT_FAMILY = stringPreferencesKey("reading_mode_font_family")
+        val READING_MODE_FONT_SIZE_PERCENT = intPreferencesKey("reading_mode_font_size_percent")
+        val READING_MODE_LINE_SPACING = stringPreferencesKey("reading_mode_line_spacing")
     }
 
     val preferencesFlow: Flow<BrowserPreferences> = context.veyraPrefsDataStore.data.map { prefs ->
@@ -371,6 +378,17 @@ class BrowserPreferencesRepository(private val context: Context) {
                 trackersBlocked = (prefs[Keys.ADBLOCK_STATS_TRACKERS] ?: 0L).coerceAtLeast(0L),
                 maliciousBlocked = (prefs[Keys.ADBLOCK_STATS_MALICIOUS] ?: 0L).coerceAtLeast(0L),
                 totalBlocked = (prefs[Keys.ADBLOCK_STATS_TOTAL] ?: 0L).coerceAtLeast(0L)
+            ),
+            readingModeAppearance = com.example.reader.ReadingModeAppearance(
+                theme = com.example.reader.ReadingModeTheme.fromRaw(prefs[Keys.READING_MODE_THEME]),
+                fontFamily = com.example.reader.ReadingModeFontFamily.fromRaw(prefs[Keys.READING_MODE_FONT_FAMILY]),
+                fontSizePercent = (prefs[Keys.READING_MODE_FONT_SIZE_PERCENT]
+                    ?: com.example.reader.ReadingModeAppearance.DEFAULT_FONT_SIZE_PERCENT)
+                    .coerceIn(
+                        com.example.reader.ReadingModeAppearance.MIN_FONT_SIZE_PERCENT,
+                        com.example.reader.ReadingModeAppearance.MAX_FONT_SIZE_PERCENT
+                    ),
+                lineSpacing = com.example.reader.ReadingModeLineSpacing.fromRaw(prefs[Keys.READING_MODE_LINE_SPACING])
             )
         )
     }
@@ -694,6 +712,26 @@ class BrowserPreferencesRepository(private val context: Context) {
             prefs[Keys.ADBLOCK_STATS_MALICIOUS] = stats.maliciousBlocked.coerceAtLeast(0L)
             prefs[Keys.ADBLOCK_STATS_TOTAL] = stats.totalBlocked.coerceAtLeast(0L)
         }
+    }
+
+    suspend fun setReadingModeTheme(theme: com.example.reader.ReadingModeTheme) {
+        context.veyraPrefsDataStore.edit { it[Keys.READING_MODE_THEME] = theme.name }
+    }
+
+    suspend fun setReadingModeFontFamily(fontFamily: com.example.reader.ReadingModeFontFamily) {
+        context.veyraPrefsDataStore.edit { it[Keys.READING_MODE_FONT_FAMILY] = fontFamily.name }
+    }
+
+    suspend fun setReadingModeFontSizePercent(percent: Int) {
+        val clamped = percent.coerceIn(
+            com.example.reader.ReadingModeAppearance.MIN_FONT_SIZE_PERCENT,
+            com.example.reader.ReadingModeAppearance.MAX_FONT_SIZE_PERCENT
+        )
+        context.veyraPrefsDataStore.edit { it[Keys.READING_MODE_FONT_SIZE_PERCENT] = clamped }
+    }
+
+    suspend fun setReadingModeLineSpacing(lineSpacing: com.example.reader.ReadingModeLineSpacing) {
+        context.veyraPrefsDataStore.edit { it[Keys.READING_MODE_LINE_SPACING] = lineSpacing.name }
     }
 
     companion object {

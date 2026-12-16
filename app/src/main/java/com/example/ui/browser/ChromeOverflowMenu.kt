@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.ChromeReaderMode
 import androidx.compose.material.icons.filled.AddBox
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.DesktopWindows
@@ -87,7 +88,9 @@ fun ChromeOverflowMenu(
     onShare: () -> Unit,
     onFindInPage: () -> Unit,
     onToggleDesktopSite: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    isReadingModeActive: Boolean = false,
+    onToggleReadingMode: () -> Unit = {}
 ) {
     DropdownMenu(
         expanded = expanded,
@@ -308,6 +311,16 @@ fun ChromeOverflowMenu(
                 onClick = {
                     onDismiss()
                     onFindInPage()
+                }
+            )
+            ChromeMenuItemRow(
+                icon = Icons.AutoMirrored.Filled.ChromeReaderMode,
+                label = if (isReadingModeActive) "Exit reading mode" else "Reading mode",
+                enabled = isOnWebPage,
+                testTag = "chrome_menu_reading_mode",
+                onClick = {
+                    onDismiss()
+                    onToggleReadingMode()
                 }
             )
 

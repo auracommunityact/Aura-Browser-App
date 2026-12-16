@@ -1,0 +1,28 @@
+{
+  "manifest_version": 2,
+  "name": "VEYRA Reading Mode Extractor",
+  "version": "1.0.0",
+  "description": "Extracts clean main article text, headings, quotes, lists, and metadata from the live webpage DOM for Chrome-style Reading Mode.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "veyra-reader@veyra.aurastudio"
+    }
+  },
+  "permissions": [
+    "nativeMessaging",
+    "geckoViewAddons",
+    "tabs",
+    "<all_urls>"
+  ],
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "all_frames": false,
+      "run_at": "document_idle"
+    }
+  ]
+}

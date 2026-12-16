@@ -550,6 +550,7 @@ private fun VeyraBrowserApp(
     val isPrivateStorageUnlocked by viewModel.isPrivateStorageUnlocked.collectAsStateWithLifecycle()
     val privateStorageNodes by viewModel.privateStorageNodes.collectAsStateWithLifecycle()
     val privateStorageUsage by viewModel.privateStorageUsage.collectAsStateWithLifecycle()
+    val readingModeState by viewModel.readingModeState.collectAsStateWithLifecycle()
 
     LaunchedEffect(pendingOpenPrivateStorageUnlock) {
         if (pendingOpenPrivateStorageUnlock) {
@@ -1274,7 +1275,16 @@ private fun VeyraBrowserApp(
                                         networkSnapshot = networkSnapshot,
                                         onRetryWithConnectivityCheck = { viewModel.retryActivePageWithConnectivityCheck() },
                                         onOpenCaptivePortalLogin = { viewModel.openCaptivePortalLogin() },
-                                        onGoBackToSafety = { viewModel.goBackToSafety() }
+                                        onGoBackToSafety = { viewModel.goBackToSafety() },
+                                        readingModeState = readingModeState,
+                                        readingModeAppearance = preferences.readingModeAppearance,
+                                        onToggleReadingMode = { viewModel.toggleReadingMode() },
+                                        onExitReadingMode = { viewModel.exitReadingMode() },
+                                        onRetryReadingMode = { viewModel.enterReadingMode() },
+                                        onUpdateReadingModeTheme = { viewModel.updateReadingModeTheme(it) },
+                                        onUpdateReadingModeFontFamily = { viewModel.updateReadingModeFontFamily(it) },
+                                        onUpdateReadingModeFontSizePercent = { viewModel.updateReadingModeFontSizePercent(it) },
+                                        onUpdateReadingModeLineSpacing = { viewModel.updateReadingModeLineSpacing(it) }
                                     )
                                 }
                             }

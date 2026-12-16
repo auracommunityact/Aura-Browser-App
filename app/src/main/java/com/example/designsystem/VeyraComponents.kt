@@ -42,6 +42,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ChromeReaderMode
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
@@ -493,7 +494,10 @@ fun VeyraAddressBar(
     onSiteInfoClick: () -> Unit,
     onReloadOrStop: () -> Unit,
     modifier: Modifier = Modifier,
-    securityLevel: SiteSecurityLevel = if (isSecure) SiteSecurityLevel.VERIFIED_HTTPS else SiteSecurityLevel.INSECURE_HTTP
+    securityLevel: SiteSecurityLevel = if (isSecure) SiteSecurityLevel.VERIFIED_HTTPS else SiteSecurityLevel.INSECURE_HTTP,
+    showReadingModeAction: Boolean = false,
+    isReadingModeActive: Boolean = false,
+    onToggleReadingMode: () -> Unit = {}
 ) {
     val haptic = LocalHapticFeedback.current
     val displayLabel = remember(url, title) {
@@ -655,6 +659,36 @@ fun VeyraAddressBar(
                         contentDescription = "Stop loading",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp)
+                    )
+                }
+            } else if (showReadingModeAction) {
+                IconButton(
+                    onClick = onToggleReadingMode,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isReadingModeActive) {
+                                VeyraChromeBlue.copy(alpha = 0.14f)
+                            } else {
+                                Color.Transparent
+                            }
+                        )
+                        .testTag("browser_reading_mode_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ChromeReaderMode,
+                        contentDescription = if (isReadingModeActive) {
+                            "Exit reading mode"
+                        } else {
+                            "Reading mode"
+                        },
+                        tint = if (isReadingModeActive) {
+                            VeyraChromeBlue
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(19.dp)
                     )
                 }
             }
