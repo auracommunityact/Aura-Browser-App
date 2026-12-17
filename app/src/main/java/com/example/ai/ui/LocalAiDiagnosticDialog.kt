@@ -83,6 +83,7 @@ fun LocalAiDiagnosticDialog(
     val context = LocalContext.current
     val runtimeManager = remember(context) { GemmaRuntimeManager.getInstance(context) }
     val state by runtimeManager.uiState.collectAsStateWithLifecycle()
+    val diagnostics by runtimeManager.diagnostics.collectAsStateWithLifecycle()
 
     var promptText by rememberSaveable {
         mutableStateOf("Explain in two short sentences what a privacy-focused web browser does.")
@@ -90,12 +91,6 @@ fun LocalAiDiagnosticDialog(
 
     LaunchedEffect(Unit) {
         runtimeManager.refreshDiagnostics()
-    }
-
-    DisposableEffect(runtimeManager) {
-        onDispose {
-            runtimeManager.onDiagnosticScreenExited()
-        }
     }
 
     val ggufPicker = rememberLauncherForActivityResult(
@@ -107,7 +102,6 @@ fun LocalAiDiagnosticDialog(
     }
 
     val handleClose = {
-        runtimeManager.onDiagnosticScreenExited()
         onDismiss()
     }
 
@@ -229,6 +223,18 @@ fun LocalAiDiagnosticDialog(
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.testTag("ai_diag_runtime_info")
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        Text(
+                            text = buildString {
+                                appendLine("Persistent Lifecycle: ${diagnostics.lifecycleState.name} (${diagnostics.statusLabel})")
+                                appendLine("Process Loads: ${diagnostics.modelLoadCountPerProcess} • Screen Reuses: ${diagnostics.modelReuseCount}")
+                                appendLine("Init Duration: ${diagnostics.modelInitDurationMs} ms • Last Inference: ${diagnostics.lastInferenceDurationMs} ms")
+                                appendLine("Runtime Footprint: ${DeviceCapabilityChecker.formatGiB(diagnostics.totalRuntimeMemoryBytes)}")
+                            }.trimEnd(),
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("ai_diag_persistence_metrics")
                         )
                     }
 

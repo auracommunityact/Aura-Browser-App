@@ -18,6 +18,7 @@ fun AiAssistantDestinationHost(
     val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
     val uiState by aiAssistantViewModel.uiState.collectAsStateWithLifecycle()
     val runtimeState by aiAssistantViewModel.runtimeState.collectAsStateWithLifecycle()
+    val runtimeDiagnostics by aiAssistantViewModel.runtimeDiagnostics.collectAsStateWithLifecycle()
     val conversations by aiAssistantViewModel.conversations.collectAsStateWithLifecycle()
     val activeConversation by aiAssistantViewModel.activeConversation.collectAsStateWithLifecycle()
     val messages by aiAssistantViewModel.messages.collectAsStateWithLifecycle()
@@ -31,12 +32,13 @@ fun AiAssistantDestinationHost(
             tab.url.startsWith("https://", ignoreCase = true))
 
     LaunchedEffect(Unit) {
-        aiAssistantViewModel.refreshRuntimeStatus()
+        aiAssistantViewModel.onAiScreenOpened()
     }
 
     AiAssistantScreen(
         uiState = uiState,
         runtimeState = runtimeState,
+        runtimeDiagnostics = runtimeDiagnostics,
         conversations = conversations,
         activeConversation = activeConversation,
         messages = messages,
@@ -78,8 +80,13 @@ fun AiAssistantDestinationHost(
         onAttachLocalFile = { uri -> aiAssistantViewModel.attachLocalTextFile(uri) },
         onClearPendingAttachment = { aiAssistantViewModel.clearPendingAttachment() },
         onAttachPhotoUri = { uri -> aiAssistantViewModel.attachImageUri(uri) },
+        onAttachPhotoUris = { uris -> aiAssistantViewModel.attachImageUris(uris) },
+        onRemovePendingImageAt = { index -> aiAssistantViewModel.removePendingImageAttachment(index) },
         onClearPendingImageAttachment = { aiAssistantViewModel.clearPendingImageAttachment() },
-        onToggleWebSearch = { enabled -> aiAssistantViewModel.setEnableWebSearch(enabled) },
+        onAttachVideoUri = { uri -> aiAssistantViewModel.attachVideoUri(uri) },
+        onClearPendingVideoAttachment = { aiAssistantViewModel.clearPendingVideoAttachment() },
+        onRetryPendingAttachment = { aiAssistantViewModel.retryPendingAttachment() },
+        onDismissAttachmentError = { aiAssistantViewModel.dismissAttachmentError() },
         onOpenSafeUrl = { url ->
             viewModel.openUrl(url, inNewTab = true)
             viewModel.returnToMainView()

@@ -3,6 +3,7 @@ package com.example.ai.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -62,16 +64,20 @@ internal fun AiAttachmentOptionsSheet(
     onAttachActiveWebpage: () -> Unit,
     onPickLocalDocument: () -> Unit,
     onPickPhoto: () -> Unit = {},
+    onPickVideo: () -> Unit = {},
     onOpenDownloadCenter: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         modifier = Modifier.testTag("ai_attachment_sheet")
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 26.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -82,12 +88,12 @@ internal fun AiAttachmentOptionsSheet(
             ) {
                 Icon(Icons.Default.AttachFile, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Text(
-                    text = "Add Local Context",
+                    text = "Attach Media or Context",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
                 )
             }
             Text(
-                text = "All attached pages and documents stay strictly on your device and are processed locally by Gemma 4.",
+                text = "Attached webpages, documents, photos, and video frames are processed locally on your device by Gemma 4.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -177,7 +183,7 @@ internal fun AiAttachmentOptionsSheet(
                 }
             }
 
-            // 3. Gemma 4 Vision Photo Picker (Zero-permission Android Photo Picker)
+            // 3. Gemma 4 Vision Photo Picker (Single or Multi-select JPEG, PNG, WEBP)
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -212,14 +218,14 @@ internal fun AiAttachmentOptionsSheet(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Attach Photo (Gemma 4 Vision)",
+                            text = "Attach Photos (Single or Multi)",
                             style = MaterialTheme.typography.titleSmall
                         )
                         Text(
                             text = if (hasVisionProjectorInstalled) {
-                                "Select an image via Android Photo Picker — decoded locally with mmproj."
+                                "Select up to 4 JPEG, PNG, or WEBP photos via Android Photo Picker."
                             } else {
-                                "Pick a photo to attach; requires mmproj download in Download Center to analyze."
+                                "Attach photos now; install Vision (mmproj) in Download Center to analyze."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -235,6 +241,57 @@ internal fun AiAttachmentOptionsSheet(
                         ) {
                             Text("Install")
                         }
+                    }
+                }
+            }
+
+            // 4. Gemma 4 Vision Video Frame Extractor (MP4, MOV, WebM)
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(
+                    1.dp,
+                    if (hasVisionProjectorInstalled) {
+                        VeyraSuccessGreen.copy(alpha = 0.45f)
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant
+                    }
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        onDismiss()
+                        onPickVideo()
+                    }
+                    .testTag("ai_attach_video_option")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 56.dp)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Videocam,
+                        contentDescription = null,
+                        tint = if (hasVisionProjectorInstalled) VeyraSuccessGreen else MaterialTheme.colorScheme.primary
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Attach Video (MP4, MOV, WebM)",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            text = if (hasVisionProjectorInstalled) {
+                                "Extracts key frames & timestamps locally for Gemma 4 Vision analysis."
+                            } else {
+                                "Extracts video frames; requires Vision (mmproj) in Download Center."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }

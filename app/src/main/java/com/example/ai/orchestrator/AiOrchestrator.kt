@@ -31,11 +31,12 @@ class AiOrchestrator(
 
     suspend fun executeOrchestratedQuery(
         userPrompt: String,
-        enableWebSearch: Boolean,
+        enableWebSearch: Boolean = true,
         systemPrompt: String,
         maxTokens: Int,
         temperature: Float,
         imagePayload: RgbImagePayload?,
+        hasMediaContext: Boolean = imagePayload != null,
         onActivityStateChanged: (AiActivityState, String?) -> Unit,
         onStreamingText: (String, Int) -> Unit
     ): OrchestratedResult {
@@ -43,9 +44,20 @@ class AiOrchestrator(
         val statusNotices = mutableListOf<String>()
         var toolCallsUsed = 0
 
+        // Hybrid browsing is permanently active; online queries automatically enrich with live sources,
+        // and offline mode cleanly falls back to local Gemma 4 knowledge.
+        val hybridActive = true || enableWebSearch
         val extractedUrls = UrlExtractor.extractUrls(userPrompt, allowLocalhostForTesting)
         val hasDirectUrls = extractedUrls.safeUrls.isNotEmpty() || extractedUrls.blockedUrls.isNotEmpty()
-        val needsSearch = !hasDirectUrls && QueryIntentClassifier.shouldSearch(userPrompt, enableWebSearch)
+        val needsSearch = !hasDirectUrls && QueryIntentClassifier.shouldSearch(
+            query = userPrompt,
+            userToggledWebSearch = hybridActive,
+            hasMediaAttachment = hasMediaContext
+        )
+        val strictLiveWebAsk = hasDirectUrls || QueryIntentClassifier.requiresStrictLiveWeb(
+            userPrompt,
+            allowLocalhostForTesting
+        )
         val isOnline = runCatching { isOnlineProvider() }.getOrDefault(false)
 
         if (extractedUrls.blockedUrls.isNotEmpty()) {
@@ -75,7 +87,6 @@ class AiOrchestrator(
                                 rawCitations.add(ghOutcome.citation)
                             }
                             is GitHubReleaseFetchOutcome.Failure -> {
-                                // Honest fallback to HTML page extraction if API failed
                                 val fallbackHtml = if (toolCallsUsed < MAX_TOOL_CALLS) {
                                     toolCallsUsed++
                                     webReader.readWebpageDetailed(url, allowLocalhostForTesting)
@@ -113,23 +124,24 @@ class AiOrchestrator(
             }
         }
 
-        // Priority 2: Intent-based or toggle-enabled Live Web Search + Top Result Reading
+        // Priority 2: Permanent Hybrid Live Web Search + Top Result Reading when online
         if (needsSearch) {
             if (!isOnline) {
-                statusNotices.add(
-                    "OFFLINE: Live web search could not run because the device has no active internet connection."
-                )
+                if (strictLiveWebAsk) {
+                    statusNotices.add(
+                        "OFFLINE: Live web search could not run because the device has no active internet connection."
+                    )
+                }
             } else if (toolCallsUsed < MAX_TOOL_CALLS) {
                 onActivityStateChanged(
                     AiActivityState.SEARCHING,
                     "Searching live web…"
                 )
                 toolCallsUsed++
-                val searchResults = runCatching { searchProvider.search(userPrompt, maxResults = 5) }
-                    .getOrDefault(emptyList())
+                val searchAttempt = runCatching { searchProvider.search(userPrompt, maxResults = 5) }
+                val searchResults = searchAttempt.getOrDefault(emptyList())
 
                 if (searchResults.isNotEmpty()) {
-                    // Read top search hit with WebReader if tool budget allows so Gemma gets richer page text + favicons
                     val topUrl = searchResults.first().url
                     if (toolCallsUsed < MAX_TOOL_CALLS) {
                         val topHost = extractHost(topUrl).ifBlank { "top result" }
@@ -154,7 +166,14 @@ class AiOrchestrator(
                             )
                         )
                     }
-                } else {
+                } else if (searchAttempt.isFailure) {
+                    if (strictLiveWebAsk) {
+                        val reason = searchAttempt.exceptionOrNull()?.message?.take(120) ?: "network unavailable"
+                        statusNotices.add(
+                            "NETWORK_ERROR: Live web search failed ($reason). Answer from local knowledge without inventing URLs or citations."
+                        )
+                    }
+                } else if (strictLiveWebAsk) {
                     statusNotices.add(
                         "SEARCH_EMPTY: Live web search returned no matching results for this query."
                     )
@@ -167,7 +186,7 @@ class AiOrchestrator(
             userPrompt = userPrompt,
             citations = citations,
             statusNotices = statusNotices,
-            browsingAttempted = hasDirectUrls || needsSearch
+            browsingAttempted = hasDirectUrls || (needsSearch && (isOnline || strictLiveWebAsk))
         )
 
         onActivityStateChanged(AiActivityState.GENERATING, "Generating response via Gemma 4…")
@@ -228,17 +247,19 @@ class AiOrchestrator(
             val sourcesBlock = SourceManager.formatCitationsForPrompt(citations)
             sb.append(sourcesBlock.take(MAX_TOTAL_SOURCES_CHARS))
             sb.append(
-                "\n\nGrounding instructions: Answer the user's question directly using ONLY the retrieved sources above. " +
-                    "Cite sources inline like [S1]. Distinguish uploaded release assets from auto-generated source archives (zip/tar.gz). " +
-                    "Never invent filenames, file sizes, or URLs that are not listed above. Output only the final user-facing answer."
+                "\n\nGrounding instructions: Combine the retrieved web sources above with your local reasoning. " +
+                    "Cite retrieved web facts inline like [S1], [S2] and clearly distinguish live web-sourced details from general knowledge. " +
+                    "Distinguish uploaded release assets from auto-generated source archives (zip/tar.gz). " +
+                    "Never invent filenames, file sizes, URLs, or citations not present above. Output only the final user-facing answer."
             )
         } else if (browsingAttempted && statusNotices.isNotEmpty()) {
             sb.append("\n\n=== BROWSING STATUS ===\n")
             statusNotices.forEach { sb.append("- ").append(it).append('\n') }
             sb.append("=== END BROWSING STATUS ===\n")
             sb.append(
-                "Explain the retrieval failure or offline status honestly to the user based strictly on the status above. " +
-                    "Do not pretend retrieval succeeded and do not fabricate page content or release assets."
+                "Explain the retrieval failure or offline status honestly to the user based strictly on the status above, " +
+                    "and answer any non-live parts using local Gemma 4 knowledge only if appropriate. " +
+                    "Do not pretend retrieval succeeded and do not fabricate URLs, page content, or release assets."
             )
         } else if (statusNotices.isNotEmpty()) {
             sb.append("\n\n=== SECURITY / BROWSING NOTICE ===\n")

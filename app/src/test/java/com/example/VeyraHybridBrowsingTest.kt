@@ -414,8 +414,8 @@ class VeyraHybridBrowsingTest {
         val viewModel = ChatViewModel(context, runtimeManager, repo, orchestrator)
 
         runBlocking {
-            // Confirm web search toggle is OFF — direct URL fetching still runs automatically
-            assertFalse(viewModel.uiState.value.enableWebSearch)
+            // Confirm permanent Hybrid Web Search is always ON and direct URL fetching runs automatically
+            assertTrue(viewModel.uiState.value.enableWebSearch)
 
             viewModel.sendUserMessage("Tell me the assets in https://github.com/auracommunityact/Aura-Browser-App/releases/tag/v1.0-build-60")
 
@@ -573,7 +573,10 @@ class VeyraHybridBrowsingTest {
         assertTrue(QueryIntentClassifier.shouldSearch("Veyra app ka favicon do", userToggledWebSearch = false))
         assertTrue(QueryIntentClassifier.shouldSearch("What is the latest Android version", userToggledWebSearch = false))
         assertTrue(QueryIntentClassifier.containsDirectUrl("Check https://github.com/auracommunityact/Aura-Browser-App/releases/tag/v1.0-build-60"))
-        assertFalse(QueryIntentClassifier.shouldSearch("What is a privacy-focused browser", userToggledWebSearch = false))
-        assertTrue(QueryIntentClassifier.shouldSearch("What is 2+2", userToggledWebSearch = true))
+        assertTrue(QueryIntentClassifier.shouldSearch("What is a privacy-focused browser"))
+        assertFalse(QueryIntentClassifier.requiresStrictLiveWeb("What is 2+2"))
+        assertTrue(QueryIntentClassifier.requiresStrictLiveWeb("Veyra app ka favicon do"))
+        assertFalse(QueryIntentClassifier.shouldSearch("Analyze this image", hasMediaAttachment = true))
+        assertTrue(QueryIntentClassifier.shouldSearch("Search official price of item in photo", hasMediaAttachment = true))
     }
 }

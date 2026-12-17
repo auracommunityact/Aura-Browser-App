@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -48,17 +50,21 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
@@ -81,6 +87,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalFocusManager
@@ -95,10 +102,14 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.ai.assistant.AiActivityState
 import com.example.ai.assistant.AiAssistantUiState
+import com.example.ai.assistant.AttachmentProcessingState
 import com.example.ai.data.AiModelIdentifiers
 import com.example.ai.data.ConversationEntity
 import com.example.ai.data.MessageEntity
 import com.example.ai.data.MessageGenerationStatus
+import com.example.ai.runtime.AIRuntimeDiagnostics
+import com.example.ai.runtime.ImagePreprocessor
+import com.example.ai.runtime.ModelLoadState
 import com.example.ai.runtime.Phase1RuntimeUiState
 import com.example.database.AiConversationEntity
 import com.example.database.AiMessageEntity
@@ -145,9 +156,15 @@ fun AiAssistantScreen(
     onAttachLocalFile: (Uri) -> Unit = {},
     onClearPendingAttachment: () -> Unit = {},
     onAttachPhotoUri: (Uri) -> Unit = {},
+    onAttachPhotoUris: ((List<Uri>) -> Unit)? = null,
+    onRemovePendingImageAt: ((Int) -> Unit)? = null,
     onClearPendingImageAttachment: () -> Unit = {},
-    onToggleWebSearch: (Boolean) -> Unit = {},
-    onOpenSafeUrl: ((String) -> Unit)? = null
+    onAttachVideoUri: (Uri) -> Unit = {},
+    onClearPendingVideoAttachment: () -> Unit = {},
+    onRetryPendingAttachment: () -> Unit = {},
+    onDismissAttachmentError: () -> Unit = {},
+    onOpenSafeUrl: ((String) -> Unit)? = null,
+    runtimeDiagnostics: AIRuntimeDiagnostics? = null
 ) {
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -187,10 +204,23 @@ fun AiAssistantScreen(
     }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(ImagePreprocessor.MAX_MULTI_IMAGE_COUNT)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val batchCallback = onAttachPhotoUris
+            if (batchCallback != null) {
+                batchCallback(uris)
+            } else {
+                onAttachPhotoUri(uris.first())
+            }
+        }
+    }
+
+    val videoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            onAttachPhotoUri(uri)
+            onAttachVideoUri(uri)
         }
     }
 
@@ -246,10 +276,16 @@ fun AiAssistantScreen(
         }
     }
 
+    val effectivePendingImages = remember(uiState.pendingImageAttachments, uiState.pendingImageAttachment) {
+        uiState.pendingImageAttachments.ifEmpty { listOfNotNull(uiState.pendingImageAttachment) }
+    }
+    val pendingVideo = uiState.pendingVideoAttachment
+
     fun submitInput() {
         val clean = inputText.trim()
-        val hasImage = uiState.pendingImageAttachment != null
-        if ((clean.isEmpty() && !hasImage) || uiState.isGenerating) return
+        val hasMedia = effectivePendingImages.isNotEmpty() || pendingVideo != null
+        val isProcessingMedia = uiState.attachmentProcessing is AttachmentProcessingState.Processing
+        if ((clean.isEmpty() && !hasMedia) || uiState.isGenerating || isProcessingMedia) return
         inputText = ""
         focusManager.clearFocus()
         onSendMessage(clean)
@@ -347,9 +383,24 @@ fun AiAssistantScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                        val statusBadgeLabel = when {
+                                            uiState.isGenerating -> "Generating…"
+                                            runtimeState.modelState is ModelLoadState.Loading ||
+                                                runtimeState.modelState is ModelLoadState.Staging -> "Initializing…"
+                                            runtimeState.modelState is ModelLoadState.Ready -> "AI Ready"
+                                            else -> "Hybrid"
+                                        }
+                                        val isStatusAccent = uiState.isGenerating ||
+                                            runtimeState.modelState is ModelLoadState.Loading ||
+                                            runtimeState.modelState is ModelLoadState.Staging
+                                        val badgeTint = if (isStatusAccent) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            VeyraSuccessGreen
+                                        }
                                         Surface(
                                             shape = RoundedCornerShape(999.dp),
-                                            color = VeyraSuccessGreen.copy(alpha = 0.14f),
+                                            color = badgeTint.copy(alpha = 0.14f),
                                             modifier = Modifier.testTag("ai_offline_privacy_badge")
                                         ) {
                                             Row(
@@ -360,13 +411,13 @@ fun AiAssistantScreen(
                                                 Icon(
                                                     imageVector = Icons.Default.Lock,
                                                     contentDescription = null,
-                                                    tint = VeyraSuccessGreen,
+                                                    tint = badgeTint,
                                                     modifier = Modifier.size(10.dp)
                                                 )
                                                 Text(
-                                                    text = if (uiState.enableWebSearch) "Hybrid" else "On-Device",
+                                                    text = statusBadgeLabel,
                                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                                    color = VeyraSuccessGreen
+                                                    color = badgeTint
                                                 )
                                             }
                                         }
@@ -483,49 +534,37 @@ fun AiAssistantScreen(
                     }
                 }
 
-                // Status / Context / Alert Banners
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    AiModelStatusCard(
-                        runtimeState = runtimeState,
-                        onLoadSavedModel = onLoadSavedModel,
-                        onSelectModelFiles = { modelPickerLauncher.launch(arrayOf("*/*")) },
-                        onUnloadModel = onUnloadModel,
-                        onOpenDownloadCenter = onOpenDownloadCenter
-                    )
+                // Clean Context / Alert Banners (technical runtime controls stay in Settings -> AI Diagnostics)
+                val pageText = activeConversation?.pageContextText
+                val bannerMsg = uiState.errorBanner ?: uiState.statusBanner
+                val showNonGenPill = !uiState.isGenerating &&
+                    (uiState.activityState == AiActivityState.SEARCHING ||
+                        uiState.activityState == AiActivityState.READING_PAGE)
 
-                    AiWebsearchToggleBar(
-                        enableWebSearch = uiState.enableWebSearch,
-                        onToggle = onToggleWebSearch
-                    )
-
-                    val pageText = activeConversation?.pageContextText
-                    if (!pageText.isNullOrBlank()) {
-                        WebpageContextAttachmentCard(
-                            pageTitle = activeConversation.pageTitle,
-                            pageUrl = activeConversation.pageUrl,
-                            pageTextLength = pageText.length,
-                            onDetachContext = onDetachWebpageContext
-                        )
-                    }
-
-                    if (!uiState.isGenerating &&
-                        (uiState.activityState == AiActivityState.PROCESSING_IMAGE ||
-                            uiState.activityState == AiActivityState.SEARCHING ||
-                            uiState.activityState == AiActivityState.READING_PAGE)
+                if (!pageText.isNullOrBlank() || showNonGenPill || !bannerMsg.isNullOrBlank()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        AiActivityStatusPill(
-                            activityState = uiState.activityState,
-                            activityDetail = uiState.activityDetail
-                        )
-                    }
+                        if (!pageText.isNullOrBlank() && activeConversation != null) {
+                            WebpageContextAttachmentCard(
+                                pageTitle = activeConversation.pageTitle,
+                                pageUrl = activeConversation.pageUrl,
+                                pageTextLength = pageText.length,
+                                onDetachContext = onDetachWebpageContext
+                            )
+                        }
 
-                    val bannerMsg = uiState.errorBanner ?: uiState.pendingAutoLoadNotice ?: uiState.statusBanner
-                    if (!bannerMsg.isNullOrBlank()) {
+                        if (showNonGenPill) {
+                            AiActivityStatusPill(
+                                activityState = uiState.activityState,
+                                activityDetail = uiState.activityDetail
+                            )
+                        }
+
+                        if (!bannerMsg.isNullOrBlank()) {
                         val isErr = uiState.errorBanner != null
                         Surface(
                             shape = RoundedCornerShape(12.dp),
@@ -565,6 +604,7 @@ fun AiAssistantScreen(
                                     )
                                 }
                             }
+                        }
                         }
                     }
                 }
@@ -731,9 +771,99 @@ fun AiAssistantScreen(
                             }
                         }
 
-                        val pendingImage = uiState.pendingImageAttachment
-                        AnimatedVisibility(visible = pendingImage != null) {
-                            if (pendingImage != null) {
+                        val attachmentProcessing = uiState.attachmentProcessing
+                        AnimatedVisibility(visible = attachmentProcessing is AttachmentProcessingState.Processing) {
+                            val proc = attachmentProcessing as? AttachmentProcessingState.Processing
+                            if (proc != null) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                                        .testTag("ai_attachment_progress_bar"),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = proc.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (proc.progress != null) {
+                                        LinearProgressIndicator(
+                                            progress = { proc.progress.coerceIn(0f, 1f) },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                    }
+                                }
+                            }
+                        }
+
+                        AnimatedVisibility(visible = attachmentProcessing is AttachmentProcessingState.Failed) {
+                            val fail = attachmentProcessing as? AttachmentProcessingState.Failed
+                            if (fail != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(MaterialTheme.colorScheme.errorContainer)
+                                        .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                                        .testTag("ai_attachment_error_bar"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = fail.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (fail.canRetry) {
+                                        TextButton(
+                                            onClick = onRetryPendingAttachment,
+                                            modifier = Modifier
+                                                .defaultMinSize(minHeight = 48.dp)
+                                                .testTag("ai_retry_attachment_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Refresh,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Retry")
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = onDismissAttachmentError,
+                                        modifier = Modifier
+                                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                            .testTag("ai_dismiss_attachment_error_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Dismiss attachment error",
+                                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        AnimatedVisibility(visible = effectivePendingImages.isNotEmpty()) {
+                            if (effectivePendingImages.size == 1) {
+                                val pendingImage = effectivePendingImages.first()
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -765,7 +895,13 @@ fun AiAssistantScreen(
                                         )
                                     }
                                     IconButton(
-                                        onClick = onClearPendingImageAttachment,
+                                        onClick = {
+                                            if (onRemovePendingImageAt != null && uiState.pendingImageAttachments.isNotEmpty()) {
+                                                onRemovePendingImageAt(0)
+                                            } else {
+                                                onClearPendingImageAttachment()
+                                            }
+                                        },
                                         modifier = Modifier
                                             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                             .testTag("ai_remove_pending_image_button")
@@ -773,6 +909,157 @@ fun AiAssistantScreen(
                                         Icon(
                                             imageVector = Icons.Default.Close,
                                             contentDescription = "Remove attached photo",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            } else if (effectivePendingImages.size > 1) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                        .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
+                                        .testTag("ai_pending_image_preview_bar"),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "${effectivePendingImages.size} photos attached • Gemma 4 Vision",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        TextButton(
+                                            onClick = onClearPendingImageAttachment,
+                                            modifier = Modifier
+                                                .defaultMinSize(minHeight = 48.dp)
+                                                .testTag("ai_remove_pending_image_button")
+                                        ) {
+                                            Text("Clear all")
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        effectivePendingImages.forEachIndexed { idx, img ->
+                                            Box(
+                                                modifier = Modifier.testTag("ai_pending_image_thumb_$idx")
+                                            ) {
+                                                LocalFileThumbnailImage(
+                                                    filePath = img.localPreviewPath,
+                                                    contentDescription = img.displayName,
+                                                    modifier = Modifier
+                                                        .size(56.dp)
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                )
+                                                IconButton(
+                                                    onClick = {
+                                                        if (onRemovePendingImageAt != null) {
+                                                            onRemovePendingImageAt(idx)
+                                                        } else {
+                                                            onClearPendingImageAttachment()
+                                                        }
+                                                    },
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                                        .testTag("ai_remove_pending_image_$idx")
+                                                ) {
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = Color.Black.copy(alpha = 0.65f)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Close,
+                                                            contentDescription = "Remove ${img.displayName}",
+                                                            tint = Color.White,
+                                                            modifier = Modifier
+                                                                .padding(3.dp)
+                                                                .size(12.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        AnimatedVisibility(visible = pendingVideo != null) {
+                            if (pendingVideo != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                        .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
+                                        .testTag("ai_pending_video_preview_bar"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box {
+                                        LocalFileThumbnailImage(
+                                            filePath = pendingVideo.localThumbnailPath,
+                                            contentDescription = "Selected video preview",
+                                            modifier = Modifier
+                                                .size(52.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = Color.Black.copy(alpha = 0.72f),
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .padding(2.dp)
+                                        ) {
+                                            Text(
+                                                text = pendingVideo.durationLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color.White,
+                                                modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Videocam,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Text(
+                                                text = pendingVideo.displayName,
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Text(
+                                            text = "${pendingVideo.durationLabel} • ${pendingVideo.frames.size} frames • Gemma 4 Vision",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = onClearPendingVideoAttachment,
+                                        modifier = Modifier
+                                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                            .testTag("ai_remove_pending_video_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Remove attached video",
                                             modifier = Modifier.size(16.dp)
                                         )
                                     }
@@ -834,7 +1121,7 @@ fun AiAssistantScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Add,
-                                    contentDescription = "Attach webpage or local file"
+                                    contentDescription = "Attach webpage, media, or local file"
                                 )
                             }
 
@@ -846,7 +1133,8 @@ fun AiAssistantScreen(
                                         text = when {
                                             uiState.editingMessage != null -> "Edit your message…"
                                             !activeConversation?.pageContextText.isNullOrBlank() -> "Ask about this webpage…"
-                                            uiState.enableWebSearch -> "Message VEYRA AI (Hybrid search on)…"
+                                            pendingVideo != null -> "Ask about this video…"
+                                            effectivePendingImages.isNotEmpty() -> "Ask about attached photo(s)…"
                                             else -> "Message VEYRA AI or paste a URL…"
                                         },
                                         maxLines = 1,
@@ -888,7 +1176,10 @@ fun AiAssistantScreen(
                                     }
                                 }
                             } else {
-                                val canSend = inputText.isNotBlank() || uiState.pendingImageAttachment != null
+                                val canSend = (inputText.isNotBlank() ||
+                                    effectivePendingImages.isNotEmpty() ||
+                                    pendingVideo != null) &&
+                                    attachmentProcessing !is AttachmentProcessingState.Processing
                                 Surface(
                                     onClick = { submitInput() },
                                     enabled = canSend,
@@ -937,6 +1228,11 @@ fun AiAssistantScreen(
             onPickPhoto = {
                 photoPickerLauncher.launch(
                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onPickVideo = {
+                videoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
                 )
             },
             onOpenDownloadCenter = onOpenDownloadCenter,

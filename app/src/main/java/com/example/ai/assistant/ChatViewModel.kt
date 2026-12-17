@@ -15,12 +15,16 @@ import com.example.ai.data.MessageEntity
 import com.example.ai.data.MessageGenerationStatus
 import com.example.ai.data.VeyraAiChatDatabase
 import com.example.ai.orchestrator.AiOrchestrator
+import com.example.ai.runtime.AIRuntimeDiagnostics
+import com.example.ai.runtime.AIRuntimeLifecycleState
 import com.example.ai.runtime.GemmaRuntimeManager
 import com.example.ai.runtime.ImagePreprocessor
 import com.example.ai.runtime.ModelLoadState
 import com.example.ai.runtime.PendingImageAttachment
+import com.example.ai.runtime.PendingVideoAttachment
 import com.example.ai.runtime.Phase1RuntimeUiState
 import com.example.ai.runtime.RgbImagePayload
+import com.example.ai.runtime.VideoFrameExtractor
 import com.example.reader.ExtractedArticle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -67,11 +71,23 @@ enum class AiActivityState(val label: String) {
     THINKING("Thinking…"),
     SEARCHING("Searching the web…"),
     READING_PAGE("Reading webpage…"),
-    PROCESSING_IMAGE("Processing image…"),
+    PROCESSING_IMAGE("Processing media…"),
     GENERATING("Generating…"),
     COMPLETED("Completed"),
     ERROR("Error"),
     CANCELLED("Stopped")
+}
+
+sealed interface AttachmentProcessingState {
+    data object Idle : AttachmentProcessingState
+    data class Processing(
+        val label: String,
+        val progress: Float? = null
+    ) : AttachmentProcessingState
+    data class Failed(
+        val message: String,
+        val canRetry: Boolean = false
+    ) : AttachmentProcessingState
 }
 
 data class AiAssistantUiState(
@@ -90,8 +106,11 @@ data class AiAssistantUiState(
     val editingMessage: MessageEntity? = null,
     val pendingAttachment: LocalDocumentAttachment? = null,
     val pendingImageAttachment: PendingImageAttachment? = null,
+    val pendingImageAttachments: List<PendingImageAttachment> = emptyList(),
+    val pendingVideoAttachment: PendingVideoAttachment? = null,
+    val attachmentProcessing: AttachmentProcessingState = AttachmentProcessingState.Idle,
     val activeModelDisplayName: String = AiModelIdentifiers.GEMMA_4_E2B_DISPLAY,
-    val enableWebSearch: Boolean = false
+    val enableWebSearch: Boolean = true
 )
 
 typealias ChatUiState = AiAssistantUiState
@@ -196,17 +215,22 @@ class ChatViewModel private constructor(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), false)
 
     val runtimeState: StateFlow<Phase1RuntimeUiState> = runtimeManager.uiState
+    val lifecycleState: StateFlow<AIRuntimeLifecycleState> = runtimeManager.lifecycleState
+    val runtimeDiagnostics: StateFlow<AIRuntimeDiagnostics> = runtimeManager.diagnostics
 
     private val _uiState = MutableStateFlow(AiAssistantUiState())
     val uiState: StateFlow<AiAssistantUiState> = _uiState.asStateFlow()
 
     private val aiOrchestrator = customOrchestrator ?: AiOrchestrator(appContext, runtimeManager)
 
-    fun setEnableWebSearch(enabled: Boolean) {
-        _uiState.update { it.copy(enableWebSearch = enabled) }
-    }
-
     private var activeGenerationJob: Job? = null
+    private var attachmentProcessingJob: Job? = null
+    private var lastRetryAction: (() -> Unit)? = null
+
+    override fun onCleared() {
+        attachmentProcessingJob?.cancel()
+        super.onCleared()
+    }
 
     init {
         runtimeManager.refreshDiagnostics()
@@ -225,6 +249,22 @@ class ChatViewModel private constructor(
                 }
             }
         }
+    }
+
+    fun onAiScreenOpened() {
+        val currentLifecycle = runtimeManager.onAiScreenOpened()
+        val rt = runtimeManager.uiState.value
+        if (currentLifecycle == AIRuntimeLifecycleState.NOT_LOADED &&
+            !rt.selectedModelPath.isNullOrBlank() &&
+            rt.capability.canAttemptLoad
+        ) {
+            runtimeManager.loadSavedModelIfPresent()
+        }
+        val modelLabel = when (val st = runtimeManager.uiState.value.modelState) {
+            is ModelLoadState.Ready -> st.model.fileName.removeSuffix(".gguf")
+            else -> AiModelIdentifiers.GEMMA_4_E2B_DISPLAY
+        }
+        _uiState.update { it.copy(activeModelDisplayName = modelLabel) }
     }
 
     fun refreshRuntimeStatus() {
@@ -288,6 +328,9 @@ class ChatViewModel private constructor(
                         editingMessage = null,
                         pendingAttachment = null,
                         pendingImageAttachment = null,
+                        pendingImageAttachments = emptyList(),
+                        pendingVideoAttachment = null,
+                        attachmentProcessing = AttachmentProcessingState.Idle,
                         activityState = if (it.isGenerating) it.activityState else AiActivityState.IDLE,
                         activityDetail = if (it.isGenerating) it.activityDetail else null
                     )
@@ -304,6 +347,9 @@ class ChatViewModel private constructor(
                     editingMessage = null,
                     pendingAttachment = null,
                     pendingImageAttachment = null,
+                    pendingImageAttachments = emptyList(),
+                    pendingVideoAttachment = null,
+                    attachmentProcessing = AttachmentProcessingState.Idle,
                     activityState = if (it.isGenerating) it.activityState else AiActivityState.IDLE,
                     activityDetail = if (it.isGenerating) it.activityDetail else null
                 )
@@ -319,7 +365,10 @@ class ChatViewModel private constructor(
                 errorBanner = null,
                 editingMessage = null,
                 pendingAttachment = null,
-                pendingImageAttachment = null
+                pendingImageAttachment = null,
+                pendingImageAttachments = emptyList(),
+                pendingVideoAttachment = null,
+                attachmentProcessing = AttachmentProcessingState.Idle
             )
         }
     }
@@ -395,6 +444,9 @@ class ChatViewModel private constructor(
                     editingMessage = null,
                     pendingAttachment = null,
                     pendingImageAttachment = null,
+                    pendingImageAttachments = emptyList(),
+                    pendingVideoAttachment = null,
+                    attachmentProcessing = AttachmentProcessingState.Idle,
                     errorBanner = null,
                     statusBanner = "All local AI conversations deleted"
                 )
@@ -441,46 +493,188 @@ class ChatViewModel private constructor(
     }
 
     fun attachImageUri(uri: Uri) {
-        viewModelScope.launch {
+        attachImageUris(listOf(uri))
+    }
+
+    fun attachImageUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        attachmentProcessingJob?.cancel()
+        lastRetryAction = { attachImageUris(uris) }
+        attachmentProcessingJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     activityState = AiActivityState.PROCESSING_IMAGE,
-                    activityDetail = "Preparing photo for Gemma 4 Vision…",
+                    activityDetail = "Preparing ${if (uris.size > 1) "${uris.size} photos" else "photo"}…",
+                    attachmentProcessing = AttachmentProcessingState.Processing(
+                        label = if (uris.size > 1) "Preparing ${uris.size} photos…" else "Preparing photo…",
+                        progress = 0.05f
+                    ),
                     errorBanner = null
                 )
             }
+
             val processed = withContext(ioDispatcher) {
-                ImagePreprocessor.preprocessUri(appContext, uri)
+                ImagePreprocessor.preprocessMultipleUris(
+                    context = appContext,
+                    uris = uris
+                ) { completed, total, currentName ->
+                    val frac = if (total > 0) (completed.toFloat() / total.toFloat()).coerceIn(0.05f, 0.95f) else null
+                    _uiState.update {
+                        it.copy(
+                            activityDetail = "Preparing $currentName (${completed + 1}/$total)…",
+                            attachmentProcessing = AttachmentProcessingState.Processing(
+                                label = "Preparing $currentName…",
+                                progress = frac
+                            )
+                        )
+                    }
+                }
             }
-            processed.onSuccess { imageAttachment ->
-                val hasMmproj = !runtimeManager.uiState.value.visionProjectorPath.isNullOrBlank()
+
+            processed.onSuccess { batch ->
+                val merged = (_uiState.value.pendingImageAttachments + batch.attachments)
+                    .distinctBy { it.localPreviewPath }
+                    .take(ImagePreprocessor.MAX_MULTI_IMAGE_COUNT)
+                val warningBanner = if (batch.failures.isNotEmpty()) {
+                    "Skipped ${batch.failures.size} file(s): ${batch.failures.first()}"
+                } else {
+                    null
+                }
                 _uiState.update {
                     it.copy(
-                        pendingImageAttachment = imageAttachment,
+                        pendingImageAttachments = merged,
+                        pendingImageAttachment = merged.firstOrNull(),
+                        pendingVideoAttachment = null,
+                        attachmentProcessing = AttachmentProcessingState.Idle,
                         activityState = if (it.isGenerating) it.activityState else AiActivityState.IDLE,
                         activityDetail = null,
-                        errorBanner = null,
-                        statusBanner = if (hasMmproj) {
-                            "Photo ready (${imageAttachment.width}×${imageAttachment.height}) • 100% on-device"
-                        } else {
-                            "Photo attached (${imageAttachment.width}×${imageAttachment.height}). Install mmproj in Download Center to analyze images."
-                        }
+                        errorBanner = warningBanner
                     )
                 }
             }.onFailure { err ->
+                if (err is CancellationException) throw err
+                val message = err.message ?: "Unable to process selected image."
                 _uiState.update {
                     it.copy(
                         activityState = if (it.isGenerating) it.activityState else AiActivityState.IDLE,
                         activityDetail = null,
-                        errorBanner = err.message ?: "Could not load selected image."
+                        attachmentProcessing = AttachmentProcessingState.Failed(
+                            message = message,
+                            canRetry = true
+                        ),
+                        errorBanner = null
                     )
                 }
             }
         }
     }
 
+    fun attachVideoUri(uri: Uri) {
+        attachmentProcessingJob?.cancel()
+        lastRetryAction = { attachVideoUri(uri) }
+        attachmentProcessingJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    activityState = AiActivityState.PROCESSING_IMAGE,
+                    activityDetail = "Extracting video keyframes…",
+                    attachmentProcessing = AttachmentProcessingState.Processing(
+                        label = "Extracting video frames…",
+                        progress = 0.05f
+                    ),
+                    errorBanner = null
+                )
+            }
+
+            val extracted = withContext(ioDispatcher) {
+                VideoFrameExtractor.extractVideoFrames(
+                    context = appContext,
+                    uri = uri,
+                    onProgress = { step, total, detail ->
+                        val frac = if (total > 0) (step.toFloat() / total.toFloat()).coerceIn(0.05f, 0.95f) else null
+                        _uiState.update {
+                            it.copy(
+                                activityDetail = detail,
+                                attachmentProcessing = AttachmentProcessingState.Processing(
+                                    label = detail,
+                                    progress = frac
+                                )
+                            )
+                        }
+                    }
+                )
+            }
+
+            extracted.onSuccess { videoAttachment ->
+                _uiState.update {
+                    it.copy(
+                        pendingVideoAttachment = videoAttachment,
+                        pendingImageAttachments = emptyList(),
+                        pendingImageAttachment = null,
+                        attachmentProcessing = AttachmentProcessingState.Idle,
+                        activityState = if (it.isGenerating) it.activityState else AiActivityState.IDLE,
+                        activityDetail = null,
+                        errorBanner = null
+                    )
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                val message = err.message ?: "Unable to process selected video."
+                _uiState.update {
+                    it.copy(
+                        activityState = if (it.isGenerating) it.activityState else AiActivityState.IDLE,
+                        activityDetail = null,
+                        attachmentProcessing = AttachmentProcessingState.Failed(
+                            message = message,
+                            canRetry = true
+                        ),
+                        errorBanner = null
+                    )
+                }
+            }
+        }
+    }
+
+    fun retryPendingAttachment() {
+        val retry = lastRetryAction ?: return
+        retry()
+    }
+
+    fun dismissAttachmentError() {
+        lastRetryAction = null
+        attachmentProcessingJob?.cancel()
+        _uiState.update {
+            it.copy(
+                attachmentProcessing = AttachmentProcessingState.Idle,
+                activityState = if (it.isGenerating) it.activityState else AiActivityState.IDLE,
+                activityDetail = null
+            )
+        }
+    }
+
+    fun removePendingImageAttachment(index: Int) {
+        _uiState.update { current ->
+            val currentList = current.pendingImageAttachments.ifEmpty {
+                listOfNotNull(current.pendingImageAttachment)
+            }
+            val updated = currentList.filterIndexed { i, _ -> i != index }
+            current.copy(
+                pendingImageAttachments = updated,
+                pendingImageAttachment = updated.firstOrNull()
+            )
+        }
+    }
+
     fun clearPendingImageAttachment() {
-        _uiState.update { it.copy(pendingImageAttachment = null) }
+        _uiState.update {
+            it.copy(
+                pendingImageAttachments = emptyList(),
+                pendingImageAttachment = null
+            )
+        }
+    }
+
+    fun clearPendingVideoAttachment() {
+        _uiState.update { it.copy(pendingVideoAttachment = null) }
     }
 
     fun beginEditingMessage(message: MessageEntity) {
@@ -617,26 +811,36 @@ class ChatViewModel private constructor(
     }
 
     fun sendUserMessage(rawPrompt: String) {
-        val pendingImage = _uiState.value.pendingImageAttachment
+        val stateSnapshot = _uiState.value
+        val pendingImages = stateSnapshot.pendingImageAttachments.ifEmpty {
+            listOfNotNull(stateSnapshot.pendingImageAttachment)
+        }
+        val pendingVideo = stateSnapshot.pendingVideoAttachment
+
         val clean = rawPrompt.trim().ifBlank {
-            if (pendingImage != null) "Analyze and describe this image concisely." else ""
+            when {
+                pendingVideo != null -> "Analyze this video and describe what happens across the sampled frames."
+                pendingImages.size > 1 -> "Analyze and describe these ${pendingImages.size} images concisely."
+                pendingImages.size == 1 -> "Analyze and describe this image concisely."
+                else -> ""
+            }
         }
         if (clean.isEmpty()) return
 
-        val editing = _uiState.value.editingMessage
+        val editing = stateSnapshot.editingMessage
         if (editing != null) {
             submitEditedUserMessage(editing.id, clean)
             return
         }
 
-        if (_uiState.value.isGenerating) {
+        if (stateSnapshot.isGenerating) {
             _uiState.update {
                 it.copy(statusBanner = "Please wait or tap Stop before sending another message.")
             }
             return
         }
 
-        val attachment = _uiState.value.pendingAttachment
+        val attachment = stateSnapshot.pendingAttachment
 
         activeGenerationJob?.cancel()
         activeGenerationJob = viewModelScope.launch {
@@ -656,14 +860,23 @@ class ChatViewModel private constructor(
                 attachment = attachment
             )
 
+            val mediaLabel = when {
+                pendingVideo != null -> "${pendingVideo.displayName} (${pendingVideo.durationLabel}, ${pendingVideo.frames.size} frames)"
+                pendingImages.size > 1 -> "${pendingImages.size} photos (${pendingImages.first().displayName})"
+                pendingImages.size == 1 -> pendingImages.first().displayName
+                else -> attachment?.fileName
+            }
+            val mediaPreviewPath = pendingVideo?.localThumbnailPath ?: pendingImages.firstOrNull()?.localPreviewPath
+
             executeNewUserAndAssistantTurn(
                 conversationId = convId,
                 userDisplayContent = clean,
                 actionType = actionType,
                 builtPrompt = builtPrompt,
-                attachmentLabel = attachment?.fileName ?: pendingImage?.displayName,
-                attachmentImageUri = pendingImage?.localPreviewPath,
-                imagePayload = pendingImage?.rgbPayload,
+                attachmentLabel = mediaLabel,
+                attachmentImageUri = mediaPreviewPath,
+                imagePayloads = pendingImages.map { it.rgbPayload },
+                videoAttachment = pendingVideo,
                 restoreDraftIfUnready = rawPrompt.trim()
             )
         }
@@ -874,6 +1087,8 @@ class ChatViewModel private constructor(
         attachmentLabel: String? = null,
         attachmentImageUri: String? = null,
         imagePayload: RgbImagePayload? = null,
+        imagePayloads: List<RgbImagePayload> = emptyList(),
+        videoAttachment: PendingVideoAttachment? = null,
         restoreDraftIfUnready: String? = null
     ) {
         _uiState.update {
@@ -899,6 +1114,21 @@ class ChatViewModel private constructor(
             return
         }
 
+        val resolvedImages = if (imagePayloads.isNotEmpty()) imagePayloads else listOfNotNull(imagePayload)
+        if ((resolvedImages.isNotEmpty() || videoAttachment != null) &&
+            runtimeManager.uiState.value.visionProjectorPath.isNullOrBlank()
+        ) {
+            _uiState.update {
+                it.copy(
+                    activityState = AiActivityState.ERROR,
+                    activityDetail = null,
+                    errorBanner = "Gemma 4 vision projector (gemma-4-E2B-it-mmproj.gguf) is not installed yet. Download it in AI Download Center to analyze images or videos.",
+                    lastDraftOnError = restoreDraftIfUnready
+                )
+            }
+            return
+        }
+
         val activeModelId = activeModelId()
         repository.appendMessage(
             conversationId = conversationId,
@@ -912,14 +1142,23 @@ class ChatViewModel private constructor(
             attachmentLabel = attachmentLabel,
             attachmentImageUri = attachmentImageUri
         )
-        _uiState.update { it.copy(pendingAttachment = null, pendingImageAttachment = null) }
+        _uiState.update {
+            it.copy(
+                pendingAttachment = null,
+                pendingImageAttachment = null,
+                pendingImageAttachments = emptyList(),
+                pendingVideoAttachment = null,
+                attachmentProcessing = AttachmentProcessingState.Idle
+            )
+        }
 
         executeAssistantReplyTurn(
             conversationId = conversationId,
             actionType = actionType,
             builtPrompt = builtPrompt,
             modelId = activeModelId,
-            imagePayload = imagePayload
+            imagePayloads = resolvedImages,
+            videoAttachment = videoAttachment
         )
     }
 
@@ -928,8 +1167,13 @@ class ChatViewModel private constructor(
         actionType: AiActionType,
         builtPrompt: BuiltLocalPrompt,
         modelId: String = activeModelId(),
-        imagePayload: RgbImagePayload? = null
+        imagePayload: RgbImagePayload? = null,
+        imagePayloads: List<RgbImagePayload> = emptyList(),
+        videoAttachment: PendingVideoAttachment? = null
     ) {
+        val resolvedImages = if (imagePayloads.isNotEmpty()) imagePayloads else listOfNotNull(imagePayload)
+        val hasMedia = resolvedImages.isNotEmpty() || videoAttachment != null
+
         val placeholderId = repository.beginAssistantPlaceholder(
             conversationId = conversationId,
             modelId = modelId,
@@ -939,15 +1183,16 @@ class ChatViewModel private constructor(
         _uiState.update {
             it.copy(
                 isGenerating = true,
-                activityState = if (imagePayload != null) {
+                activityState = if (hasMedia) {
                     AiActivityState.PROCESSING_IMAGE
                 } else {
                     AiActivityState.THINKING
                 },
-                activityDetail = if (imagePayload != null) {
-                    "Encoding photo with Gemma 4 Vision…"
-                } else {
-                    "Preparing Gemma 4 E2B context on your device…"
+                activityDetail = when {
+                    videoAttachment != null -> "Analyzing ${videoAttachment.frames.size} video frames with Gemma 4 Vision…"
+                    resolvedImages.size > 1 -> "Analyzing ${resolvedImages.size} images with Gemma 4 Vision…"
+                    resolvedImages.size == 1 -> "Encoding photo with Gemma 4 Vision…"
+                    else -> "Preparing Gemma 4 E2B context on your device…"
                 },
                 activeGenerationConversationId = conversationId,
                 activeStreamingMessageId = placeholderId,
@@ -959,36 +1204,46 @@ class ChatViewModel private constructor(
         }
 
         try {
-            val orchestrated = aiOrchestrator.executeOrchestratedQuery(
-                userPrompt = builtPrompt.userPrompt,
-                enableWebSearch = _uiState.value.enableWebSearch,
-                systemPrompt = builtPrompt.systemPrompt,
-                maxTokens = builtPrompt.maxTokens,
-                temperature = builtPrompt.temperature,
-                imagePayload = imagePayload,
-                onActivityStateChanged = { st, detail ->
-                    _uiState.update {
-                        it.copy(activityState = st, activityDetail = detail)
-                    }
-                },
-                onStreamingText = { partialText, count ->
-                    _uiState.update {
-                        if (partialText.isNotEmpty()) {
-                            it.copy(
-                                activityState = AiActivityState.GENERATING,
-                                activityDetail = null,
-                                streamingResponseText = partialText,
-                                streamingTokenCount = count
-                            )
-                        } else {
-                            it.copy(
-                                streamingResponseText = "",
-                                streamingTokenCount = count
-                            )
+            val orchestrated = when {
+                videoAttachment != null -> executeVideoMultimodalOrchestration(
+                    video = videoAttachment,
+                    builtPrompt = builtPrompt
+                )
+                resolvedImages.size > 1 -> executeMultiImageOrchestration(
+                    images = resolvedImages,
+                    builtPrompt = builtPrompt
+                )
+                else -> aiOrchestrator.executeOrchestratedQuery(
+                    userPrompt = builtPrompt.userPrompt,
+                    enableWebSearch = true,
+                    systemPrompt = builtPrompt.systemPrompt,
+                    maxTokens = builtPrompt.maxTokens,
+                    temperature = builtPrompt.temperature,
+                    imagePayload = resolvedImages.firstOrNull(),
+                    onActivityStateChanged = { st, detail ->
+                        _uiState.update {
+                            it.copy(activityState = st, activityDetail = detail)
+                        }
+                    },
+                    onStreamingText = { partialText, count ->
+                        _uiState.update {
+                            if (partialText.isNotEmpty()) {
+                                it.copy(
+                                    activityState = AiActivityState.GENERATING,
+                                    activityDetail = null,
+                                    streamingResponseText = partialText,
+                                    streamingTokenCount = count
+                                )
+                            } else {
+                                it.copy(
+                                    streamingResponseText = "",
+                                    streamingTokenCount = count
+                                )
+                            }
                         }
                     }
-                }
-            )
+                )
+            }
 
             val result = orchestrated.generationResult
             val sourcesJson = com.example.ai.browsing.SourceManager.serializeSourcesToJson(orchestrated.citations)
@@ -1154,6 +1409,141 @@ class ChatViewModel private constructor(
         }
     }
 
+    private suspend fun executeMultiImageOrchestration(
+        images: List<RgbImagePayload>,
+        builtPrompt: BuiltLocalPrompt
+    ): com.example.ai.orchestrator.OrchestratedResult {
+        val observations = mutableListOf<String>()
+        for ((index, img) in images.withIndex()) {
+            _uiState.update {
+                it.copy(
+                    activityState = AiActivityState.PROCESSING_IMAGE,
+                    activityDetail = "Analyzing photo ${index + 1}/${images.size} with Gemma 4 Vision…"
+                )
+            }
+            val perImageResult = runtimeManager.runAssistantGeneration(
+                userPrompt = "Describe all key objects, text, colors, and details visible in photo ${index + 1} accurately in 2-4 factual sentences.",
+                systemPrompt = "You are VEYRA AI vision analyzer. Describe strictly what appears in this photo. Output only the direct description with no internal thinking.",
+                maxTokens = 160,
+                temperature = 0.15f,
+                imagePayload = img,
+                onStreamingText = { _, _ -> }
+            )
+            if (perImageResult.errorMessage != null || perImageResult.wasCancelled) {
+                return com.example.ai.orchestrator.OrchestratedResult(
+                    generationResult = perImageResult,
+                    citations = emptyList()
+                )
+            }
+            val cleanNote = com.example.ai.runtime.ReasoningResponseFilter.sanitizeFinalText(perImageResult.outputText)
+            observations.add("Photo ${index + 1}: ${cleanNote.ifBlank { "(no description extracted)" }}")
+        }
+
+        val synthesisPrompt = buildString {
+            appendLine(builtPrompt.userPrompt.trim())
+            appendLine()
+            appendLine("=== VISUAL OBSERVATIONS FROM ${images.size} ATTACHED PHOTOS ===")
+            observations.forEach { appendLine(it) }
+            appendLine("=== END VISUAL OBSERVATIONS ===")
+            append("Answer the user's request accurately by synthesizing all photos above.")
+        }
+
+        return aiOrchestrator.executeOrchestratedQuery(
+            userPrompt = synthesisPrompt,
+            enableWebSearch = true,
+            systemPrompt = builtPrompt.systemPrompt,
+            maxTokens = builtPrompt.maxTokens,
+            temperature = builtPrompt.temperature,
+            imagePayload = null,
+            hasMediaContext = true,
+            onActivityStateChanged = { st, detail ->
+                _uiState.update { it.copy(activityState = st, activityDetail = detail) }
+            },
+            onStreamingText = { partialText, count ->
+                _uiState.update {
+                    if (partialText.isNotEmpty()) {
+                        it.copy(
+                            activityState = AiActivityState.GENERATING,
+                            activityDetail = null,
+                            streamingResponseText = partialText,
+                            streamingTokenCount = count
+                        )
+                    } else {
+                        it.copy(streamingResponseText = "", streamingTokenCount = count)
+                    }
+                }
+            }
+        )
+    }
+
+    private suspend fun executeVideoMultimodalOrchestration(
+        video: PendingVideoAttachment,
+        builtPrompt: BuiltLocalPrompt
+    ): com.example.ai.orchestrator.OrchestratedResult {
+        val frameNotes = mutableListOf<String>()
+        val total = video.frames.size
+        for ((idx, frame) in video.frames.withIndex()) {
+            _uiState.update {
+                it.copy(
+                    activityState = AiActivityState.PROCESSING_IMAGE,
+                    activityDetail = "Analyzing video frame ${idx + 1}/$total (${frame.timestampLabel})…"
+                )
+            }
+            val frameResult = runtimeManager.runAssistantGeneration(
+                userPrompt = "Describe what is visible in this video frame captured at ${frame.timestampLabel} (out of total video duration ${video.durationLabel}). Be concrete and concise (2-3 sentences). User question context: ${builtPrompt.userPrompt.take(180)}",
+                systemPrompt = "You are VEYRA AI video frame analyzer. Describe strictly what is visible in this extracted frame. Do not invent unseen motion. Output only the direct visual description.",
+                maxTokens = 150,
+                temperature = 0.15f,
+                imagePayload = frame.rgbPayload,
+                onStreamingText = { _, _ -> }
+            )
+            if (frameResult.errorMessage != null || frameResult.wasCancelled) {
+                return com.example.ai.orchestrator.OrchestratedResult(
+                    generationResult = frameResult,
+                    citations = emptyList()
+                )
+            }
+            val cleanNote = com.example.ai.runtime.ReasoningResponseFilter.sanitizeFinalText(frameResult.outputText)
+            frameNotes.add("[${frame.timestampLabel}] ${cleanNote.ifBlank { "(unclear frame)" }}")
+        }
+
+        val synthesisPrompt = buildString {
+            appendLine(builtPrompt.userPrompt.trim())
+            appendLine()
+            appendLine("=== EXTRACTED VIDEO FRAMES SUMMARY (${video.displayName}, Duration: ${video.durationLabel}, Frames sampled: $total) ===")
+            frameNotes.forEach { appendLine(it) }
+            appendLine("=== END EXTRACTED VIDEO FRAMES ===")
+            append("Answer based strictly on the extracted video frames and timestamps above. Mention relevant timestamps naturally and do not invent events outside the sampled frames.")
+        }
+
+        return aiOrchestrator.executeOrchestratedQuery(
+            userPrompt = synthesisPrompt,
+            enableWebSearch = true,
+            systemPrompt = builtPrompt.systemPrompt,
+            maxTokens = builtPrompt.maxTokens,
+            temperature = builtPrompt.temperature,
+            imagePayload = null,
+            hasMediaContext = true,
+            onActivityStateChanged = { st, detail ->
+                _uiState.update { it.copy(activityState = st, activityDetail = detail) }
+            },
+            onStreamingText = { partialText, count ->
+                _uiState.update {
+                    if (partialText.isNotEmpty()) {
+                        it.copy(
+                            activityState = AiActivityState.GENERATING,
+                            activityDetail = null,
+                            streamingResponseText = partialText,
+                            streamingTokenCount = count
+                        )
+                    } else {
+                        it.copy(streamingResponseText = "", streamingTokenCount = count)
+                    }
+                }
+            }
+        )
+    }
+
     private fun activeModelId(): String {
         val ready = runtimeManager.uiState.value.modelState as? ModelLoadState.Ready
         return ready?.model?.fileName?.ifBlank { AiModelIdentifiers.GEMMA_4_E2B_Q4_0 }
@@ -1173,7 +1563,6 @@ class ChatViewModel private constructor(
         if (current is ModelLoadState.Unloaded) {
             val started = runtimeManager.loadSavedModelIfPresent()
             if (!started) return false
-            _uiState.update { it.copy(pendingAutoLoadNotice = "Loading local Gemma 4 model into memory…") }
         } else if (current is ModelLoadState.Error) {
             return false
         }

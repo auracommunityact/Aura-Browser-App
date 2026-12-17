@@ -1,11 +1,12 @@
 package com.example.ai.ui
 
+import android.graphics.BitmapFactory
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -36,6 +37,8 @@ import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Language
@@ -79,7 +82,10 @@ import com.example.ai.data.AiMessageRole
 import com.example.ai.data.AiModelIdentifiers
 import com.example.ai.data.MessageEntity
 import com.example.ai.data.MessageGenerationStatus
+import com.example.ai.runtime.AIRuntimeDiagnostics
+import com.example.ai.runtime.AIRuntimeLifecycleState
 import com.example.ai.runtime.DeviceCapabilityChecker
+import com.example.ai.runtime.GenerationState
 import com.example.ai.runtime.ModelLoadState
 import com.example.ai.runtime.Phase1RuntimeUiState
 import com.example.designsystem.VeyraLogoMark
@@ -92,203 +98,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
-
-@Composable
-internal fun AiModelStatusCard(
-    runtimeState: Phase1RuntimeUiState,
-    onLoadSavedModel: () -> Unit,
-    onSelectModelFiles: () -> Unit,
-    onUnloadModel: () -> Unit,
-    onOpenDownloadCenter: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
-) {
-    val modelState = runtimeState.modelState
-    val borderColor = when (modelState) {
-        is ModelLoadState.Ready -> VeyraSuccessGreen.copy(alpha = 0.42f)
-        is ModelLoadState.Error -> MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
-        else -> MaterialTheme.colorScheme.outlineVariant
-    }
-
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("ai_model_status_card"),
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, borderColor)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Icon(
-                    imageVector = when (modelState) {
-                        is ModelLoadState.Ready -> Icons.Default.CheckCircle
-                        is ModelLoadState.Error -> Icons.Default.ErrorOutline
-                        else -> Icons.Default.Memory
-                    },
-                    contentDescription = null,
-                    tint = when (modelState) {
-                        is ModelLoadState.Ready -> VeyraSuccessGreen
-                        is ModelLoadState.Error -> MaterialTheme.colorScheme.error
-                        else -> MaterialTheme.colorScheme.primary
-                    },
-                    modifier = Modifier.size(18.dp)
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = when (modelState) {
-                            is ModelLoadState.Ready -> "Model Ready • ${modelState.model.fileName}"
-                            is ModelLoadState.Loading -> "Loading ${modelState.fileName}…"
-                            is ModelLoadState.Staging -> "Preparing ${modelState.fileName}…"
-                            is ModelLoadState.Error -> modelState.kind.uiTitle
-                            ModelLoadState.Unloaded -> if (!runtimeState.selectedModelName.isNullOrBlank()) {
-                                "Model on device (${runtimeState.selectedModelName})"
-                            } else {
-                                "Local Gemma 4 model not loaded"
-                            }
-                        },
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = when (modelState) {
-                            is ModelLoadState.Ready ->
-                                "${modelState.model.architecture} • ${modelState.model.contextTokens} ctx • ${modelState.model.threadCount} threads • Local"
-                            is ModelLoadState.Loading ->
-                                "Mapping weights on ARM64 llama.cpp runtime…"
-                            is ModelLoadState.Staging -> {
-                                val done = DeviceCapabilityChecker.formatGiB(modelState.bytesCopied)
-                                val total = if (modelState.totalBytes > 0L) {
-                                    " / ${DeviceCapabilityChecker.formatGiB(modelState.totalBytes)}"
-                                } else ""
-                                "Copying & verifying SHA-256: $done$total"
-                            }
-                            is ModelLoadState.Error -> modelState.message
-                            ModelLoadState.Unloaded ->
-                                if (!runtimeState.selectedModelPath.isNullOrBlank()) {
-                                    "Tap Load or send a prompt to initialize Gemma 4 locally."
-                                } else {
-                                    "Download Gemma 4 inside VEYRA AI Download Center or select local files."
-                                }
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (modelState is ModelLoadState.Error) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                when (modelState) {
-                    is ModelLoadState.Ready -> {
-                        TextButton(
-                            onClick = onUnloadModel,
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("ai_model_unload_button")
-                        ) {
-                            Text("Unload")
-                        }
-                    }
-
-                    is ModelLoadState.Loading, is ModelLoadState.Staging -> {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.2.dp
-                        )
-                    }
-
-                    ModelLoadState.Unloaded, is ModelLoadState.Error -> {
-                        if (!runtimeState.selectedModelPath.isNullOrBlank() && runtimeState.capability.canAttemptLoad) {
-                            Button(
-                                onClick = onLoadSavedModel,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("ai_model_load_saved_button")
-                            ) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Load")
-                            }
-                        } else if (onOpenDownloadCenter != null) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Button(
-                                    onClick = onOpenDownloadCenter,
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                    modifier = Modifier
-                                        .defaultMinSize(minHeight = 48.dp)
-                                        .testTag("ai_model_download_center_button")
-                                ) {
-                                    Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Download AI")
-                                }
-                                IconButton(
-                                    onClick = onSelectModelFiles,
-                                    modifier = Modifier
-                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                        .testTag("ai_model_select_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.FolderOpen,
-                                        contentDescription = "Select local GGUF model files"
-                                    )
-                                }
-                            }
-                        } else {
-                            OutlinedButton(
-                                onClick = onSelectModelFiles,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("ai_model_select_button")
-                            ) {
-                                Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Select")
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (modelState is ModelLoadState.Staging) {
-                if (modelState.totalBytes > 0L) {
-                    LinearProgressIndicator(
-                        progress = { (modelState.bytesCopied.toFloat() / modelState.totalBytes.toFloat()).coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                } else {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
-            }
-            if (!runtimeState.memoryPressureNotice.isNullOrBlank()) {
-                Text(
-                    text = runtimeState.memoryPressureNotice,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
-}
 
 @Composable
 internal fun WebpageContextAttachmentCard(
@@ -1091,58 +900,6 @@ internal fun AiSourcesChipRow(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-internal fun AiWebsearchToggleBar(
-    enableWebSearch: Boolean,
-    onToggle: (Boolean) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("ai_web_search_toggle_bar")
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.Language,
-                contentDescription = null,
-                tint = if (enableWebSearch) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp)
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Hybrid Web Search",
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = if (enableWebSearch) {
-                        "Live DuckDuckGo & direct URL browsing active"
-                    } else {
-                        "Direct URLs active; toggle on for general web search"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            androidx.compose.material3.Switch(
-                checked = enableWebSearch,
-                onCheckedChange = onToggle,
-                modifier = Modifier.testTag("ai_web_search_switch")
-            )
         }
     }
 }
