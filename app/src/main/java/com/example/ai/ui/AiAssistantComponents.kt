@@ -10,6 +10,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -161,7 +163,7 @@ internal fun AiModelStatusCard(
                     Text(
                         text = when (modelState) {
                             is ModelLoadState.Ready ->
-                                "${modelState.model.architecture} • ${modelState.model.contextTokens} ctx • ${modelState.model.threadCount} threads • Offline"
+                                "${modelState.model.architecture} • ${modelState.model.contextTokens} ctx • ${modelState.model.threadCount} threads • Local"
                             is ModelLoadState.Loading ->
                                 "Mapping weights on ARM64 llama.cpp runtime…"
                             is ModelLoadState.Staging -> {
@@ -1045,7 +1047,9 @@ internal fun AiSourcesChipRow(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             citations.forEach { citation ->
@@ -1125,7 +1129,11 @@ internal fun AiWebsearchToggleBar(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = if (enableWebSearch) "DuckDuckGo live web search enabled" else "Local Gemma 4 offline knowledge only",
+                    text = if (enableWebSearch) {
+                        "Live DuckDuckGo & direct URL browsing active"
+                    } else {
+                        "Direct URLs active; toggle on for general web search"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

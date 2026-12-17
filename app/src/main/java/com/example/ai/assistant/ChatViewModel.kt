@@ -102,7 +102,8 @@ class ChatViewModel private constructor(
     private val runtimeManager: GemmaRuntimeManager,
     private val repository: ChatRepository,
     private val runLegacyMigrationOnInit: Boolean,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    customOrchestrator: AiOrchestrator? = null
 ) : ViewModel() {
 
     constructor(
@@ -116,6 +117,19 @@ class ChatViewModel private constructor(
         runtimeManager = runtimeManager,
         repository = repository,
         runLegacyMigrationOnInit = true
+    )
+
+    constructor(
+        appContext: Context,
+        runtimeManager: GemmaRuntimeManager,
+        repository: ChatRepository,
+        aiOrchestrator: AiOrchestrator
+    ) : this(
+        appContext = appContext.applicationContext,
+        runtimeManager = runtimeManager,
+        repository = repository,
+        runLegacyMigrationOnInit = false,
+        customOrchestrator = aiOrchestrator
     )
 
     constructor(
@@ -186,7 +200,7 @@ class ChatViewModel private constructor(
     private val _uiState = MutableStateFlow(AiAssistantUiState())
     val uiState: StateFlow<AiAssistantUiState> = _uiState.asStateFlow()
 
-    private val aiOrchestrator = AiOrchestrator(appContext, runtimeManager)
+    private val aiOrchestrator = customOrchestrator ?: AiOrchestrator(appContext, runtimeManager)
 
     fun setEnableWebSearch(enabled: Boolean) {
         _uiState.update { it.copy(enableWebSearch = enabled) }
@@ -959,12 +973,19 @@ class ChatViewModel private constructor(
                 },
                 onStreamingText = { partialText, count ->
                     _uiState.update {
-                        it.copy(
-                            activityState = AiActivityState.GENERATING,
-                            activityDetail = null,
-                            streamingResponseText = partialText,
-                            streamingTokenCount = count
-                        )
+                        if (partialText.isNotEmpty()) {
+                            it.copy(
+                                activityState = AiActivityState.GENERATING,
+                                activityDetail = null,
+                                streamingResponseText = partialText,
+                                streamingTokenCount = count
+                            )
+                        } else {
+                            it.copy(
+                                streamingResponseText = "",
+                                streamingTokenCount = count
+                            )
+                        }
                     }
                 }
             )
@@ -1046,13 +1067,15 @@ class ChatViewModel private constructor(
                 }
 
                 else -> {
-                    val finalContent = result.outputText.trim().ifBlank {
-                        "No response tokens were generated for that prompt."
-                    }
+                    val sanitizedContent = com.example.ai.runtime.ReasoningResponseFilter
+                        .sanitizeFinalText(result.outputText)
+                        .ifBlank {
+                            "No response tokens were generated for that prompt."
+                        }
                     repository.finalizeAssistantPlaceholder(
                         conversationId = conversationId,
                         placeholderMessageId = placeholderId,
-                        content = finalContent,
+                        content = sanitizedContent,
                         generationStatus = MessageGenerationStatus.COMPLETED,
                         modelId = modelId,
                         actionType = actionType,

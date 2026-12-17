@@ -364,7 +364,7 @@ fun AiAssistantScreen(
                                                     modifier = Modifier.size(10.dp)
                                                 )
                                                 Text(
-                                                    text = "Offline",
+                                                    text = if (uiState.enableWebSearch) "Hybrid" else "On-Device",
                                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                                     color = VeyraSuccessGreen
                                                 )
@@ -845,8 +845,9 @@ fun AiAssistantScreen(
                                     Text(
                                         text = when {
                                             uiState.editingMessage != null -> "Edit your message…"
-                                            !activeConversation?.pageContextText.isNullOrBlank() -> "Ask about this webpage offline…"
-                                            else -> "Message VEYRA AI offline…"
+                                            !activeConversation?.pageContextText.isNullOrBlank() -> "Ask about this webpage…"
+                                            uiState.enableWebSearch -> "Message VEYRA AI (Hybrid search on)…"
+                                            else -> "Message VEYRA AI or paste a URL…"
                                         },
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis

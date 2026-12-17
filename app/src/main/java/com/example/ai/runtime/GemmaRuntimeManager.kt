@@ -1155,23 +1155,22 @@ class GemmaRuntimeManager(
             _uiState.update { it.copy(generationState = GenerationState.Generating("", 0)) }
 
             val utf8Decoder = IncrementalUtf8Decoder()
-            val accumulated = StringBuilder()
+            val responseFilter = ReasoningResponseFilter()
             var tokenCount = 0
             var latestStats = InferenceStats(0, 0, 0L, 0L)
 
             val callback = object : TokenStreamCallback {
                 override fun onTokenBytes(bytes: ByteArray) {
                     val textChunk = utf8Decoder.append(bytes)
-                    if (textChunk.isNotEmpty()) {
-                        synchronized(accumulated) {
-                            accumulated.append(textChunk)
-                        }
+                    val visibleSnapshot = if (textChunk.isNotEmpty()) {
+                        responseFilter.appendChunk(textChunk)
+                    } else {
+                        responseFilter.currentVisibleText()
                     }
                     tokenCount++
-                    val snapshot = synchronized(accumulated) { accumulated.toString() }
                     val countSnapshot = tokenCount
                     _uiState.update {
-                        it.copy(generationState = GenerationState.Generating(snapshot, countSnapshot))
+                        it.copy(generationState = GenerationState.Generating(visibleSnapshot, countSnapshot))
                     }
                 }
 
@@ -1205,9 +1204,9 @@ class GemmaRuntimeManager(
 
             val tail = utf8Decoder.flush()
             if (tail.isNotEmpty()) {
-                synchronized(accumulated) { accumulated.append(tail) }
+                responseFilter.appendChunk(tail)
             }
-            val finalOutput = synchronized(accumulated) { accumulated.toString() }
+            val finalOutput = responseFilter.finalizeOutput()
 
             when {
                 resultCode == 0 && !generationCancelled.get() -> {
@@ -1236,7 +1235,8 @@ class GemmaRuntimeManager(
         val outputText: String,
         val stats: InferenceStats,
         val wasCancelled: Boolean,
-        val errorMessage: String? = null
+        val errorMessage: String? = null,
+        val rawOutputText: String = outputText
     )
 
     /**
@@ -1291,25 +1291,28 @@ class GemmaRuntimeManager(
         _uiState.update { it.copy(generationState = GenerationState.Generating("", 0)) }
 
         val utf8Decoder = IncrementalUtf8Decoder()
-        val accumulated = StringBuilder()
+        val rawAccumulated = StringBuilder()
+        val responseFilter = ReasoningResponseFilter()
         var tokenCount = 0
         var latestStats = InferenceStats(0, 0, 0L, 0L)
 
         val callback = object : TokenStreamCallback {
             override fun onTokenBytes(bytes: ByteArray) {
                 val textChunk = utf8Decoder.append(bytes)
-                if (textChunk.isNotEmpty()) {
-                    synchronized(accumulated) {
-                        accumulated.append(textChunk)
+                val visibleSnapshot = if (textChunk.isNotEmpty()) {
+                    synchronized(rawAccumulated) {
+                        rawAccumulated.append(textChunk)
                     }
+                    responseFilter.appendChunk(textChunk)
+                } else {
+                    responseFilter.currentVisibleText()
                 }
                 tokenCount++
-                val snapshot = synchronized(accumulated) { accumulated.toString() }
                 val countSnapshot = tokenCount
                 _uiState.update {
-                    it.copy(generationState = GenerationState.Generating(snapshot, countSnapshot))
+                    it.copy(generationState = GenerationState.Generating(visibleSnapshot, countSnapshot))
                 }
-                onStreamingText(snapshot, countSnapshot)
+                onStreamingText(visibleSnapshot, countSnapshot)
             }
 
             override fun onGenerationStats(
@@ -1358,22 +1361,34 @@ class GemmaRuntimeManager(
 
         val tail = utf8Decoder.flush()
         if (tail.isNotEmpty()) {
-            synchronized(accumulated) { accumulated.append(tail) }
+            synchronized(rawAccumulated) { rawAccumulated.append(tail) }
+            responseFilter.appendChunk(tail)
         }
-        val finalOutput = synchronized(accumulated) { accumulated.toString() }
+        val rawOutput = synchronized(rawAccumulated) { rawAccumulated.toString() }
+        val finalOutput = responseFilter.finalizeOutput()
 
         return when {
             resultCode == 0 && !generationCancelled.get() -> {
                 _uiState.update {
                     it.copy(generationState = GenerationState.Completed(finalOutput, latestStats))
                 }
-                AssistantGenerationResult(finalOutput, latestStats, wasCancelled = false)
+                AssistantGenerationResult(
+                    outputText = finalOutput,
+                    stats = latestStats,
+                    wasCancelled = false,
+                    rawOutputText = rawOutput
+                )
             }
             resultCode == 1 || generationCancelled.get() -> {
                 _uiState.update {
                     it.copy(generationState = GenerationState.Cancelled(finalOutput, latestStats))
                 }
-                AssistantGenerationResult(finalOutput, latestStats, wasCancelled = true)
+                AssistantGenerationResult(
+                    outputText = finalOutput,
+                    stats = latestStats,
+                    wasCancelled = true,
+                    rawOutputText = rawOutput
+                )
             }
             else -> {
                 val errMsg = withContext(inferenceDispatcher) {
@@ -1382,7 +1397,13 @@ class GemmaRuntimeManager(
                 _uiState.update {
                     it.copy(generationState = GenerationState.Failed(errMsg))
                 }
-                AssistantGenerationResult(finalOutput, latestStats, wasCancelled = false, errorMessage = errMsg)
+                AssistantGenerationResult(
+                    outputText = finalOutput,
+                    stats = latestStats,
+                    wasCancelled = false,
+                    errorMessage = errMsg,
+                    rawOutputText = rawOutput
+                )
             }
         }
     }

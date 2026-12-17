@@ -256,6 +256,201 @@ bool emit_token_bytes(JNIEnv * env, jobject callback, jmethodID on_token_method,
     return true;
 }
 
+std::string decode_token_piece_special(const llama_vocab * vocab, llama_token token) {
+    char piece_buf[256];
+    int32_t piece_len = llama_token_to_piece(vocab, token, piece_buf, sizeof(piece_buf), 0, true);
+    if (piece_len < 0) {
+        std::vector<char> large_buf(static_cast<size_t>(-piece_len));
+        piece_len = llama_token_to_piece(vocab, token, large_buf.data(), static_cast<int32_t>(large_buf.size()), 0, true);
+        if (piece_len > 0) {
+            return std::string(large_buf.data(), static_cast<size_t>(piece_len));
+        }
+        return {};
+    }
+    if (piece_len > 0) {
+        return std::string(piece_buf, static_cast<size_t>(piece_len));
+    }
+    return {};
+}
+
+/**
+ * Stateful native stream sanitizer:
+ * Decodes with special=true so Gemma 4 channel/thought delimiters (<|channel>thought ... <channel|>,
+ * <|thought|>, <think>...</think>, <turn|>) are caught right at token emission time rather than
+ * being silently erased while leaking internal thought tokens to the UI.
+ */
+struct NativeStreamSanitizer {
+    bool in_thought = false;
+    bool skip_leading_newlines = false;
+    std::string pending;
+
+    static bool is_stop_piece(const std::string & piece) {
+        return piece == "<turn|>" || piece == "<|eot_id|>" || piece == "<|endoftext|>" || piece == "<eos>";
+    }
+
+    template <typename EmitFn>
+    bool push(const std::string & piece, EmitFn && emit, bool * out_should_stop) {
+        if (out_should_stop != nullptr) *out_should_stop = false;
+        if (piece.empty()) return true;
+
+        // Fast stop if the special token itself is a turn terminator
+        if (is_stop_piece(piece)) {
+            if (out_should_stop != nullptr) *out_should_stop = true;
+            return true;
+        }
+
+        pending += piece;
+
+        while (!pending.empty()) {
+            if (!in_thought) {
+                if (skip_leading_newlines) {
+                    size_t first_non_nl = 0;
+                    while (first_non_nl < pending.size() &&
+                           (pending[first_non_nl] == '\n' || pending[first_non_nl] == '\r')) {
+                        first_non_nl++;
+                    }
+                    if (first_non_nl > 0) {
+                        pending.erase(0, first_non_nl);
+                    }
+                    if (!pending.empty()) {
+                        skip_leading_newlines = false;
+                    } else {
+                        break;
+                    }
+                }
+
+                // Check for turn stop inside accumulated buffer
+                size_t turn_pos = pending.find("<turn|>");
+                if (turn_pos != std::string::npos) {
+                    if (turn_pos > 0) {
+                        std::string clean = strip_stray_control_tags(pending.substr(0, turn_pos));
+                        if (!clean.empty() && !emit(clean)) return false;
+                    }
+                    pending.clear();
+                    if (out_should_stop != nullptr) *out_should_stop = true;
+                    return true;
+                }
+
+                static const char * OPEN_TAGS[] = {
+                    "<|channel>thought",
+                    "<|channel>\nthought",
+                    "<|thought|>",
+                    "<thought>",
+                    "<think>",
+                    "<|thinking|>"
+                };
+                size_t best_pos = std::string::npos;
+                size_t best_len = 0;
+                for (const char * tag : OPEN_TAGS) {
+                    size_t pos = pending.find(tag);
+                    if (pos != std::string::npos && (best_pos == std::string::npos || pos < best_pos)) {
+                        best_pos = pos;
+                        best_len = std::strlen(tag);
+                    }
+                }
+                if (best_pos != std::string::npos) {
+                    if (best_pos > 0) {
+                        std::string before = strip_stray_control_tags(pending.substr(0, best_pos));
+                        if (!before.empty() && !emit(before)) return false;
+                    }
+                    pending.erase(0, best_pos + best_len);
+                    in_thought = true;
+                    continue;
+                }
+
+                // Hold back only if pending ends with '<' or partial prefix of an opening/control tag
+                size_t lt = pending.rfind('<');
+                if (lt != std::string::npos && (pending.size() - lt) <= 24) {
+                    if (lt > 0) {
+                        std::string safe_prefix = strip_stray_control_tags(pending.substr(0, lt));
+                        if (!safe_prefix.empty() && !emit(safe_prefix)) return false;
+                        pending.erase(0, lt);
+                    }
+                    break;
+                }
+
+                std::string safe = strip_stray_control_tags(pending);
+                pending.clear();
+                if (!safe.empty() && !emit(safe)) return false;
+            } else {
+                // Inside thinking channel: discard until closing delimiter
+                static const char * CLOSE_TAGS[] = {
+                    "<channel|>",
+                    "<|/thought|>",
+                    "</|thought|>",
+                    "</thought>",
+                    "</think>",
+                    "</|thinking|>",
+                    "<|channel>final",
+                    "<|channel>model"
+                };
+                size_t best_pos = std::string::npos;
+                size_t best_len = 0;
+                for (const char * tag : CLOSE_TAGS) {
+                    size_t pos = pending.find(tag);
+                    if (pos != std::string::npos && (best_pos == std::string::npos || pos < best_pos)) {
+                        best_pos = pos;
+                        best_len = std::strlen(tag);
+                    }
+                }
+                if (best_pos != std::string::npos) {
+                    pending.erase(0, best_pos + best_len);
+                    in_thought = false;
+                    skip_leading_newlines = true;
+                    continue;
+                }
+
+                // Keep only tail >= last '<' up to 24 chars so split closing tags are still matched
+                size_t lt = pending.rfind('<');
+                if (lt != std::string::npos && (pending.size() - lt) <= 24) {
+                    pending.erase(0, lt);
+                } else {
+                    pending.clear();
+                }
+                break;
+            }
+        }
+        return true;
+    }
+
+    template <typename EmitFn>
+    bool finish(EmitFn && emit) {
+        if (!in_thought && !pending.empty()) {
+            std::string clean = strip_stray_control_tags(pending);
+            pending.clear();
+            if (!clean.empty()) {
+                return emit(clean);
+            }
+        }
+        pending.clear();
+        return true;
+    }
+
+    static std::string strip_stray_control_tags(std::string text) {
+        static const char * STRAY_TAGS[] = {
+            "<|channel>final",
+            "<|channel>model",
+            "<|channel>",
+            "<channel|>",
+            "<|turn>model",
+            "<|turn>user",
+            "<|turn>",
+            "<turn|>",
+            "<|think|>",
+            "<bos>",
+            "<eos>"
+        };
+        for (const char * tag : STRAY_TAGS) {
+            const size_t len = std::strlen(tag);
+            size_t pos = 0;
+            while ((pos = text.find(tag, pos)) != std::string::npos) {
+                text.erase(pos, len);
+            }
+        }
+        return text;
+    }
+};
+
 } // namespace
 
 extern "C" {
@@ -573,9 +768,14 @@ Java_com_example_ai_nativebridge_VeyraLlamaNative_nativeGenerateText(
     const int32_t max_budget = std::min(static_cast<int32_t>(max_tokens), state->n_ctx - prompt_len - 1);
     int32_t generated = 0;
     const auto t_decode_start = std::chrono::steady_clock::now();
+    NativeStreamSanitizer sanitizer;
+    auto emit_cb = [&](const std::string & chunk) -> bool {
+        return emit_token_bytes(env, callback, on_token_method, chunk);
+    };
 
     while (generated < max_budget) {
         if (g_cancel_requested.load() || env->ExceptionCheck()) {
+            sanitizer.finish(emit_cb);
             llama_sampler_free(smpl);
             const auto t_now = std::chrono::steady_clock::now();
             const int64_t decode_ms = std::chrono::duration_cast<std::chrono::milliseconds>(t_now - t_decode_start).count();
@@ -590,30 +790,23 @@ Java_com_example_ai_nativebridge_VeyraLlamaNative_nativeGenerateText(
             break;
         }
 
-        char piece_buf[256];
-        int32_t piece_len = llama_token_to_piece(vocab, next_token, piece_buf, sizeof(piece_buf), 0, false);
-        bool emitted = true;
-        if (piece_len < 0) {
-            std::vector<char> large_buf(static_cast<size_t>(-piece_len));
-            piece_len = llama_token_to_piece(vocab, next_token, large_buf.data(), static_cast<int32_t>(large_buf.size()), 0, false);
-            if (piece_len > 0) {
-                emitted = emit_token_bytes(env, callback, on_token_method, std::string(large_buf.data(), static_cast<size_t>(piece_len)));
-            }
-        } else if (piece_len > 0) {
-            emitted = emit_token_bytes(env, callback, on_token_method, std::string(piece_buf, static_cast<size_t>(piece_len)));
-        }
-        if (!emitted) {
+        const std::string raw_piece = decode_token_piece_special(vocab, next_token);
+        bool should_stop = false;
+        if (!sanitizer.push(raw_piece, emit_cb, &should_stop)) {
             llama_sampler_free(smpl);
             set_last_error("Stream callback aborted with JVM error.");
             return -11;
         }
-
         generated++;
+        if (should_stop) {
+            break;
+        }
 
         llama_token token_copy = next_token;
         llama_batch next_batch = llama_batch_get_one(&token_copy, 1);
         const int32_t rc = llama_decode(state->ctx, next_batch);
         if (rc != 0) {
+            sanitizer.finish(emit_cb);
             llama_sampler_free(smpl);
             const std::string detail = get_recent_llama_errors_summary();
             std::string msg = "llama_decode failed during token generation (rc=" + std::to_string(rc) + ").";
@@ -624,6 +817,11 @@ Java_com_example_ai_nativebridge_VeyraLlamaNative_nativeGenerateText(
         }
     }
 
+    if (!sanitizer.finish(emit_cb)) {
+        llama_sampler_free(smpl);
+        set_last_error("Stream callback aborted with JVM error.");
+        return -11;
+    }
     llama_sampler_free(smpl);
     const auto t_decode_end = std::chrono::steady_clock::now();
     const int64_t decode_ms = std::chrono::duration_cast<std::chrono::milliseconds>(t_decode_end - t_decode_start).count();
@@ -859,9 +1057,14 @@ Java_com_example_ai_nativebridge_VeyraLlamaNative_nativeGenerateWithImage(
     const int32_t max_budget = std::min(static_cast<int32_t>(max_tokens), state->n_ctx - prompt_len - 1);
     int32_t generated = 0;
     const auto t_decode_start = std::chrono::steady_clock::now();
+    NativeStreamSanitizer sanitizer;
+    auto emit_cb = [&](const std::string & chunk) -> bool {
+        return emit_token_bytes(env, callback, on_token_method, chunk);
+    };
 
     while (generated < max_budget) {
         if (g_cancel_requested.load() || env->ExceptionCheck()) {
+            sanitizer.finish(emit_cb);
             llama_batch_free(decode_batch);
             llama_sampler_free(smpl);
             const auto t_now = std::chrono::steady_clock::now();
@@ -875,26 +1078,18 @@ Java_com_example_ai_nativebridge_VeyraLlamaNative_nativeGenerateWithImage(
             break;
         }
 
-        char piece_buf[256];
-        int32_t piece_len = llama_token_to_piece(vocab, next_token, piece_buf, sizeof(piece_buf), 0, false);
-        bool emitted = true;
-        if (piece_len < 0) {
-            std::vector<char> large_buf(static_cast<size_t>(-piece_len));
-            piece_len = llama_token_to_piece(vocab, next_token, large_buf.data(), static_cast<int32_t>(large_buf.size()), 0, false);
-            if (piece_len > 0) {
-                emitted = emit_token_bytes(env, callback, on_token_method, std::string(large_buf.data(), static_cast<size_t>(piece_len)));
-            }
-        } else if (piece_len > 0) {
-            emitted = emit_token_bytes(env, callback, on_token_method, std::string(piece_buf, static_cast<size_t>(piece_len)));
-        }
-        if (!emitted) {
+        const std::string raw_piece = decode_token_piece_special(vocab, next_token);
+        bool should_stop = false;
+        if (!sanitizer.push(raw_piece, emit_cb, &should_stop)) {
             llama_batch_free(decode_batch);
             llama_sampler_free(smpl);
             set_last_error("Stream callback aborted with JVM error.");
             return -11;
         }
-
         generated++;
+        if (should_stop) {
+            break;
+        }
 
         decode_batch.n_tokens = 1;
         decode_batch.token[0] = next_token;
@@ -905,6 +1100,7 @@ Java_com_example_ai_nativebridge_VeyraLlamaNative_nativeGenerateWithImage(
 
         const int32_t rc = llama_decode(state->ctx, decode_batch);
         if (rc != 0) {
+            sanitizer.finish(emit_cb);
             llama_batch_free(decode_batch);
             llama_sampler_free(smpl);
             const std::string detail = get_recent_llama_errors_summary();
@@ -915,6 +1111,12 @@ Java_com_example_ai_nativebridge_VeyraLlamaNative_nativeGenerateWithImage(
         }
     }
 
+    if (!sanitizer.finish(emit_cb)) {
+        llama_batch_free(decode_batch);
+        llama_sampler_free(smpl);
+        set_last_error("Stream callback aborted with JVM error.");
+        return -11;
+    }
     llama_batch_free(decode_batch);
     llama_sampler_free(smpl);
     const auto t_decode_end = std::chrono::steady_clock::now();
