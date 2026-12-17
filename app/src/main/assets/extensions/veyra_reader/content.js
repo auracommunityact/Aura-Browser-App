@@ -291,27 +291,76 @@
     };
   }
 
+  function extractSelectionFromDom() {
+    let text = "";
+    try {
+      const sel = window.getSelection ? window.getSelection() : null;
+      if (sel) {
+        text = String(sel.toString() || "");
+      }
+      if (!text.trim()) {
+        const active = document.activeElement;
+        if (
+          active &&
+          (active.tagName === "TEXTAREA" ||
+            (active.tagName === "INPUT" &&
+              /^(text|search|url|tel|email)$/i.test(active.type || "text"))) &&
+          typeof active.selectionStart === "number" &&
+          typeof active.selectionEnd === "number" &&
+          active.selectionEnd > active.selectionStart
+        ) {
+          text = String(active.value || "").slice(active.selectionStart, active.selectionEnd);
+        }
+      }
+    } catch (_e) {}
+    return {
+      ok: true,
+      selectedText: cleanText(text).slice(0, 4000),
+      url: window.location.href,
+      title: cleanText(document.title),
+    };
+  }
+
   function connect() {
     try {
       bgPort = browser.runtime.connect({ name: "veyra-reader-content" });
       bgPort.postMessage({ type: "page_ready", url: window.location.href });
       bgPort.onMessage.addListener((msg) => {
-        if (!msg || msg.type !== "extract_article") return;
+        if (!msg) return;
         const requestId = String(msg.requestId || "");
-        try {
-          const result = extractArticleFromDom();
-          bgPort.postMessage({
-            type: "article_extracted",
-            requestId,
-            ...result,
-          });
-        } catch (err) {
-          bgPort.postMessage({
-            type: "article_extracted",
-            requestId,
-            ok: false,
-            reason: String(err && err.message ? err.message : "extract_error"),
-          });
+        if (msg.type === "extract_article") {
+          try {
+            const result = extractArticleFromDom();
+            bgPort.postMessage({
+              type: "article_extracted",
+              requestId,
+              ...result,
+            });
+          } catch (err) {
+            bgPort.postMessage({
+              type: "article_extracted",
+              requestId,
+              ok: false,
+              reason: String(err && err.message ? err.message : "extract_error"),
+            });
+          }
+        } else if (msg.type === "extract_selection") {
+          try {
+            const selResult = extractSelectionFromDom();
+            bgPort.postMessage({
+              type: "selection_extracted",
+              requestId,
+              ...selResult,
+            });
+          } catch (err) {
+            bgPort.postMessage({
+              type: "selection_extracted",
+              requestId,
+              ok: false,
+              selectedText: "",
+              reason: String(err && err.message ? err.message : "selection_error"),
+            });
+          }
         }
       });
       bgPort.onDisconnect.addListener(() => {

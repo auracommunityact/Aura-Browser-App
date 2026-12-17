@@ -178,7 +178,12 @@ fun BrowserScreen(
     onUpdateReadingModeTheme: (ReadingModeTheme) -> Unit = {},
     onUpdateReadingModeFontFamily: (ReadingModeFontFamily) -> Unit = {},
     onUpdateReadingModeFontSizePercent: (Int) -> Unit = {},
-    onUpdateReadingModeLineSpacing: (ReadingModeLineSpacing) -> Unit = {}
+    onUpdateReadingModeLineSpacing: (ReadingModeLineSpacing) -> Unit = {},
+    onOpenAiAssistant: (() -> Unit)? = null,
+    onSummarizePageWithAi: (() -> Unit)? = null,
+    onAskAiAboutPage: (() -> Unit)? = null,
+    onExplainSelectedTextWithAi: (() -> Unit)? = null,
+    onTranslateSelectedTextWithAi: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -433,7 +438,12 @@ fun BrowserScreen(
                                     onToggleDesktopSite = onToggleDesktopMode,
                                     onOpenSettings = onOpenSettings,
                                     isReadingModeActive = isReadingModeForThisTab,
-                                    onToggleReadingMode = onToggleReadingMode
+                                    onToggleReadingMode = onToggleReadingMode,
+                                    onOpenAiAssistant = onOpenAiAssistant,
+                                    onSummarizePageWithAi = onSummarizePageWithAi,
+                                    onAskAiAboutPage = onAskAiAboutPage,
+                                    onExplainSelectedTextWithAi = onExplainSelectedTextWithAi,
+                                    onTranslateSelectedTextWithAi = onTranslateSelectedTextWithAi
                                 )
                             }
                         }

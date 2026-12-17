@@ -29,7 +29,6 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -71,6 +70,7 @@ import com.example.ai.runtime.CompatibilityLevel
 import com.example.ai.runtime.DeviceCapabilityChecker
 import com.example.ai.runtime.GemmaRuntimeManager
 import com.example.ai.runtime.GenerationState
+import com.example.ai.runtime.ModelErrorKind
 import com.example.ai.runtime.ModelLoadState
 import com.example.designsystem.VeyraPrimaryButton
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -99,10 +99,10 @@ fun LocalAiDiagnosticDialog(
     }
 
     val ggufPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            runtimeManager.stageAndLoadFromUri(uri)
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            runtimeManager.stageAndLoadFromUris(uris)
         }
     }
 
@@ -300,7 +300,7 @@ fun LocalAiDiagnosticDialog(
                         }
                     }
 
-                    // 3. Local GGUF Model Loader Card (Phase 1: user-selected local GGUF only)
+                    // 3. Local GGUF Model Loader Card (Phase 1: user-selected local GGUF or split parts)
                     val modelState = state.modelState
                     val isBusy = modelState is ModelLoadState.Staging ||
                         modelState is ModelLoadState.Loading ||
@@ -308,7 +308,7 @@ fun LocalAiDiagnosticDialog(
 
                     DiagnosticCard(title = "Local GGUF Model Test (Phase 1)") {
                         Text(
-                            text = "Select a local Gemma 4 E2B Q4_0 .gguf file (or another compatible single-file .gguf) stored on your device. No network download is performed in Phase 1.",
+                            text = "Select either a reconstructed 'gemma-4-E2B_q4_0-it.gguf' file OR multi-select both release chunks ('gemma-4-E2B_q4_0-it.part-00' and '.part-01') to reconstruct & verify SHA-256 locally. No network download occurs in Phase 1.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -318,7 +318,7 @@ fun LocalAiDiagnosticDialog(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             VeyraPrimaryButton(
-                                text = "Select .gguf File",
+                                text = "Select .gguf / Parts",
                                 onClick = { ggufPicker.launch(arrayOf("*/*")) },
                                 enabled = state.nativeLibraryLoaded && cap.canAttemptLoad && !isBusy,
                                 modifier = Modifier
@@ -412,6 +412,7 @@ fun LocalAiDiagnosticDialog(
                                             appendLine("Model Desc: ${m.description}")
                                             appendLine("Parameters: ${if (m.parameterCount > 0L) String.format(Locale.US, "%,d", m.parameterCount) else "n/a"}")
                                             appendLine("Size: ${DeviceCapabilityChecker.formatGiB(m.modelSizeBytes)}")
+                                            appendLine("Verification: ${m.verificationNote}")
                                             appendLine("Context / Threads: ${m.contextTokens} tokens • ${m.threadCount} threads")
                                         }.trimEnd(),
                                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
@@ -423,19 +424,37 @@ fun LocalAiDiagnosticDialog(
                                 }
                             }
                             is ModelLoadState.Error -> {
+                                val containerColor = when (modelState.kind) {
+                                    ModelErrorKind.INSUFFICIENT_MEMORY -> Color(0xFF7C2D12).copy(alpha = 0.14f)
+                                    else -> MaterialTheme.colorScheme.errorContainer
+                                }
+                                val contentColor = when (modelState.kind) {
+                                    ModelErrorKind.INSUFFICIENT_MEMORY -> Color(0xFFB45309)
+                                    else -> MaterialTheme.colorScheme.onErrorContainer
+                                }
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    color = containerColor,
+                                    border = BorderStroke(1.dp, contentColor.copy(alpha = 0.45f)),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text(
-                                        text = modelState.message,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onErrorContainer,
-                                        modifier = Modifier
-                                            .padding(10.dp)
-                                            .testTag("ai_diag_model_error")
-                                    )
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = modelState.kind.uiTitle,
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = contentColor,
+                                            modifier = Modifier.testTag("ai_diag_model_error_kind")
+                                        )
+                                        Text(
+                                            text = modelState.message,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = contentColor,
+                                            modifier = Modifier.testTag("ai_diag_model_error")
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -522,7 +541,7 @@ fun LocalAiDiagnosticDialog(
                                 Text(
                                     text = String.format(
                                         Locale.US,
-                                        "Completed • Prompt: %d tok (%d ms) • Generated: %d tok (%d ms, %.2f tok/s)",
+                                        "Inference Succeeded • Prompt: %d tok (%d ms) • Generated: %d tok (%d ms, %.2f tok/s)",
                                         genState.stats.promptTokens,
                                         genState.stats.prefillMs,
                                         genState.stats.generatedTokens,
@@ -553,7 +572,7 @@ fun LocalAiDiagnosticDialog(
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        text = genState.message,
+                                        text = "Inference Error: ${genState.message}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onErrorContainer,
                                         modifier = Modifier.padding(10.dp)

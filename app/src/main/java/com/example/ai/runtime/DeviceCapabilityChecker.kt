@@ -86,7 +86,7 @@ object DeviceCapabilityChecker {
                 CompatibilityLevel.INCOMPATIBLE_LOW_RAM to
                     "Physical RAM (${formatGiB(totalRam)}) is below safe minimum (~5.6 GiB) for Gemma 4 E2B alongside GeckoView. Extended/virtual RAM is excluded."
             }
-            memorySnapshot.lowMemoryFlag || (availRam in 1 until MIN_AVAILABLE_RAM_BYTES) -> {
+            memorySnapshot.lowMemoryFlag || (memorySnapshot.sourceLabel != "Unavailable" && availRam < MIN_AVAILABLE_RAM_BYTES) -> {
                 CompatibilityLevel.INCOMPATIBLE_LOW_RAM to
                     "Available RAM (${formatGiB(availRam)}) is critically low right now. Close background tabs/apps before loading a GGUF model."
             }

@@ -9,7 +9,7 @@ function connectNative() {
     nativePort = browser.runtime.connectNative(NATIVE_APP);
     nativePort.onMessage.addListener((msg) => {
       if (!msg || typeof msg !== "object") return;
-      if (msg.type === "extract_article") {
+      if (msg.type === "extract_article" || msg.type === "extract_selection") {
         handleExtractRequest(msg);
       }
     });
@@ -56,10 +56,13 @@ function handleExtractRequest(msg) {
     }
   }
 
+  const requestType = msg.type === "extract_selection" ? "extract_selection" : "extract_article";
+  const replyType = msg.type === "extract_selection" ? "selection_extracted" : "article_extracted";
+
   const chosen = matchedPort || fallbackPort;
   if (!chosen) {
     sendNative({
-      type: "article_extracted",
+      type: replyType,
       requestId,
       ok: false,
       reason: "no_content_script",
@@ -69,12 +72,12 @@ function handleExtractRequest(msg) {
 
   try {
     chosen.postMessage({
-      type: "extract_article",
+      type: requestType,
       requestId,
     });
   } catch (_err) {
     sendNative({
-      type: "article_extracted",
+      type: replyType,
       requestId,
       ok: false,
       reason: "port_post_failed",
@@ -95,7 +98,7 @@ browser.runtime.onConnect.addListener((port) => {
       if (existing) existing.url = msg.url;
       return;
     }
-    if (msg.type === "article_extracted") {
+    if (msg.type === "article_extracted" || msg.type === "selection_extracted") {
       sendNative(msg);
     }
   });

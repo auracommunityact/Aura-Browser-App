@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
@@ -213,6 +214,7 @@ fun SettingsScreen(
     onOpenPrivateStorage: () -> Unit = {},
     premiumEntitlement: PremiumEntitlementSnapshot = PremiumEntitlementSnapshot(),
     onOpenPremium: (PremiumFeature?) -> Unit = {},
+    onOpenAiDownloadCenter: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val isPremiumLocked = !premiumEntitlement.isPremiumUnlocked()
@@ -1171,6 +1173,25 @@ fun SettingsScreen(
                     title = "Diagnostics & legal",
                     subtitle = "Engine logs, privacy policy & open-source licenses",
                     onClick = { activeDialog = SettingsDialogType.DEBUG_INFO }
+                )
+            }
+        )
+        add(
+            SearchableSettingRow(
+                SettingsSearchEntry(
+                    id = "ai_download_center",
+                    section = SECTION_ADVANCED,
+                    title = "VEYRA AI Download Center",
+                    subtitle = "Download, verify, and install Gemma 4 E2B offline model",
+                    keywords = "veyra ai download center gemma gemma4 offline model installer gguf"
+                )
+            ) {
+                VeyraSettingsItem(
+                    icon = Icons.Default.AutoAwesome,
+                    title = "VEYRA AI Download Center",
+                    subtitle = "One-click Gemma 4 E2B offline model download & install",
+                    onClick = onOpenAiDownloadCenter,
+                    modifier = Modifier.testTag("settings_ai_download_center_row")
                 )
             }
         )

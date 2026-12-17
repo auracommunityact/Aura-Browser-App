@@ -28,12 +28,14 @@ object GeckoReaderBridge {
     private const val EXTENSION_ID = "veyra-reader@veyra.aurastudio"
     private const val NATIVE_APP_NAME = "veyraReader"
     private const val LIVE_DOM_TIMEOUT_MS = 2_400L
+    private const val LIVE_SELECTION_TIMEOUT_MS = 900L
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val extensionInstalled = AtomicBoolean(false)
     private val extensionInstalling = AtomicBoolean(false)
     private val activePortRef = AtomicReference<WebExtension.Port?>(null)
     private val pendingRequests = ConcurrentHashMap<String, CompletableDeferred<ExtractedArticle?>>()
+    private val pendingSelectionRequests = ConcurrentHashMap<String, CompletableDeferred<String?>>()
 
     fun ensureInstalled(runtime: GeckoRuntime?) {
         if (runtime == null) return
@@ -83,6 +85,44 @@ object GeckoReaderBridge {
             pageUrl = pageUrl,
             fallbackTitle = fallbackTitle
         )
+    }
+
+    /**
+     * Queries the active tab's live DOM selection (`window.getSelection()`) via the built-in
+     * WebExtension without uploading or logging any webpage text externally.
+     */
+    suspend fun extractSelectedText(
+        runtime: GeckoRuntime?,
+        pageUrl: String
+    ): String? {
+        ensureInstalled(runtime)
+        val port = activePortRef.get() ?: return null
+        val requestId = UUID.randomUUID().toString()
+        val deferred = CompletableDeferred<String?>()
+        pendingSelectionRequests[requestId] = deferred
+
+        val payload = JSONObject().apply {
+            put("type", "extract_selection")
+            put("requestId", requestId)
+            put("targetUrl", pageUrl)
+        }
+
+        val posted = runCatching {
+            runOnMainThread {
+                runCatching { port.postMessage(payload) }
+                    .onFailure { deferred.complete(null) }
+            }
+            true
+        }.getOrDefault(false)
+
+        if (!posted) {
+            pendingSelectionRequests.remove(requestId)
+            return null
+        }
+
+        val selected = withTimeoutOrNull(LIVE_SELECTION_TIMEOUT_MS) { deferred.await() }
+        pendingSelectionRequests.remove(requestId)
+        return selected?.trim()?.takeIf { it.isNotEmpty() }
     }
 
     private suspend fun extractFromLiveDom(
@@ -149,11 +189,22 @@ object GeckoReaderBridge {
 
     private fun handlePortMessage(rawMessage: Any) {
         val json = rawMessage as? JSONObject ?: return
-        if (json.optString("type") != "article_extracted") return
-
         val requestId = json.optString("requestId")
-        val deferred = pendingRequests.remove(requestId) ?: return
-        deferred.complete(parseArticleJson(json))
+        when (json.optString("type")) {
+            "article_extracted" -> {
+                val deferred = pendingRequests.remove(requestId) ?: return
+                deferred.complete(parseArticleJson(json))
+            }
+            "selection_extracted" -> {
+                val deferred = pendingSelectionRequests.remove(requestId) ?: return
+                val text = if (json.optBoolean("ok", false)) {
+                    json.optString("selectedText").trim().takeIf { it.isNotEmpty() }
+                } else {
+                    null
+                }
+                deferred.complete(text)
+            }
+        }
     }
 
     internal fun parseArticleJson(json: JSONObject): ExtractedArticle? {
@@ -234,6 +285,10 @@ object GeckoReaderBridge {
         val entries = pendingRequests.entries.toList()
         pendingRequests.clear()
         entries.forEach { (_, d) -> d.complete(null) }
+
+        val selEntries = pendingSelectionRequests.entries.toList()
+        pendingSelectionRequests.clear()
+        selEntries.forEach { (_, d) -> d.complete(null) }
     }
 
     private fun runOnMainThread(block: () -> Unit) {

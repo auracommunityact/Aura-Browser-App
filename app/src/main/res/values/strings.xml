@@ -178,4 +178,20 @@
     <string name="premium_badge_unlocked_desc">Premium feature unlocked</string>
     <string name="local_ai_diagnostic_title">Local AI Runtime Diagnostic</string>
     <string name="local_ai_diagnostic_subtitle">Phase 1 Gemma 4 / llama.cpp ARM64 verification</string>
+    <string name="ai_assistant_title">VEYRA AI</string>
+    <string name="ai_assistant_offline_badge">100% On-Device • Offline</string>
+    <string name="ai_assistant_new_chat">New chat</string>
+    <string name="ai_assistant_history">Chat history</string>
+    <string name="ai_assistant_clear_chat">Clear conversation</string>
+    <string name="ai_assistant_stop">Stop generation</string>
+    <string name="ai_assistant_send">Send message</string>
+    <string name="ai_menu_assistant">VEYRA AI Assistant</string>
+    <string name="ai_menu_summarize_page">Summarize page</string>
+    <string name="ai_menu_explain_text">Explain selected text</string>
+    <string name="ai_menu_translate_text">Translate selected text</string>
+    <string name="ai_menu_ask_page">Ask AI about this page</string>
+    <string name="ai_download_center_title">VEYRA AI Download Center</string>
+    <string name="ai_download_center_subtitle">Offline Gemma 4 E2B Model Installer</string>
+    <string name="ai_download_install_cta">DOWNLOAD &amp; INSTALL VEYRA AI</string>
+    <string name="ai_download_open_assistant_cta">Open AI Assistant</string>
 </resources>

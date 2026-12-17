@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.ChromeReaderMode
 import androidx.compose.material.icons.filled.AddBox
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Devices
@@ -23,12 +24,15 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FindInPage
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.QuestionAnswer
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarOutline
+import androidx.compose.material.icons.filled.Summarize
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
@@ -90,7 +94,12 @@ fun ChromeOverflowMenu(
     onToggleDesktopSite: () -> Unit,
     onOpenSettings: () -> Unit,
     isReadingModeActive: Boolean = false,
-    onToggleReadingMode: () -> Unit = {}
+    onToggleReadingMode: () -> Unit = {},
+    onOpenAiAssistant: (() -> Unit)? = null,
+    onSummarizePageWithAi: (() -> Unit)? = null,
+    onAskAiAboutPage: (() -> Unit)? = null,
+    onExplainSelectedTextWithAi: (() -> Unit)? = null,
+    onTranslateSelectedTextWithAi: (() -> Unit)? = null
 ) {
     DropdownMenu(
         expanded = expanded,
@@ -375,6 +384,76 @@ fun ChromeOverflowMenu(
                         uncheckedColor = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 )
+            }
+
+            if (onOpenAiAssistant != null ||
+                onSummarizePageWithAi != null ||
+                onAskAiAboutPage != null ||
+                onExplainSelectedTextWithAi != null ||
+                onTranslateSelectedTextWithAi != null
+            ) {
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.padding(vertical = 2.dp)
+                )
+
+                onOpenAiAssistant?.let { openAi ->
+                    ChromeMenuItemRow(
+                        icon = Icons.Default.AutoAwesome,
+                        label = "VEYRA AI Assistant",
+                        testTag = "chrome_menu_ai_assistant",
+                        onClick = {
+                            onDismiss()
+                            openAi()
+                        }
+                    )
+                }
+                if (isOnWebPage) {
+                    onSummarizePageWithAi?.let { summarize ->
+                        ChromeMenuItemRow(
+                            icon = Icons.Default.Summarize,
+                            label = "Summarize page",
+                            testTag = "chrome_menu_ai_summarize",
+                            onClick = {
+                                onDismiss()
+                                summarize()
+                            }
+                        )
+                    }
+                    onAskAiAboutPage?.let { askPage ->
+                        ChromeMenuItemRow(
+                            icon = Icons.Default.QuestionAnswer,
+                            label = "Ask AI about this page",
+                            testTag = "chrome_menu_ai_ask_page",
+                            onClick = {
+                                onDismiss()
+                                askPage()
+                            }
+                        )
+                    }
+                    onExplainSelectedTextWithAi?.let { explain ->
+                        ChromeMenuItemRow(
+                            icon = Icons.Default.AutoAwesome,
+                            label = "Explain selected text",
+                            testTag = "chrome_menu_ai_explain",
+                            onClick = {
+                                onDismiss()
+                                explain()
+                            }
+                        )
+                    }
+                    onTranslateSelectedTextWithAi?.let { translate ->
+                        ChromeMenuItemRow(
+                            icon = Icons.Default.Translate,
+                            label = "Translate selected text",
+                            testTag = "chrome_menu_ai_translate",
+                            onClick = {
+                                onDismiss()
+                                translate()
+                            }
+                        )
+                    }
+                }
             }
 
             HorizontalDivider(

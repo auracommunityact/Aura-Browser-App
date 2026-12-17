@@ -1882,6 +1882,40 @@ class BrowserViewModel(
             }
         }
     }
+
+    suspend fun extractActiveWebpageForAi(): Pair<BrowserTab, com.example.reader.ExtractedArticle>? {
+        val tab = tabManager.getActiveTab() ?: return null
+        val url = tab.url.trim()
+        if (tab.isHomePage ||
+            url.isBlank() ||
+            (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true))
+        ) {
+            return null
+        }
+        val extracted = com.example.reader.GeckoReaderBridge.extractArticleForPage(
+            runtime = com.example.browser.GeckoRuntimeProvider.getRuntimeOrNull(),
+            pageUrl = url,
+            fallbackTitle = tab.title
+        ) ?: return null
+        if (extracted.blocks.isEmpty()) return null
+        return tab to extracted
+    }
+
+    suspend fun extractActiveSelectionForAi(): String? {
+        val tab = tabManager.getActiveTab() ?: return null
+        val url = tab.url.trim()
+        if (tab.isHomePage ||
+            url.isBlank() ||
+            (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true))
+        ) {
+            return null
+        }
+        return com.example.reader.GeckoReaderBridge.extractSelectedText(
+            runtime = com.example.browser.GeckoRuntimeProvider.getRuntimeOrNull(),
+            pageUrl = url
+        )
+    }
+
     fun updateAccentPreset(preset: AccentPreset) = viewModelScope.launch { settingsRepo.setAccentPreset(preset) }
     fun updateHomeWallpaper(wallpaper: HomeWallpaper) = viewModelScope.launch { settingsRepo.setHomeWallpaper(wallpaper) }
     fun updateToolbarAtBottom(atBottom: Boolean) = viewModelScope.launch { settingsRepo.setToolbarAtBottom(atBottom) }

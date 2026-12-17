@@ -6,12 +6,16 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <new>
 #include <random>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #ifndef VEYRA_LLAMA_CPP_COMMIT
@@ -19,6 +23,7 @@
 #endif
 
 #define LOG_TAG "VeyraLlamaJni"
+#define LLAMA_CORE_LOG_TAG "VeyraLlamaCpp"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
@@ -39,9 +44,90 @@ struct EngineState {
 
 std::mutex g_engine_mutex;
 std::mutex g_error_mutex;
+std::mutex g_llama_log_mutex;
 std::string g_last_error;
+std::vector<std::string> g_recent_llama_errors;
+std::unordered_set<EngineState *> g_active_states;
 std::atomic<bool> g_backend_initialized{false};
 std::atomic<bool> g_cancel_requested{false};
+
+std::string trim_ascii(const std::string & input) {
+    size_t start = 0;
+    while (start < input.size() && std::isspace(static_cast<unsigned char>(input[start]))) {
+        start++;
+    }
+    size_t end = input.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(input[end - 1]))) {
+        end--;
+    }
+    return input.substr(start, end - start);
+}
+
+void clear_recent_llama_errors() {
+    std::lock_guard<std::mutex> lock(g_llama_log_mutex);
+    g_recent_llama_errors.clear();
+}
+
+std::string get_recent_llama_errors_summary() {
+    std::lock_guard<std::mutex> lock(g_llama_log_mutex);
+    if (g_recent_llama_errors.empty()) return {};
+    std::string out;
+    for (const auto & line : g_recent_llama_errors) {
+        if (!out.empty()) out += " | ";
+        out += line;
+    }
+    return out;
+}
+
+bool contains_oom_hint(const std::string & text) {
+    std::string lower;
+    lower.reserve(text.size());
+    for (unsigned char c : text) {
+        lower.push_back(static_cast<char>(std::tolower(c)));
+    }
+    return lower.find("out of memory") != std::string::npos ||
+        lower.find("not enough") != std::string::npos ||
+        lower.find("insufficient") != std::string::npos ||
+        lower.find("failed to allocate") != std::string::npos ||
+        lower.find("cannot allocate") != std::string::npos ||
+        lower.find("enomem") != std::string::npos ||
+        lower.find("bad_alloc") != std::string::npos ||
+        lower.find("mmap") != std::string::npos;
+}
+
+void veyra_llama_log_callback(ggml_log_level level, const char * text, void * /*user_data*/) {
+    if (text == nullptr || text[0] == '\0') return;
+
+    std::string msg(text);
+    while (!msg.empty() && (msg.back() == '\n' || msg.back() == '\r')) {
+        msg.pop_back();
+    }
+    if (msg.empty()) return;
+
+    switch (level) {
+        case GGML_LOG_LEVEL_ERROR:
+            __android_log_print(ANDROID_LOG_ERROR, LLAMA_CORE_LOG_TAG, "%s", msg.c_str());
+            {
+                std::lock_guard<std::mutex> lock(g_llama_log_mutex);
+                if (g_recent_llama_errors.size() >= 6) {
+                    g_recent_llama_errors.erase(g_recent_llama_errors.begin());
+                }
+                g_recent_llama_errors.push_back(msg);
+            }
+            break;
+        case GGML_LOG_LEVEL_WARN:
+            __android_log_print(ANDROID_LOG_WARN, LLAMA_CORE_LOG_TAG, "%s", msg.c_str());
+            break;
+        case GGML_LOG_LEVEL_INFO:
+            __android_log_print(ANDROID_LOG_INFO, LLAMA_CORE_LOG_TAG, "%s", msg.c_str());
+            break;
+        case GGML_LOG_LEVEL_DEBUG:
+        case GGML_LOG_LEVEL_CONT:
+        default:
+            __android_log_print(ANDROID_LOG_DEBUG, LLAMA_CORE_LOG_TAG, "%s", msg.c_str());
+            break;
+    }
+}
 
 void set_last_error(const std::string & msg) {
     std::lock_guard<std::mutex> lock(g_error_mutex);
@@ -55,6 +141,10 @@ std::string get_last_error() {
 
 void destroy_engine_unlocked(EngineState * state) {
     if (state == nullptr) return;
+    if (g_active_states.erase(state) == 0) {
+        LOGW("Ignoring unload for unknown or already-freed engine handle");
+        return;
+    }
     if (state->ctx != nullptr) {
         llama_free(state->ctx);
         state->ctx = nullptr;
@@ -85,22 +175,26 @@ std::string format_prompt(
     const bool is_gemma4 = (architecture == "gemma4") ||
         (tmpl != nullptr && std::strstr(tmpl, "<|turn>") != nullptr);
 
+    const std::string clean_sys = trim_ascii(system_prompt);
+    const std::string clean_user = trim_ascii(user_prompt);
+
     if (is_gemma4) {
-        // Verified Gemma 4 turn format from llama.cpp common/chat.cpp & llama-vocab.cpp
+        // Aligned with llama.cpp models/templates/google-gemma-4-31B-it.jinja (non-thinking mode):
+        // <|turn>system\n...<turn|>\n<|turn>user\n...<turn|>\n<|turn>model\n<|channel>thought\n<channel|>
         std::string out;
-        if (!system_prompt.empty()) {
-            out += "<|turn>system\n" + system_prompt + "<turn|>\n";
+        if (!clean_sys.empty()) {
+            out += "<|turn>system\n" + clean_sys + "<turn|>\n";
         }
-        out += "<|turn>user\n" + user_prompt + "<turn|>\n<|turn>model\n";
+        out += "<|turn>user\n" + clean_user + "<turn|>\n<|turn>model\n<|channel>thought\n<channel|>";
         return out;
     }
 
     if (tmpl != nullptr && tmpl[0] != '\0') {
         std::vector<llama_chat_message> messages;
-        if (!system_prompt.empty()) {
-            messages.push_back({"system", system_prompt.c_str()});
+        if (!clean_sys.empty()) {
+            messages.push_back({"system", clean_sys.c_str()});
         }
-        messages.push_back({"user", user_prompt.c_str()});
+        messages.push_back({"user", clean_user.c_str()});
 
         const int32_t needed = llama_chat_apply_template(
             tmpl,
@@ -127,20 +221,25 @@ std::string format_prompt(
     }
 
     std::string out;
-    if (!system_prompt.empty()) {
-        out += "<|turn>system\n" + system_prompt + "<turn|>\n";
+    if (!clean_sys.empty()) {
+        out += "<|turn>system\n" + clean_sys + "<turn|>\n";
     }
-    out += "<|turn>user\n" + user_prompt + "<turn|>\n<|turn>model\n";
+    out += "<|turn>user\n" + clean_user + "<turn|>\n<|turn>model\n<|channel>thought\n<channel|>";
     return out;
 }
 
-void emit_token_bytes(JNIEnv * env, jobject callback, jmethodID on_token_method, const std::string & piece) {
-    if (piece.empty() || callback == nullptr || on_token_method == nullptr) return;
+bool emit_token_bytes(JNIEnv * env, jobject callback, jmethodID on_token_method, const std::string & piece) {
+    if (piece.empty() || callback == nullptr || on_token_method == nullptr) return true;
     jbyteArray arr = env->NewByteArray(static_cast<jsize>(piece.size()));
-    if (arr == nullptr) return;
+    if (arr == nullptr) return false;
     env->SetByteArrayRegion(arr, 0, static_cast<jsize>(piece.size()), reinterpret_cast<const jbyte *>(piece.data()));
     env->CallVoidMethod(callback, on_token_method, arr);
     env->DeleteLocalRef(arr);
+    if (env->ExceptionCheck()) {
+        LOGW("Java exception thrown inside TokenStreamCallback.onTokenBytes");
+        return false;
+    }
+    return true;
 }
 
 } // namespace
@@ -151,6 +250,7 @@ JNIEXPORT jboolean JNICALL
 Java_com_example_ai_nativebridge_VeyraLlamaNative_nativeInitBackend(JNIEnv * /*env*/, jobject /*thiz*/) {
     bool expected = false;
     if (g_backend_initialized.compare_exchange_strong(expected, true)) {
+        llama_log_set(veyra_llama_log_callback, nullptr);
         llama_backend_init();
         LOGI("llama_backend_init succeeded (commit %s)", VEYRA_LLAMA_CPP_COMMIT);
     }
@@ -188,8 +288,10 @@ Java_com_example_ai_nativebridge_VeyraLlamaNative_nativeLoadModel(
 ) {
     std::lock_guard<std::mutex> lock(g_engine_mutex);
     set_last_error("");
+    clear_recent_llama_errors();
 
     if (!g_backend_initialized.load()) {
+        llama_log_set(veyra_llama_log_callback, nullptr);
         llama_backend_init();
         g_backend_initialized.store(true);
     }
@@ -206,9 +308,35 @@ Java_com_example_ai_nativebridge_VeyraLlamaNative_nativeLoadModel(
     mparams.use_mlock = false;
 
     LOGI("Loading GGUF model from %s (mmap=%d)", model_path.c_str(), mparams.use_mmap ? 1 : 0);
-    llama_model * model = llama_model_load_from_file(model_path.c_str(), mparams);
+    errno = 0;
+    llama_model * model = nullptr;
+    try {
+        model = llama_model_load_from_file(model_path.c_str(), mparams);
+    } catch (const std::bad_alloc &) {
+        set_last_error("[OOM] Native bad_alloc while loading GGUF model.");
+        LOGE("std::bad_alloc during llama_model_load_from_file");
+        return 0L;
+    } catch (const std::exception & e) {
+        set_last_error(std::string("Exception loading GGUF model: ") + e.what());
+        LOGE("Exception during llama_model_load_from_file: %s", e.what());
+        return 0L;
+    }
+
     if (model == nullptr) {
-        set_last_error("llama_model_load_from_file failed. Verify the file is a valid GGUF and supported by llama.cpp.");
+        const std::string detail = get_recent_llama_errors_summary();
+        const int err_no = errno;
+        std::string msg;
+        if (contains_oom_hint(detail) || err_no == ENOMEM) {
+            msg = "[OOM] ";
+        }
+        msg += "llama_model_load_from_file failed.";
+        if (!detail.empty()) {
+            msg += " Detail: " + detail;
+        } else if (err_no != 0) {
+            msg += std::string(" OS error: ") + std::strerror(err_no);
+        }
+        LOGE("%s", msg.c_str());
+        set_last_error(msg);
         return 0L;
     }
 
@@ -230,10 +358,32 @@ Java_com_example_ai_nativebridge_VeyraLlamaNative_nativeLoadModel(
     cparams.n_threads_batch = safe_threads;
     cparams.no_perf = false;
 
-    llama_context * ctx = llama_init_from_model(model, cparams);
+    clear_recent_llama_errors();
+    llama_context * ctx = nullptr;
+    try {
+        ctx = llama_init_from_model(model, cparams);
+    } catch (const std::bad_alloc &) {
+        llama_model_free(model);
+        set_last_error("[OOM] Insufficient RAM while allocating llama_context / KV cache.");
+        LOGE("std::bad_alloc during llama_init_from_model");
+        return 0L;
+    } catch (const std::exception & e) {
+        llama_model_free(model);
+        set_last_error(std::string("Exception initializing llama_context: ") + e.what());
+        LOGE("Exception during llama_init_from_model: %s", e.what());
+        return 0L;
+    }
+
     if (ctx == nullptr) {
         llama_model_free(model);
-        set_last_error("llama_init_from_model failed (insufficient RAM for KV cache / context).");
+        const std::string detail = get_recent_llama_errors_summary();
+        std::string msg = "[OOM] llama_init_from_model failed (insufficient RAM for KV cache / context n_ctx=" +
+            std::to_string(safe_ctx) + ").";
+        if (!detail.empty()) {
+            msg += " Detail: " + detail;
+        }
+        LOGE("%s", msg.c_str());
+        set_last_error(msg);
         return 0L;
     }
 
@@ -247,9 +397,14 @@ Java_com_example_ai_nativebridge_VeyraLlamaNative_nativeLoadModel(
     state->description = desc_buf;
     state->n_params = llama_model_n_params(model);
     state->model_size_bytes = llama_model_size(model);
+    g_active_states.insert(state);
 
-    LOGI("Loaded model arch='%s' desc='%s' n_ctx=%d threads=%d",
-         state->architecture.c_str(), state->description.c_str(), safe_ctx, safe_threads);
+    LOGI("Loaded model arch='%s' desc='%s' size_bytes=%llu n_ctx=%d threads=%d",
+         state->architecture.c_str(),
+         state->description.c_str(),
+         static_cast<unsigned long long>(state->model_size_bytes),
+         safe_ctx,
+         safe_threads);
     return reinterpret_cast<jlong>(state);
 }
 
@@ -261,7 +416,7 @@ Java_com_example_ai_nativebridge_VeyraLlamaNative_nativeGetLoadedModelInfo(
 ) {
     std::lock_guard<std::mutex> lock(g_engine_mutex);
     auto * state = reinterpret_cast<EngineState *>(handle);
-    if (state == nullptr || state->model == nullptr) {
+    if (state == nullptr || g_active_states.count(state) == 0 || state->model == nullptr) {
         return env->NewStringUTF("");
     }
     std::string summary = "architecture=" + (state->architecture.empty() ? "unknown" : state->architecture) +
@@ -286,10 +441,11 @@ Java_com_example_ai_nativebridge_VeyraLlamaNative_nativeGenerateText(
 ) {
     std::lock_guard<std::mutex> lock(g_engine_mutex);
     set_last_error("");
+    clear_recent_llama_errors();
     g_cancel_requested.store(false);
 
     auto * state = reinterpret_cast<EngineState *>(handle);
-    if (state == nullptr || state->model == nullptr || state->ctx == nullptr) {
+    if (state == nullptr || g_active_states.count(state) == 0 || state->model == nullptr || state->ctx == nullptr) {
         set_last_error("Model is not loaded.");
         return -1;
     }
@@ -299,8 +455,14 @@ Java_com_example_ai_nativebridge_VeyraLlamaNative_nativeGenerateText(
     }
 
     jclass cb_cls = env->GetObjectClass(callback);
+    if (cb_cls == nullptr) {
+        set_last_error("Failed resolving TokenCallback class.");
+        return -3;
+    }
     jmethodID on_token_method = env->GetMethodID(cb_cls, "onTokenBytes", "([B)V");
     jmethodID on_stats_method = env->GetMethodID(cb_cls, "onGenerationStats", "(IIJJ)V");
+    env->DeleteLocalRef(cb_cls);
+
     if (on_token_method == nullptr || on_stats_method == nullptr) {
         set_last_error("TokenCallback methods not found.");
         return -3;
@@ -348,7 +510,6 @@ Java_com_example_ai_nativebridge_VeyraLlamaNative_nativeGenerateText(
         return -7;
     }
 
-    // Reset KV/memory cache cleanly for this diagnostic turn
     llama_memory_t mem = llama_get_memory(state->ctx);
     if (mem != nullptr) {
         llama_memory_clear(mem, true);
@@ -356,15 +517,19 @@ Java_com_example_ai_nativebridge_VeyraLlamaNative_nativeGenerateText(
 
     const auto t_prefill_start = std::chrono::steady_clock::now();
 
-    // Evaluate prompt in bounded n_batch chunks so cancellation stays responsive
     for (int32_t offset = 0; offset < prompt_len; offset += state->n_batch) {
         if (g_cancel_requested.load() || env->ExceptionCheck()) {
             return 1; // cancelled
         }
         const int32_t chunk = std::min(state->n_batch, prompt_len - offset);
         llama_batch batch = llama_batch_get_one(prompt_tokens.data() + offset, chunk);
-        if (llama_decode(state->ctx, batch) != 0) {
-            set_last_error("llama_decode failed during prompt prefill.");
+        const int32_t rc = llama_decode(state->ctx, batch);
+        if (rc != 0) {
+            const std::string detail = get_recent_llama_errors_summary();
+            std::string msg = "llama_decode failed during prompt prefill (rc=" + std::to_string(rc) + ").";
+            if (!detail.empty()) msg += " Detail: " + detail;
+            LOGE("%s", msg.c_str());
+            set_last_error(msg);
             return -8;
         }
     }
@@ -399,6 +564,8 @@ Java_com_example_ai_nativebridge_VeyraLlamaNative_nativeGenerateText(
             const auto t_now = std::chrono::steady_clock::now();
             const int64_t decode_ms = std::chrono::duration_cast<std::chrono::milliseconds>(t_now - t_decode_start).count();
             env->CallVoidMethod(callback, on_stats_method, prompt_len, generated, static_cast<jlong>(prefill_ms), static_cast<jlong>(decode_ms));
+            LOGI("Generation cancelled after %d tokens (prefill=%lldms, decode=%lldms)",
+                 generated, static_cast<long long>(prefill_ms), static_cast<long long>(decode_ms));
             return 1; // cancelled
         }
 
@@ -409,23 +576,34 @@ Java_com_example_ai_nativebridge_VeyraLlamaNative_nativeGenerateText(
 
         char piece_buf[256];
         int32_t piece_len = llama_token_to_piece(vocab, next_token, piece_buf, sizeof(piece_buf), 0, false);
+        bool emitted = true;
         if (piece_len < 0) {
             std::vector<char> large_buf(static_cast<size_t>(-piece_len));
             piece_len = llama_token_to_piece(vocab, next_token, large_buf.data(), static_cast<int32_t>(large_buf.size()), 0, false);
             if (piece_len > 0) {
-                emit_token_bytes(env, callback, on_token_method, std::string(large_buf.data(), static_cast<size_t>(piece_len)));
+                emitted = emit_token_bytes(env, callback, on_token_method, std::string(large_buf.data(), static_cast<size_t>(piece_len)));
             }
         } else if (piece_len > 0) {
-            emit_token_bytes(env, callback, on_token_method, std::string(piece_buf, static_cast<size_t>(piece_len)));
+            emitted = emit_token_bytes(env, callback, on_token_method, std::string(piece_buf, static_cast<size_t>(piece_len)));
+        }
+        if (!emitted) {
+            llama_sampler_free(smpl);
+            set_last_error("Stream callback aborted with JVM error.");
+            return -11;
         }
 
         generated++;
 
         llama_token token_copy = next_token;
         llama_batch next_batch = llama_batch_get_one(&token_copy, 1);
-        if (llama_decode(state->ctx, next_batch) != 0) {
+        const int32_t rc = llama_decode(state->ctx, next_batch);
+        if (rc != 0) {
             llama_sampler_free(smpl);
-            set_last_error("llama_decode failed during token generation.");
+            const std::string detail = get_recent_llama_errors_summary();
+            std::string msg = "llama_decode failed during token generation (rc=" + std::to_string(rc) + ").";
+            if (!detail.empty()) msg += " Detail: " + detail;
+            LOGE("%s", msg.c_str());
+            set_last_error(msg);
             return -10;
         }
     }
@@ -434,6 +612,8 @@ Java_com_example_ai_nativebridge_VeyraLlamaNative_nativeGenerateText(
     const auto t_decode_end = std::chrono::steady_clock::now();
     const int64_t decode_ms = std::chrono::duration_cast<std::chrono::milliseconds>(t_decode_end - t_decode_start).count();
     env->CallVoidMethod(callback, on_stats_method, prompt_len, generated, static_cast<jlong>(prefill_ms), static_cast<jlong>(decode_ms));
+    LOGI("Generation completed: prompt=%d tok (%lldms), generated=%d tok (%lldms)",
+         prompt_len, static_cast<long long>(prefill_ms), generated, static_cast<long long>(decode_ms));
     return 0;
 }
 
@@ -447,6 +627,7 @@ Java_com_example_ai_nativebridge_VeyraLlamaNative_nativeUnloadModel(JNIEnv * /*e
     g_cancel_requested.store(true);
     std::lock_guard<std::mutex> lock(g_engine_mutex);
     destroy_engine_unlocked(reinterpret_cast<EngineState *>(handle));
+    LOGI("Unloaded model handle cleanly");
 }
 
 } // extern "C"

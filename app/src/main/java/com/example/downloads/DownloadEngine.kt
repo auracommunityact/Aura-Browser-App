@@ -112,6 +112,8 @@ class DownloadEngine(
     private val maxSegments: Int = DEFAULT_MAX_SEGMENTS
 ) {
 
+    fun client(): OkHttpClient = okHttpClient
+
     suspend fun executeTransfer(
         downloadId: Long,
         url: String,
@@ -124,12 +126,15 @@ class DownloadEngine(
         preferencesProvider: () -> BrowserPreferences,
         isPauseRequested: () -> Boolean,
         isCancelRequested: () -> Boolean,
-        onProgress: suspend (DownloadEngineProgress) -> Unit
+        onProgress: suspend (DownloadEngineProgress) -> Unit,
+        overrideTempFile: File? = null,
+        allowSegmented: Boolean = true,
+        enforceStorageCheck: Boolean = true
     ): DownloadTransferResult = withContext(ioDispatcher) {
         val prefs = preferencesProvider()
         validateNetworkAndPowerPolicies(prefs)
 
-        val tempFile = storageManager.createOrResolveTempFile(downloadId, existingTempPath)
+        val tempFile = overrideTempFile ?: storageManager.createOrResolveTempFile(downloadId, existingTempPath)
         tempFile.parentFile?.mkdirs()
 
         // 1. If we received a live GeckoView WebResponse body stream (e.g., authenticated session
@@ -173,6 +178,8 @@ class DownloadEngine(
                     existingETag = existingETag,
                     existingLastModified = existingLastModified,
                     transientHeaders = transientHeaders,
+                    allowSegmented = allowSegmented,
+                    enforceStorageCheck = enforceStorageCheck,
                     isPauseRequested = isPauseRequested,
                     isCancelRequested = isCancelRequested,
                     onProgress = onProgress
@@ -180,7 +187,11 @@ class DownloadEngine(
             } catch (e: DownloadPausedException) {
                 throw e
             } catch (e: DownloadCancelledException) {
-                storageManager.deleteTempFile(tempFile.absolutePath)
+                if (overrideTempFile == null) {
+                    storageManager.deleteTempFile(tempFile.absolutePath)
+                } else {
+                    runCatching { if (tempFile.exists()) tempFile.delete() }
+                }
                 throw e
             } catch (e: CancellationException) {
                 throw e
@@ -224,6 +235,8 @@ class DownloadEngine(
         existingETag: String,
         existingLastModified: String,
         transientHeaders: TransientRequestContext?,
+        allowSegmented: Boolean,
+        enforceStorageCheck: Boolean,
         isPauseRequested: () -> Boolean,
         isCancelRequested: () -> Boolean,
         onProgress: suspend (DownloadEngineProgress) -> Unit
@@ -232,10 +245,12 @@ class DownloadEngine(
 
         // Probe server capabilities when starting a fresh download so we can safely
         // use segmented parallel Range transfers only when strictly verified.
-        if (existingOffset == 0L) {
+        if (allowSegmented && existingOffset == 0L) {
             val probe = probeRemoteMetadata(url, transientHeaders)
             if (probe != null && probe.canUseSegmented(minBytesForSegmented)) {
-                storageManager.ensureSufficientStorage(probe.contentLength)
+                if (enforceStorageCheck) {
+                    storageManager.ensureSufficientStorage(probe.contentLength)
+                }
                 val resolvedName = DownloadFormatter.resolveSafeFileName(
                     url = probe.finalUrl,
                     contentDisposition = probe.contentDisposition,
@@ -279,6 +294,7 @@ class DownloadEngine(
             existingETag = existingETag,
             existingLastModified = existingLastModified,
             transientHeaders = transientHeaders,
+            enforceStorageCheck = enforceStorageCheck,
             isPauseRequested = isPauseRequested,
             isCancelRequested = isCancelRequested,
             onProgress = onProgress
@@ -515,6 +531,7 @@ class DownloadEngine(
         existingETag: String,
         existingLastModified: String,
         transientHeaders: TransientRequestContext?,
+        enforceStorageCheck: Boolean = true,
         isPauseRequested: () -> Boolean,
         isCancelRequested: () -> Boolean,
         onProgress: suspend (DownloadEngineProgress) -> Unit
@@ -541,6 +558,7 @@ class DownloadEngine(
                     existingETag = "",
                     existingLastModified = "",
                     transientHeaders = transientHeaders,
+                    enforceStorageCheck = enforceStorageCheck,
                     isPauseRequested = isPauseRequested,
                     isCancelRequested = isCancelRequested,
                     onProgress = onProgress
@@ -571,7 +589,9 @@ class DownloadEngine(
             val bodyLength = responseBody.contentLength()
             val totalBytes = resolveTotalBytes(response, isResumed206, resumeOffset, bodyLength)
             val remainingBytes = if (totalBytes > 0L) (totalBytes - resumeOffset).coerceAtLeast(0L) else -1L
-            storageManager.ensureSufficientStorage(remainingBytes)
+            if (enforceStorageCheck) {
+                storageManager.ensureSufficientStorage(remainingBytes)
+            }
 
             val responseETag = response.header("ETag").orEmpty().trim().ifBlank { existingETag }
             val responseLastModified = response.header("Last-Modified").orEmpty().trim().ifBlank { existingLastModified }

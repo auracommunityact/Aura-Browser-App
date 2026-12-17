@@ -276,3 +276,76 @@ interface WebsiteNotificationDao {
     @Query("DELETE FROM website_notifications")
     suspend fun clearAll()
 }
+
+@Dao
+interface AiAssistantDao {
+    @Query("SELECT * FROM ai_conversations ORDER BY updatedAt DESC")
+    fun observeConversations(): Flow<List<AiConversationEntity>>
+
+    @Query("SELECT * FROM ai_conversations WHERE id = :conversationId LIMIT 1")
+    fun observeConversationById(conversationId: Long): Flow<AiConversationEntity?>
+
+    @Query("SELECT * FROM ai_conversations WHERE id = :conversationId LIMIT 1")
+    suspend fun getConversationById(conversationId: Long): AiConversationEntity?
+
+    @Query("SELECT * FROM ai_conversations ORDER BY updatedAt DESC LIMIT 1")
+    suspend fun getLatestConversation(): AiConversationEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertConversation(conversation: AiConversationEntity): Long
+
+    @Query(
+        """
+        UPDATE ai_conversations
+        SET title = :title,
+            updatedAt = :updatedAt,
+            lastMessagePreview = :preview,
+            messageCount = :messageCount
+        WHERE id = :conversationId
+        """
+    )
+    suspend fun updateConversationSummary(
+        conversationId: Long,
+        title: String,
+        updatedAt: Long,
+        preview: String,
+        messageCount: Int
+    )
+
+    @Query(
+        """
+        UPDATE ai_conversations
+        SET pageUrl = :pageUrl,
+            pageTitle = :pageTitle,
+            pageContextText = :pageContextText,
+            updatedAt = :updatedAt
+        WHERE id = :conversationId
+        """
+    )
+    suspend fun updateConversationPageContext(
+        conversationId: Long,
+        pageUrl: String?,
+        pageTitle: String?,
+        pageContextText: String?,
+        updatedAt: Long
+    )
+
+    @Query("DELETE FROM ai_conversations WHERE id = :conversationId")
+    suspend fun deleteConversation(conversationId: Long)
+
+    @Query("DELETE FROM ai_conversations")
+    suspend fun deleteAllConversations()
+
+    @Query("SELECT * FROM ai_messages WHERE conversationId = :conversationId ORDER BY timestamp ASC, id ASC")
+    fun observeMessagesForConversation(conversationId: Long): Flow<List<AiMessageEntity>>
+
+    @Query("SELECT * FROM ai_messages WHERE conversationId = :conversationId ORDER BY timestamp ASC, id ASC")
+    suspend fun getMessagesForConversation(conversationId: Long): List<AiMessageEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMessage(message: AiMessageEntity): Long
+
+    @Query("DELETE FROM ai_messages WHERE conversationId = :conversationId")
+    suspend fun clearMessagesForConversation(conversationId: Long)
+}
+

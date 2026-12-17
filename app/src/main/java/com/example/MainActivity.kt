@@ -50,6 +50,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.ai.assistant.AiAssistantViewModel
+import com.example.ai.download.AiDownloadCenterViewModel
+import com.example.ai.ui.AiAssistantDestinationHost
+import com.example.ai.ui.AiDownloadCenterDestinationHost
+import com.example.ai.ui.AiWebpageTextDialogHost
+import com.example.ai.ui.WebpageTextAiMode
 import com.example.auth.AuthSessionState
 import com.example.auth.AuthViewModel
 import com.example.auth.FirebaseAuthRepository
@@ -130,6 +136,7 @@ class MainActivity : FragmentActivity() {
     private val pendingOAuthCallbackUri = MutableStateFlow<Uri?>(null)
     private val pendingExternalWebUrl = MutableStateFlow<String?>(null)
     private val pendingDownloadDeepLink = MutableStateFlow<Pair<Long, Boolean>?>(null)
+    private val pendingOpenAiDownloadCenter = MutableStateFlow(false)
     private val pendingOpenPrivateStorageUnlock = MutableStateFlow(false)
 
     private lateinit var webAuthnIntentSenderLauncher: ActivityResultLauncher<IntentSenderRequest>
@@ -198,6 +205,7 @@ class MainActivity : FragmentActivity() {
             val oauthCallback by pendingOAuthCallbackUri.collectAsStateWithLifecycle()
             val externalUrl by pendingExternalWebUrl.collectAsStateWithLifecycle()
             val downloadDeepLink by pendingDownloadDeepLink.collectAsStateWithLifecycle()
+            val openAiDownloadCenter by pendingOpenAiDownloadCenter.collectAsStateWithLifecycle()
             val openPrivateStorageUnlock by pendingOpenPrivateStorageUnlock.collectAsStateWithLifecycle()
 
             VeyraBrowserApp(
@@ -212,6 +220,8 @@ class MainActivity : FragmentActivity() {
                 onConsumeExternalWebUrl = { pendingExternalWebUrl.value = null },
                 pendingDownloadDeepLink = downloadDeepLink,
                 onConsumeDownloadDeepLink = { pendingDownloadDeepLink.value = null },
+                pendingOpenAiDownloadCenter = openAiDownloadCenter,
+                onConsumeOpenAiDownloadCenter = { pendingOpenAiDownloadCenter.value = false },
                 pendingOpenPrivateStorageUnlock = openPrivateStorageUnlock,
                 onConsumePrivateStorageUnlock = { pendingOpenPrivateStorageUnlock.value = false },
                 onBindViewModel = { vm -> activeViewModel = vm },
@@ -334,6 +344,9 @@ class MainActivity : FragmentActivity() {
             val triggerApk = intent.getBooleanExtra(DownloadNotificationManager.EXTRA_TRIGGER_APK_REVIEW, false)
             pendingDownloadDeepLink.value = downloadId to triggerApk
         }
+        if (intent?.action == DownloadNotificationManager.ACTION_OPEN_AI_DOWNLOAD_CENTER) {
+            pendingOpenAiDownloadCenter.value = true
+        }
         if (intent?.getBooleanExtra(VeyraPrivateDocumentsProvider.EXTRA_UNLOCK_PRIVATE_STORAGE, false) == true) {
             pendingOpenPrivateStorageUnlock.value = true
         }
@@ -430,6 +443,8 @@ private fun VeyraBrowserApp(
     onConsumeExternalWebUrl: () -> Unit,
     pendingDownloadDeepLink: Pair<Long, Boolean>?,
     onConsumeDownloadDeepLink: () -> Unit,
+    pendingOpenAiDownloadCenter: Boolean,
+    onConsumeOpenAiDownloadCenter: () -> Unit,
     pendingOpenPrivateStorageUnlock: Boolean,
     onConsumePrivateStorageUnlock: () -> Unit,
     onBindViewModel: (BrowserViewModel?) -> Unit,
@@ -469,6 +484,22 @@ private fun VeyraBrowserApp(
         factory = viewModelFactory {
             initializer {
                 HomeFeedViewModel(application = context.applicationContext as android.app.Application)
+            }
+        }
+    )
+
+    val aiAssistantViewModel: AiAssistantViewModel = viewModel(
+        factory = viewModelFactory {
+            initializer {
+                AiAssistantViewModel(appContext = context.applicationContext)
+            }
+        }
+    )
+
+    val aiDownloadCenterViewModel: AiDownloadCenterViewModel = viewModel(
+        factory = viewModelFactory {
+            initializer {
+                AiDownloadCenterViewModel(appContext = context.applicationContext)
             }
         }
     )
@@ -564,6 +595,9 @@ private fun VeyraBrowserApp(
     val cityPickerState by homeFeedViewModel.cityPickerState.collectAsStateWithLifecycle()
     val discoverUiState by homeFeedViewModel.discoverUiState.collectAsStateWithLifecycle()
     val homeFeedNotice by homeFeedViewModel.noticeMessage.collectAsStateWithLifecycle()
+    var pendingWebpageTextAiDialog by remember {
+        mutableStateOf<Pair<WebpageTextAiMode, String>?>(null)
+    }
 
     LaunchedEffect(homeFeedNotice) {
         val msg = homeFeedNotice ?: return@LaunchedEffect
@@ -826,6 +860,13 @@ private fun VeyraBrowserApp(
         }
     }
 
+    LaunchedEffect(pendingOpenAiDownloadCenter, splashDone) {
+        if (splashDone && pendingOpenAiDownloadCenter) {
+            viewModel.navigateTo(AuraDestination.AiDownloadCenter)
+            onConsumeOpenAiDownloadCenter()
+        }
+    }
+
     val downloadNotificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
@@ -992,6 +1033,64 @@ private fun VeyraBrowserApp(
             voiceSearchLauncher.launch(intent)
         } catch (_: Exception) {
             viewModel.showMessage("Voice search is not available on this device")
+        }
+    }
+
+    fun launchSummarizeActivePage() {
+        coroutineScope.launch {
+            val extracted = viewModel.extractActiveWebpageForAi()
+            if (extracted == null) {
+                viewModel.showMessage("Open a webpage with readable text to summarize offline")
+                return@launch
+            }
+            val (tab, article) = extracted
+            aiAssistantViewModel.summarizeWebpage(
+                pageUrl = tab.url,
+                pageTitle = tab.title.ifBlank { article.title },
+                article = article
+            )
+            viewModel.navigateTo(AuraDestination.AiAssistant)
+        }
+    }
+
+    fun launchAskAboutActivePage() {
+        coroutineScope.launch {
+            val extracted = viewModel.extractActiveWebpageForAi()
+            if (extracted == null) {
+                viewModel.showMessage("Open a webpage with readable text to ask AI locally")
+                return@launch
+            }
+            val (tab, article) = extracted
+            aiAssistantViewModel.prepareAskAboutPage(
+                pageUrl = tab.url,
+                pageTitle = tab.title.ifBlank { article.title },
+                article = article
+            )
+            viewModel.navigateTo(AuraDestination.AiAssistant)
+        }
+    }
+
+    fun launchExplainActiveSelection() {
+        coroutineScope.launch {
+            val selected = viewModel.extractActiveSelectionForAi()?.trim().orEmpty()
+            if (selected.isNotEmpty()) {
+                val tab = activeTab
+                aiAssistantViewModel.explainSelectedText(
+                    selectedText = selected,
+                    pageUrl = tab?.url,
+                    pageTitle = tab?.title
+                )
+                viewModel.navigateTo(AuraDestination.AiAssistant)
+            } else {
+                pendingWebpageTextAiDialog = WebpageTextAiMode.EXPLAIN to ""
+            }
+        }
+    }
+
+    fun launchTranslateActiveSelection() {
+        coroutineScope.launch {
+            val selected = viewModel.extractActiveSelectionForAi()?.trim().orEmpty()
+            pendingWebpageTextAiDialog = WebpageTextAiMode.TRANSLATE to selected
         }
     }
 
@@ -1246,6 +1345,9 @@ private fun VeyraBrowserApp(
                                     },
                                     onResetDiscoverPersonalization = {
                                         homeFeedViewModel.onResetPersonalization()
+                                    },
+                                    onOpenAiAssistant = {
+                                        viewModel.navigateTo(AuraDestination.AiAssistant)
                                     }
                                 )
                             }
@@ -1335,7 +1437,14 @@ private fun VeyraBrowserApp(
                                         onUpdateReadingModeTheme = { viewModel.updateReadingModeTheme(it) },
                                         onUpdateReadingModeFontFamily = { viewModel.updateReadingModeFontFamily(it) },
                                         onUpdateReadingModeFontSizePercent = { viewModel.updateReadingModeFontSizePercent(it) },
-                                        onUpdateReadingModeLineSpacing = { viewModel.updateReadingModeLineSpacing(it) }
+                                        onUpdateReadingModeLineSpacing = { viewModel.updateReadingModeLineSpacing(it) },
+                                        onOpenAiAssistant = {
+                                            viewModel.navigateTo(AuraDestination.AiAssistant)
+                                        },
+                                        onSummarizePageWithAi = ::launchSummarizeActivePage,
+                                        onAskAiAboutPage = ::launchAskAboutActivePage,
+                                        onExplainSelectedTextWithAi = ::launchExplainActiveSelection,
+                                        onTranslateSelectedTextWithAi = ::launchTranslateActiveSelection
                                     )
                                 }
                             }
@@ -1705,6 +1814,22 @@ private fun VeyraBrowserApp(
                                     onClearNotice = { premiumViewModel.clearStatusNotice() }
                                 )
                             }
+
+                            AuraDestination.AiAssistant -> {
+                                AiAssistantDestinationHost(
+                                    viewModel = viewModel,
+                                    aiAssistantViewModel = aiAssistantViewModel,
+                                    onSummarizeActivePage = ::launchSummarizeActivePage,
+                                    onAskAboutActivePage = ::launchAskAboutActivePage
+                                )
+                            }
+
+                            AuraDestination.AiDownloadCenter -> {
+                                AiDownloadCenterDestinationHost(
+                                    viewModel = viewModel,
+                                    aiDownloadCenterViewModel = aiDownloadCenterViewModel
+                                )
+                            }
                         }
 
                         // Ghost Lock Full-Screen Security Gate (preserves open Ghost web tabs without unloading
@@ -1832,6 +1957,14 @@ private fun VeyraBrowserApp(
                         )
                     }
                 }
+
+                // Explain / Translate Webpage Text Offline Dialog
+                AiWebpageTextDialogHost(
+                    pendingDialog = pendingWebpageTextAiDialog,
+                    viewModel = viewModel,
+                    aiAssistantViewModel = aiAssistantViewModel,
+                    onDismiss = { pendingWebpageTextAiDialog = null }
+                )
             }
         }
     }

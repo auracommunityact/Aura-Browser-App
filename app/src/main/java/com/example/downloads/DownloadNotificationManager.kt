@@ -260,6 +260,130 @@ class DownloadNotificationManager(private val context: Context) {
         }
     }
 
+    fun showAiDownloadProgress(
+        title: String,
+        detailLine: String,
+        progressPercent: Int,
+        isPaused: Boolean,
+        isIndeterminate: Boolean,
+        notificationsEnabled: Boolean
+    ) {
+        if (!notificationsEnabled || !canPostNotifications()) return
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_ACTIVE_DOWNLOADS)
+            .setSmallIcon(R.drawable.ic_veyra_download)
+            .setContentTitle(title)
+            .setContentText(detailLine)
+            .setSubText("VEYRA AI")
+            .setOngoing(!isPaused)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setContentIntent(buildOpenAiDownloadCenterIntent())
+
+        if (isPaused) {
+            if (progressPercent in 0..100) {
+                builder.setProgress(100, progressPercent, false)
+            }
+            builder.addAction(
+                0,
+                "Resume",
+                buildActionPendingIntent(DownloadActionReceiver.ACTION_RESUME, AI_DOWNLOAD_TARGET_ID)
+            )
+            builder.addAction(
+                0,
+                "Cancel",
+                buildActionPendingIntent(DownloadActionReceiver.ACTION_CANCEL, AI_DOWNLOAD_TARGET_ID)
+            )
+        } else {
+            val useIndeterminate = isIndeterminate || progressPercent < 0
+            builder.setProgress(
+                if (useIndeterminate) 0 else 100,
+                if (useIndeterminate) 0 else progressPercent.coerceIn(0, 100),
+                useIndeterminate
+            )
+            builder.addAction(
+                0,
+                "Pause",
+                buildActionPendingIntent(DownloadActionReceiver.ACTION_PAUSE, AI_DOWNLOAD_TARGET_ID)
+            )
+            builder.addAction(
+                0,
+                "Cancel",
+                buildActionPendingIntent(DownloadActionReceiver.ACTION_CANCEL, AI_DOWNLOAD_TARGET_ID)
+            )
+        }
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(AI_DOWNLOAD_NOTIFICATION_ID, builder.build())
+        }
+    }
+
+    fun showAiDownloadCompleted(notificationsEnabled: Boolean) {
+        cancelAiDownloadNotification()
+        if (!notificationsEnabled || !canPostNotifications()) return
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_COMPLETED_DOWNLOADS)
+            .setSmallIcon(R.drawable.ic_veyra_download)
+            .setContentTitle("VEYRA AI READY")
+            .setContentText("Google Gemma 4 E2B verified & installed for offline AI. Tap to open.")
+            .setSubText("VEYRA AI")
+            .setAutoCancel(true)
+            .setOngoing(false)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setContentIntent(buildOpenAiDownloadCenterIntent())
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(AI_DOWNLOAD_NOTIFICATION_ID, builder.build())
+        }
+    }
+
+    fun showAiDownloadFailed(reason: String, notificationsEnabled: Boolean) {
+        cancelAiDownloadNotification()
+        if (!notificationsEnabled || !canPostNotifications()) return
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_COMPLETED_DOWNLOADS)
+            .setSmallIcon(R.drawable.ic_veyra_download)
+            .setContentTitle("VEYRA AI download interrupted")
+            .setContentText(reason.ifBlank { "Tap to retry in AI Download Center" })
+            .setSubText("VEYRA AI")
+            .setAutoCancel(true)
+            .setOngoing(false)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setCategory(NotificationCompat.CATEGORY_ERROR)
+            .setContentIntent(buildOpenAiDownloadCenterIntent())
+            .addAction(
+                0,
+                "Retry",
+                buildActionPendingIntent(DownloadActionReceiver.ACTION_RETRY, AI_DOWNLOAD_TARGET_ID)
+            )
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(AI_DOWNLOAD_NOTIFICATION_ID, builder.build())
+        }
+    }
+
+    fun cancelAiDownloadNotification() {
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(AI_DOWNLOAD_NOTIFICATION_ID)
+        }
+    }
+
+    private fun buildOpenAiDownloadCenterIntent(): PendingIntent {
+        val intent = Intent(context, MainActivity::class.java).apply {
+            action = ACTION_OPEN_AI_DOWNLOAD_CENTER
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        return PendingIntent.getActivity(
+            context,
+            9091,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
     private fun buildOpenDownloadsIntent(
         downloadId: Long,
         triggerApkReview: Boolean = false
@@ -303,8 +427,11 @@ class DownloadNotificationManager(private val context: Context) {
         const val CHANNEL_ACTIVE_DOWNLOADS = "veyra_downloads_active"
         const val CHANNEL_COMPLETED_DOWNLOADS = "veyra_downloads_complete"
         const val FOREGROUND_SERVICE_NOTIFICATION_ID = 7001
+        const val AI_DOWNLOAD_NOTIFICATION_ID = 7090
+        const val AI_DOWNLOAD_TARGET_ID = -9001L
 
         const val ACTION_OPEN_DOWNLOAD_DETAILS = "com.veyra.aurastudio.action.OPEN_DOWNLOAD_DETAILS"
+        const val ACTION_OPEN_AI_DOWNLOAD_CENTER = "com.veyra.aurastudio.action.OPEN_AI_DOWNLOAD_CENTER"
         const val EXTRA_DOWNLOAD_ID = "extra_download_id"
         const val EXTRA_TRIGGER_APK_REVIEW = "extra_trigger_apk_review"
 

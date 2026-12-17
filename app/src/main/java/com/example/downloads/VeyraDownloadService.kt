@@ -8,17 +8,19 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import com.example.ai.download.AiModelDownloadManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 /**
  * Foreground service (`foregroundServiceType="dataSync"`) keeping active VEYRA downloads
- * running reliably when the user minimizes the browser or switches apps.
+ * and AI model installations running reliably when the user minimizes the browser or switches apps.
  *
  * Automatically stops itself when there are no active or queued transfers remaining.
  */
@@ -31,6 +33,7 @@ class VeyraDownloadService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val repo = DownloadManagerRepository.getInstance(applicationContext)
+        val aiDownloadManager = AiModelDownloadManager.getInstance(applicationContext)
         val notificationManager = DownloadNotificationManager(applicationContext)
 
         val initialNotification = notificationManager.buildServiceForegroundNotification(
@@ -41,7 +44,22 @@ class VeyraDownloadService : Service() {
 
         if (monitorJob == null) {
             monitorJob = serviceScope.launch {
-                repo.serviceSummary.collectLatest { summary ->
+                combine(repo.serviceSummary, aiDownloadManager.serviceSummary) { browserSummary, aiSummary ->
+                    val totalActive = browserSummary.activeCount + aiSummary.activeCount
+                    val totalQueued = browserSummary.queuedCount + aiSummary.queuedCount
+                    val primaryName = browserSummary.primaryFileName ?: aiSummary.primaryFileName
+                    val primaryPct = if (browserSummary.activeCount > 0) {
+                        browserSummary.primaryPercent
+                    } else {
+                        aiSummary.primaryPercent
+                    }
+                    DownloadServiceSummary(
+                        activeCount = totalActive,
+                        queuedCount = totalQueued,
+                        primaryFileName = primaryName,
+                        primaryPercent = primaryPct
+                    )
+                }.collectLatest { summary ->
                     if (summary.activeCount == 0 && summary.queuedCount == 0) {
                         stopForeground(STOP_FOREGROUND_REMOVE)
                         stopSelf()

@@ -2,6 +2,8 @@ package com.example
 
 import android.content.ComponentCallbacks2
 import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.test.core.app.ApplicationProvider
 import com.example.ai.nativebridge.LlamaNativeBridge
 import com.example.ai.nativebridge.TokenStreamCallback
@@ -13,7 +15,9 @@ import com.example.ai.runtime.GemmaRuntimeManager
 import com.example.ai.runtime.GenerationState
 import com.example.ai.runtime.IncrementalUtf8Decoder
 import com.example.ai.runtime.MemorySnapshot
+import com.example.ai.runtime.ModelErrorKind
 import com.example.ai.runtime.ModelLoadState
+import com.example.ai.runtime.VeyraModelReleaseManifest
 import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -33,10 +37,53 @@ import java.util.concurrent.atomic.AtomicInteger
 @Config(sdk = [34])
 class VeyraPhase1LocalAiRuntimeTest {
 
+    private fun createValidHeaderBytes(totalBytes: Int = 2048, fill: Byte = 0x22): ByteArray {
+        return ByteArray(totalBytes) { fill }.apply {
+            this[0] = 'G'.code.toByte()
+            this[1] = 'G'.code.toByte()
+            this[2] = 'U'.code.toByte()
+            this[3] = 'F'.code.toByte()
+            this[4] = 3
+            this[5] = 0
+            this[6] = 0
+            this[7] = 0
+        }
+    }
+
+    private fun highRamReport() = DeviceCapabilityReport(
+        supportedAbis = listOf("arm64-v8a"),
+        isArm64 = true,
+        physicalRamBytes = 12L * 1024 * 1024 * 1024,
+        availableRamBytes = 5L * 1024 * 1024 * 1024,
+        isLowMemorySystemState = false,
+        ramSourceLabel = "test",
+        freeAppStorageBytes = 20L * 1024 * 1024 * 1024,
+        recommendedThreads = 4,
+        defaultContextTokens = 2048,
+        level = CompatibilityLevel.SUPPORTED,
+        summaryMessage = "Supported test device"
+    )
+
     @Test
     fun pinnedCommitSha_isExact40CharHex() {
         assertTrue(Regex("^[0-9a-f]{40}$").matches(VeyraLlamaNative.PINNED_LLAMA_CPP_COMMIT))
         assertEquals("04eb4c446d22b63449d5dc41c038987d4d8cc3a6", VeyraLlamaNative.PINNED_LLAMA_CPP_COMMIT)
+    }
+
+    @Test
+    fun releaseManifest_preservesExactAssetNamesAndSha256() {
+        assertEquals("gemma-4-E2B_q4_0-it.gguf", VeyraModelReleaseManifest.BASE_MODEL_FILENAME)
+        assertEquals("gemma-4-E2B_q4_0-it.part-00", VeyraModelReleaseManifest.PART_00_FILENAME)
+        assertEquals("gemma-4-E2B_q4_0-it.part-01", VeyraModelReleaseManifest.PART_01_FILENAME)
+        assertEquals("gemma-4-E2B-it-mmproj.gguf", VeyraModelReleaseManifest.MMPROJ_FILENAME)
+        assertEquals(
+            VeyraModelReleaseManifest.BASE_MODEL_SIZE_BYTES,
+            VeyraModelReleaseManifest.PART_00_SIZE_BYTES + VeyraModelReleaseManifest.PART_01_SIZE_BYTES
+        )
+        assertEquals(64, VeyraModelReleaseManifest.BASE_MODEL_SHA256.length)
+        assertEquals(64, VeyraModelReleaseManifest.PART_00_SHA256.length)
+        assertEquals(64, VeyraModelReleaseManifest.PART_01_SHA256.length)
+        assertEquals(64, VeyraModelReleaseManifest.MMPROJ_SHA256.length)
     }
 
     @Test
@@ -78,6 +125,15 @@ class VeyraPhase1LocalAiRuntimeTest {
         assertEquals(CompatibilityLevel.INCOMPATIBLE_LOW_RAM, lowRam4Gb.level)
         assertFalse(lowRam4Gb.canAttemptLoad)
 
+        val zeroAvailRam = DeviceCapabilityChecker.evaluate(
+            supportedAbis = listOf("arm64-v8a"),
+            memorySnapshot = MemorySnapshot(8L * gib, 0L, false, "/proc/meminfo"),
+            freeAppStorageBytes = 20L * gib,
+            recommendedThreads = 4
+        )
+        assertEquals(CompatibilityLevel.INCOMPATIBLE_LOW_RAM, zeroAvailRam.level)
+        assertFalse(zeroAvailRam.canAttemptLoad)
+
         val tightRam8Gb = DeviceCapabilityChecker.evaluate(
             supportedAbis = listOf("arm64-v8a"),
             memorySnapshot = MemorySnapshot((7.5 * gib).toLong(), (2.1 * gib).toLong(), false, "test"),
@@ -106,7 +162,6 @@ class VeyraPhase1LocalAiRuntimeTest {
         val utf8 = original.toByteArray(Charsets.UTF_8)
 
         val out = StringBuilder()
-        // Feed 1 byte at a time across multi-byte boundaries
         for (b in utf8) {
             out.append(decoder.append(byteArrayOf(b)))
         }
@@ -116,46 +171,134 @@ class VeyraPhase1LocalAiRuntimeTest {
     }
 
     @Test
+    fun runtimeManager_rejectsSingleSplitChunkMmprojAndCorruptReleaseDigest() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val fakeBridge = FakeLlamaBridge()
+        val manager = GemmaRuntimeManager(
+            context = context,
+            bridge = fakeBridge,
+            capabilityProvider = { highRamReport() },
+            inferenceDispatcher = Dispatchers.Unconfined,
+            ioDispatcher = Dispatchers.Unconfined,
+            mainDispatcher = Dispatchers.Unconfined
+        )
+
+        val chunkFile = File(context.cacheDir, VeyraModelReleaseManifest.PART_00_FILENAME).apply {
+            writeBytes(createValidHeaderBytes())
+        }
+        val mmprojFile = File(context.cacheDir, VeyraModelReleaseManifest.MMPROJ_FILENAME).apply {
+            writeBytes(createValidHeaderBytes())
+        }
+        val badMagicFile = File(context.cacheDir, "invalid.gguf").apply {
+            writeBytes(ByteArray(2048) { 0x11 })
+        }
+        val badReleaseDigestFile = File(context.cacheDir, VeyraModelReleaseManifest.BASE_MODEL_FILENAME).apply {
+            writeBytes(createValidHeaderBytes())
+        }
+
+        try {
+            // 1. Single split chunk must never load silently
+            manager.loadLocalFile(chunkFile.absolutePath)
+            val chunkErr = manager.uiState.value.modelState as? ModelLoadState.Error
+            assertNotNull(chunkErr)
+            assertEquals(ModelErrorKind.INVALID_OR_INCOMPLETE_MODEL, chunkErr!!.kind)
+            assertEquals(0, fakeBridge.loadCallCount.get())
+
+            // 2. Vision projector mmproj must be rejected as non-LLM weights
+            manager.loadLocalFile(mmprojFile.absolutePath)
+            val mmprojErr = manager.uiState.value.modelState as? ModelLoadState.Error
+            assertNotNull(mmprojErr)
+            assertEquals(ModelErrorKind.INVALID_OR_INCOMPLETE_MODEL, mmprojErr!!.kind)
+            assertEquals(0, fakeBridge.loadCallCount.get())
+
+            // 3. Non-GGUF magic must be rejected before native load
+            manager.loadLocalFile(badMagicFile.absolutePath)
+            val magicErr = manager.uiState.value.modelState as? ModelLoadState.Error
+            assertNotNull(magicErr)
+            assertEquals(ModelErrorKind.INVALID_OR_INCOMPLETE_MODEL, magicErr!!.kind)
+            assertEquals(0, fakeBridge.loadCallCount.get())
+
+            // 4. Exact release filename with wrong SHA-256 must fail verification
+            manager.loadLocalFile(badReleaseDigestFile.absolutePath)
+            val shaErr = manager.uiState.value.modelState as? ModelLoadState.Error
+            assertNotNull(shaErr)
+            assertEquals(ModelErrorKind.INVALID_OR_INCOMPLETE_MODEL, shaErr!!.kind)
+            assertTrue(shaErr.message.contains("SHA-256 mismatch"))
+            assertEquals(0, fakeBridge.loadCallCount.get())
+        } finally {
+            manager.release()
+            chunkFile.delete()
+            mmprojFile.delete()
+            badMagicFile.delete()
+            badReleaseDigestFile.delete()
+        }
+    }
+
+    @Test
+    fun runtimeManager_reconstructsSplitPartsAndPreservesFilenameAndSha256() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val fakeBridge = FakeLlamaBridge()
+        val manager = GemmaRuntimeManager(
+            context = context,
+            bridge = fakeBridge,
+            capabilityProvider = { highRamReport() },
+            inferenceDispatcher = Dispatchers.Unconfined,
+            ioDispatcher = Dispatchers.Unconfined,
+            mainDispatcher = Dispatchers.Unconfined
+        )
+
+        val part0File = File(context.cacheDir, "custom-gemma-test.part-00").apply {
+            writeBytes(createValidHeaderBytes(1024, 0x31))
+        }
+        val part1File = File(context.cacheDir, "custom-gemma-test.part-01").apply {
+            writeBytes(ByteArray(1024) { 0x32 })
+        }
+
+        try {
+            // Select in reverse order (part-01 first, part-00 second) to verify deterministic sorting
+            manager.stageAndLoadFromUris(listOf(Uri.fromFile(part1File), Uri.fromFile(part0File)))
+
+            val ready = manager.uiState.value.modelState as? ModelLoadState.Ready
+            assertNotNull(ready)
+            assertEquals("custom-gemma-test.gguf", ready!!.model.fileName)
+            assertEquals(2048L, ready.model.modelSizeBytes)
+            assertEquals(64, ready.model.sha256.length)
+            assertTrue(ready.model.verificationNote.contains("Reconstructed 2 parts"))
+            assertEquals(1, fakeBridge.loadCallCount.get())
+        } finally {
+            manager.clearStagedFiles()
+            manager.release()
+            part0File.delete()
+            part1File.delete()
+        }
+    }
+
+    @Test
     fun runtimeManager_loadsStreamsCancelsAndCleansUpUnderMemoryPressure() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val tempFile = File.createTempFile("gemma4-e2b-test", ".gguf", context.cacheDir).apply {
-            writeBytes(ByteArray(2048) { 0x47 })
+            writeBytes(createValidHeaderBytes())
         }
 
         val fakeBridge = FakeLlamaBridge()
         val manager = GemmaRuntimeManager(
             context = context,
             bridge = fakeBridge,
-            capabilityProvider = {
-                DeviceCapabilityReport(
-                    supportedAbis = listOf("arm64-v8a"),
-                    isArm64 = true,
-                    physicalRamBytes = 12L * 1024 * 1024 * 1024,
-                    availableRamBytes = 5L * 1024 * 1024 * 1024,
-                    isLowMemorySystemState = false,
-                    ramSourceLabel = "test",
-                    freeAppStorageBytes = 20L * 1024 * 1024 * 1024,
-                    recommendedThreads = 4,
-                    defaultContextTokens = 2048,
-                    level = CompatibilityLevel.SUPPORTED,
-                    summaryMessage = "Supported test device"
-                )
-            },
+            capabilityProvider = { highRamReport() },
             inferenceDispatcher = Dispatchers.Unconfined,
             ioDispatcher = Dispatchers.Unconfined,
             mainDispatcher = Dispatchers.Unconfined
         )
 
         try {
-            // 1. Load model
             manager.loadLocalFile(tempFile.absolutePath)
             val ready = manager.uiState.value.modelState as? ModelLoadState.Ready
             assertNotNull(ready)
             assertEquals("gemma4", ready!!.model.architecture)
             assertEquals(2048, ready.model.contextTokens)
             assertEquals(4, ready.model.threadCount)
+            assertEquals(64, ready.model.sha256.length)
 
-            // 2. Streaming generation + stats
             manager.generateText("Hello Gemma")
             val completed = manager.uiState.value.generationState as? GenerationState.Completed
             assertNotNull(completed)
@@ -163,7 +306,6 @@ class VeyraPhase1LocalAiRuntimeTest {
             assertEquals(12, completed.stats.promptTokens)
             assertEquals(2, completed.stats.generatedTokens)
 
-            // 3. Cooperative cancellation
             fakeBridge.enableBlockingStream = true
             val worker = Thread {
                 manager.generateText("Cancel me")
@@ -177,7 +319,6 @@ class VeyraPhase1LocalAiRuntimeTest {
             val cancelled = manager.uiState.value.generationState as? GenerationState.Cancelled
             assertNotNull(cancelled)
 
-            // 4. Trim memory auto-unloads active model
             manager.handleTrimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
             assertTrue(manager.uiState.value.modelState is ModelLoadState.Unloaded)
             assertTrue(fakeBridge.unloadCount.get() >= 1)
@@ -189,15 +330,13 @@ class VeyraPhase1LocalAiRuntimeTest {
     }
 
     @Test
-    fun runtimeManager_reportsNativeLoadFailureCleanly() {
+    fun runtimeManager_distinguishesInsufficientMemoryFromModelLoadFailure() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val tempFile = File.createTempFile("bad-gemma", ".gguf", context.cacheDir).apply {
-            writeBytes(ByteArray(2048) { 0x11 })
+            writeBytes(createValidHeaderBytes())
         }
 
-        val fakeBridge = FakeLlamaBridge().apply {
-            failLoadWithError = "Failed allocating llama_context (n_ctx=2048)"
-        }
+        val fakeBridge = FakeLlamaBridge()
         val manager = GemmaRuntimeManager(
             context = context,
             bridge = fakeBridge,
@@ -222,10 +361,21 @@ class VeyraPhase1LocalAiRuntimeTest {
         )
 
         try {
+            // 1. OOM failure from native context allocation
+            fakeBridge.failLoadWithError = "[OOM] llama_init_from_model failed (insufficient RAM for KV cache)"
             manager.loadLocalFile(tempFile.absolutePath)
-            val err = manager.uiState.value.modelState as? ModelLoadState.Error
-            assertNotNull(err)
-            assertTrue(err!!.message.contains("llama_context"))
+            val oomErr = manager.uiState.value.modelState as? ModelLoadState.Error
+            assertNotNull(oomErr)
+            assertEquals(ModelErrorKind.INSUFFICIENT_MEMORY, oomErr!!.kind)
+            assertFalse(oomErr.message.startsWith("[OOM]"))
+
+            // 2. Non-OOM native model format error
+            fakeBridge.failLoadWithError = "llama_model_load_from_file failed. Detail: unknown model architecture"
+            manager.loadLocalFile(tempFile.absolutePath)
+            val modelErr = manager.uiState.value.modelState as? ModelLoadState.Error
+            assertNotNull(modelErr)
+            assertEquals(ModelErrorKind.MODEL_LOAD_FAILED, modelErr!!.kind)
+            assertTrue(modelErr.message.contains("unknown model architecture"))
         } finally {
             manager.release()
             tempFile.delete()
@@ -242,6 +392,7 @@ class VeyraPhase1LocalAiRuntimeTest {
         var streamStartedLatch = CountDownLatch(1)
         val cancelCalled = AtomicBoolean(false)
         val unloadCount = AtomicInteger(0)
+        val loadCallCount = AtomicInteger(0)
 
         override fun initBackend(): Boolean = true
         override fun getRuntimeInfo(): String = "commit=${VeyraLlamaNative.PINNED_LLAMA_CPP_COMMIT}\nsystem=NEON"
@@ -254,6 +405,7 @@ class VeyraPhase1LocalAiRuntimeTest {
             nThreads: Int,
             useMmap: Boolean
         ): Long {
+            loadCallCount.incrementAndGet()
             val err = failLoadWithError
             if (err != null) {
                 lastErr = err
@@ -266,7 +418,7 @@ class VeyraPhase1LocalAiRuntimeTest {
             appendLine("architecture=gemma4")
             appendLine("description=gemma4 2B Q4_0")
             appendLine("params=2234567890")
-            appendLine("size_bytes=1600000000")
+            appendLine("size_bytes=2048")
             appendLine("n_ctx=2048")
             appendLine("n_threads=4")
         }

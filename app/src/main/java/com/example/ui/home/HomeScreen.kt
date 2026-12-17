@@ -183,7 +183,8 @@ fun HomeScreen(
     onReportDiscoverContent: (DiscoverArticleEntity) -> Unit = {},
     onToggleDiscoverInterest: (DiscoverCategory, Boolean) -> Unit = { _, _ -> },
     onToggleDiscoverLanguage: (DiscoverLanguage, Boolean) -> Unit = { _, _ -> },
-    onResetDiscoverPersonalization: () -> Unit = {}
+    onResetDiscoverPersonalization: () -> Unit = {},
+    onOpenAiAssistant: (() -> Unit)? = null
 ) {
     val focusManager = LocalFocusManager.current
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -397,7 +398,8 @@ fun HomeScreen(
                         onShare = {},
                         onFindInPage = {},
                         onToggleDesktopSite = {},
-                        onOpenSettings = onOpenSettings
+                        onOpenSettings = onOpenSettings,
+                        onOpenAiAssistant = onOpenAiAssistant
                     )
                 }
             }

@@ -14,9 +14,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DownloadEntity::class,
         ClosedTabEntity::class,
         WebsitePermissionEntity::class,
-        WebsiteNotificationEntity::class
+        WebsiteNotificationEntity::class,
+        AiConversationEntity::class,
+        AiMessageEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AuraDatabase : RoomDatabase() {
@@ -26,6 +28,7 @@ abstract class AuraDatabase : RoomDatabase() {
     abstract fun closedTabDao(): ClosedTabDao
     abstract fun websitePermissionDao(): WebsitePermissionDao
     abstract fun websiteNotificationDao(): WebsiteNotificationDao
+    abstract fun aiAssistantDao(): AiAssistantDao
 
     companion object {
         @Volatile
@@ -93,13 +96,62 @@ abstract class AuraDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `ai_conversations` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `pageUrl` TEXT,
+                        `pageTitle` TEXT,
+                        `pageContextText` TEXT,
+                        `lastMessagePreview` TEXT NOT NULL DEFAULT '',
+                        `messageCount` INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_ai_conversations_updatedAt` ON `ai_conversations` (`updatedAt`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `ai_messages` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `conversationId` INTEGER NOT NULL,
+                        `role` TEXT NOT NULL,
+                        `content` TEXT NOT NULL,
+                        `actionType` TEXT NOT NULL DEFAULT 'CHAT',
+                        `sourceSnippet` TEXT,
+                        `targetLanguage` TEXT,
+                        `promptTokens` INTEGER NOT NULL DEFAULT 0,
+                        `generatedTokens` INTEGER NOT NULL DEFAULT 0,
+                        `prefillMs` INTEGER NOT NULL DEFAULT 0,
+                        `decodeMs` INTEGER NOT NULL DEFAULT 0,
+                        `isCancelled` INTEGER NOT NULL DEFAULT 0,
+                        `timestamp` INTEGER NOT NULL,
+                        FOREIGN KEY(`conversationId`) REFERENCES `ai_conversations`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_ai_messages_conversationId` ON `ai_messages` (`conversationId`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_ai_messages_timestamp` ON `ai_messages` (`timestamp`)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): AuraDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     AuraDatabase::class.java,
                     "aura_browser.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration(dropAllTables = false)
                     .build()
                     .also { INSTANCE = it }

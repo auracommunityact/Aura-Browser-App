@@ -151,6 +151,9 @@ fun VeyraSettingsDestinationHost(
             premiumViewModel.setHighlightedFeature(feature)
             viewModel.navigateTo(AuraDestination.Premium(feature))
         },
+        onOpenAiDownloadCenter = {
+            viewModel.navigateTo(AuraDestination.AiDownloadCenter)
+        },
         onBack = { viewModel.returnToMainView() }
     )
 }

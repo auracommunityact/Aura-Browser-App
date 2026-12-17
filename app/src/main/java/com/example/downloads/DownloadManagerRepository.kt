@@ -610,6 +610,8 @@ class DownloadManagerRepository internal constructor(
         )
     }
 
+    internal fun engineForSubsystems(): DownloadEngine = engine
+
     companion object {
         @Volatile
         private var instance: DownloadManagerRepository? = null
@@ -620,6 +622,8 @@ class DownloadManagerRepository internal constructor(
         fun updateCachedPreferences(prefs: BrowserPreferences) {
             latestPrefs = prefs
         }
+
+        fun cachedPreferences(): BrowserPreferences = latestPrefs
 
         fun getInstance(context: Context): DownloadManagerRepository {
             return instance ?: synchronized(this) {

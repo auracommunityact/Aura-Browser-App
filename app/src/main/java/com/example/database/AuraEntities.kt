@@ -100,3 +100,51 @@ data class WebsiteNotificationEntity(
     val timestamp: Long = System.currentTimeMillis(),
     val isRead: Boolean = false
 )
+
+@Entity(
+    tableName = "ai_conversations",
+    indices = [Index(value = ["updatedAt"])]
+)
+data class AiConversationEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val title: String,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+    val pageUrl: String? = null,
+    val pageTitle: String? = null,
+    val pageContextText: String? = null,
+    val lastMessagePreview: String = "",
+    val messageCount: Int = 0
+)
+
+@Entity(
+    tableName = "ai_messages",
+    foreignKeys = [
+        androidx.room.ForeignKey(
+            entity = AiConversationEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["conversationId"],
+            onDelete = androidx.room.ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["conversationId"]),
+        Index(value = ["timestamp"])
+    ]
+)
+data class AiMessageEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val conversationId: Long,
+    val role: String,
+    val content: String,
+    val actionType: String = "CHAT",
+    val sourceSnippet: String? = null,
+    val targetLanguage: String? = null,
+    val promptTokens: Int = 0,
+    val generatedTokens: Int = 0,
+    val prefillMs: Long = 0L,
+    val decodeMs: Long = 0L,
+    val isCancelled: Boolean = false,
+    val timestamp: Long = System.currentTimeMillis()
+)
+
