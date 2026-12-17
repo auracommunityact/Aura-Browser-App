@@ -1519,7 +1519,8 @@ private fun VeyraBrowserApp(
                                     incognitoTabCount = incognitoTabCount,
                                     customFolderPickerLauncher = customFolderPickerLauncher,
                                     onPcModeToggled = ::requestPcModeToggle,
-                                    onInputModeSelected = ::selectBrowserInputMode
+                                    onInputModeSelected = ::selectBrowserInputMode,
+                                    aiAssistantViewModel = aiAssistantViewModel
                                 )
                             }
 

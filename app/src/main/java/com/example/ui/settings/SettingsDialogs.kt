@@ -100,6 +100,7 @@ internal enum class SettingsDialogType {
     ENGINE_INFO,
     DEBUG_INFO,
     LOCAL_AI_DIAGNOSTIC,
+    AI_CHAT_PRIVACY,
     OPEN_SOURCE,
     PRIVACY_POLICY,
     TERMS,
@@ -145,6 +146,7 @@ internal fun SettingsDialogHost(
     onPcCursorSizePxChanged: (Int) -> Unit,
     onPcCursorSensitivityChanged: (Float) -> Unit,
     onOpenAutofillSettings: () -> Unit,
+    onClearAllLocalAiChats: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     when (activeDialog) {
@@ -861,6 +863,75 @@ internal fun SettingsDialogHost(
 
         SettingsDialogType.LOCAL_AI_DIAGNOSTIC -> {
             LocalAiDiagnosticDialog(onDismiss = onDismiss)
+        }
+
+        SettingsDialogType.AI_CHAT_PRIVACY -> {
+            var confirmWipe by remember { mutableStateOf(false) }
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                title = { Text("AI Chat Storage: Local Only") },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "VEYRA AI conversations and prompts are encrypted exclusively on your device inside an isolated SQLCipher AES-256 database protected by Android Keystore.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "• Never synced to Google accounts, Firebase, or cloud servers.\n" +
+                                "• Excluded from Android Cloud Backup and device transfers.\n" +
+                                "• Isolated from browser tabs, bookmarks, and browsing history.\n" +
+                                "• Gemma 4 E2B runs 100% locally offline on your device.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (!confirmWipe) {
+                            Button(
+                                onClick = { confirmWipe = true },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = AuraDangerRed,
+                                    contentColor = Color.White
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("settings_ai_chat_privacy_clear_button")
+                            ) {
+                                Text("Clear All Local AI Chats")
+                            }
+                        } else {
+                            Button(
+                                onClick = {
+                                    onClearAllLocalAiChats()
+                                    onDismiss()
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = AuraDangerRed,
+                                    contentColor = Color.White
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("settings_ai_chat_privacy_confirm_clear_button")
+                            ) {
+                                Text("Confirm Wipe All Local AI Chats")
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Text("Close")
+                    }
+                },
+                modifier = Modifier.testTag("settings_ai_chat_privacy_dialog")
+            )
         }
 
         SettingsDialogType.OPEN_SOURCE -> {

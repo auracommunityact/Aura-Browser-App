@@ -44,3 +44,10 @@
 -keepclasseswithmembernames class com.example.ai.nativebridge.** {
     native <methods>;
 }
+
+# Preserve SQLCipher native bindings for encrypted local AI chat storage
+-keep class net.zetetic.** { *; }
+-keep class net.zetetic.database.** { *; }
+-keepclasseswithmembernames class net.zetetic.** {
+    native <methods>;
+}

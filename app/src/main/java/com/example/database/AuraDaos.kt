@@ -282,6 +282,9 @@ interface AiAssistantDao {
     @Query("SELECT * FROM ai_conversations ORDER BY updatedAt DESC")
     fun observeConversations(): Flow<List<AiConversationEntity>>
 
+    @Query("SELECT * FROM ai_conversations ORDER BY updatedAt ASC")
+    suspend fun getAllConversationsForMigration(): List<AiConversationEntity>
+
     @Query("SELECT * FROM ai_conversations WHERE id = :conversationId LIMIT 1")
     fun observeConversationById(conversationId: Long): Flow<AiConversationEntity?>
 

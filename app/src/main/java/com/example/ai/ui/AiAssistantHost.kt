@@ -1,6 +1,7 @@
 package com.example.ai.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.assistant.AiAssistantViewModel
@@ -20,6 +21,8 @@ fun AiAssistantDestinationHost(
     val conversations by aiAssistantViewModel.conversations.collectAsStateWithLifecycle()
     val activeConversation by aiAssistantViewModel.activeConversation.collectAsStateWithLifecycle()
     val messages by aiAssistantViewModel.messages.collectAsStateWithLifecycle()
+    val hasOlderMessages by aiAssistantViewModel.hasOlderMessages.collectAsStateWithLifecycle()
+    val canLoadMoreConversations by aiAssistantViewModel.canLoadMoreConversations.collectAsStateWithLifecycle()
 
     val tab = activeTab
     val hasWebTab = tab != null &&
@@ -27,7 +30,7 @@ fun AiAssistantDestinationHost(
         (tab.url.startsWith("http://", ignoreCase = true) ||
             tab.url.startsWith("https://", ignoreCase = true))
 
-    androidx.compose.runtime.LaunchedEffect(Unit) {
+    LaunchedEffect(Unit) {
         aiAssistantViewModel.refreshRuntimeStatus()
     }
 
@@ -57,7 +60,27 @@ fun AiAssistantDestinationHost(
         onConsumeDraftOnError = { aiAssistantViewModel.consumeLastDraftOnError() },
         onDismissBanners = { aiAssistantViewModel.dismissBanners() },
         onOpenDownloadCenter = { viewModel.navigateTo(AuraDestination.AiDownloadCenter) },
-        onCopiedMessageFeedback = { viewModel.showMessage("Copied to clipboard") }
+        onCopiedMessageFeedback = { viewModel.showMessage("Copied to clipboard") },
+        hasOlderMessages = hasOlderMessages,
+        canLoadMoreConversations = canLoadMoreConversations,
+        onLoadOlderMessages = { aiAssistantViewModel.loadOlderMessages() },
+        onLoadMoreConversations = { aiAssistantViewModel.loadMoreConversations() },
+        onSearchQueryChange = { aiAssistantViewModel.updateConversationSearchQuery(it) },
+        onRenameConversation = { id, newTitle ->
+            aiAssistantViewModel.renameConversation(id, newTitle)
+        },
+        onClearAllConversations = { aiAssistantViewModel.clearAllConversations() },
+        onBeginEditMessage = { message -> aiAssistantViewModel.beginEditingMessage(message) },
+        onCancelEditMessage = { aiAssistantViewModel.cancelEditingMessage() },
+        onRegenerateResponse = { assistantMessage ->
+            aiAssistantViewModel.regenerateResponse(assistantMessage.id)
+        },
+        onAttachLocalFile = { uri -> aiAssistantViewModel.attachLocalTextFile(uri) },
+        onClearPendingAttachment = { aiAssistantViewModel.clearPendingAttachment() },
+        onOpenSafeUrl = { url ->
+            viewModel.openUrl(url, inNewTab = true)
+            viewModel.returnToMainView()
+        }
     )
 }
 

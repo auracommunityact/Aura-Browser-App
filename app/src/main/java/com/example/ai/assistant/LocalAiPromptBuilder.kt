@@ -2,6 +2,7 @@ package com.example.ai.assistant
 
 import com.example.ai.data.AiActionType
 import com.example.ai.data.AiMessageRole
+import com.example.ai.data.MessageEntity
 import com.example.database.AiMessageEntity
 import com.example.reader.ArticleBlock
 import com.example.reader.ExtractedArticle
@@ -14,14 +15,16 @@ data class BuiltLocalPrompt(
 )
 
 /**
- * Formats prompts and bounds webpage/history context safely for the Phase 1 2048-token llama.cpp
- * context window while keeping webpage context cleanly isolated from ordinary chat history.
+ * Formats prompts and bounds webpage, local document attachment, and conversation history context
+ * safely for the on-device 2048-token llama.cpp context window while keeping page context cleanly
+ * isolated from general chat history.
  */
 object LocalAiPromptBuilder {
 
     const val MAX_PAGE_CONTEXT_CHARS = 3_400
     const val MAX_SELECTED_TEXT_CHARS = 1_600
     const val MAX_CHAT_HISTORY_CHARS = 2_000
+    const val MAX_DOCUMENT_ATTACHMENT_CHARS = 2_200
     private val MULTI_WHITESPACE_RE = Regex("\\s+")
 
     fun formatArticleForContext(
@@ -66,19 +69,34 @@ object LocalAiPromptBuilder {
 
     fun buildChatPrompt(
         userMessage: String,
-        historyMessages: List<AiMessageEntity>
+        historyMessages: List<MessageEntity>,
+        attachedDocumentLabel: String? = null,
+        attachedDocumentText: String? = null
     ): BuiltLocalPrompt {
         val cleanQuery = normalizeSingleInput(userMessage, maxChars = 1_400)
+        val hasDoc = !attachedDocumentText.isNullOrBlank()
+        val historyBudget = if (hasDoc) 1_100 else MAX_CHAT_HISTORY_CHARS
         val historyBlock = buildHistoryContext(
             messages = historyMessages,
-            maxChars = MAX_CHAT_HISTORY_CHARS,
+            maxChars = historyBudget,
             includeOnlyPageActions = false
         )
         val systemPrompt = buildString {
             append(
                 "You are VEYRA AI, a helpful assistant running 100% offline on the user's Android device via Gemma 4. " +
-                    "Give clear, accurate, concise answers. Do not claim to browse the live internet."
+                    "Give clear, accurate, well-structured answers using Markdown headings, bullet lists, tables, or fenced code blocks where appropriate. " +
+                    "Do not claim to browse the live internet."
             )
+            if (hasDoc) {
+                val docSnippet = truncateAtWordBoundary(attachedDocumentText!!.trim(), MAX_DOCUMENT_ATTACHMENT_CHARS)
+                append("\n\n=== ATTACHED LOCAL DOCUMENT")
+                if (!attachedDocumentLabel.isNullOrBlank()) {
+                    append(": ").append(attachedDocumentLabel.trim().take(80))
+                }
+                append(" ===\n")
+                append(docSnippet)
+                append("\n=== END ATTACHED LOCAL DOCUMENT ===")
+            }
             if (historyBlock.isNotBlank()) {
                 append("\n\nRecent conversation context:\n")
                 append(historyBlock)
@@ -87,10 +105,19 @@ object LocalAiPromptBuilder {
         return BuiltLocalPrompt(
             systemPrompt = systemPrompt,
             userPrompt = cleanQuery,
-            maxTokens = 384,
+            maxTokens = 512,
             temperature = 0.25f
         )
     }
+
+    @JvmName("buildChatPromptLegacy")
+    fun buildChatPrompt(
+        userMessage: String,
+        historyMessages: List<AiMessageEntity>
+    ): BuiltLocalPrompt = buildChatPrompt(
+        userMessage = userMessage,
+        historyMessages = historyMessages.map { it.toMessageEntity() }
+    )
 
     fun buildSummarizePagePrompt(
         pageTitle: String?,
@@ -103,7 +130,7 @@ object LocalAiPromptBuilder {
             if (!pageUrl.isNullOrBlank()) append("URL: ").append(pageUrl.trim()).append('\n')
         }
         val systemPrompt =
-            "You are VEYRA AI running offline on Android. Summarize ONLY the provided webpage content cleanly into a short overview followed by 3 to 5 concise bullet takeaways. Never invent details that are not present in the webpage text."
+            "You are VEYRA AI running offline on Android. Summarize ONLY the provided webpage content cleanly into a short overview followed by 3 to 5 concise bullet takeaways in Markdown. Never invent details that are not present in the webpage text."
 
         val userPrompt = buildString {
             append("Summarize this webpage:\n\n")
@@ -113,7 +140,7 @@ object LocalAiPromptBuilder {
         return BuiltLocalPrompt(
             systemPrompt = systemPrompt,
             userPrompt = userPrompt,
-            maxTokens = 360,
+            maxTokens = 448,
             temperature = 0.15f
         )
     }
@@ -123,7 +150,9 @@ object LocalAiPromptBuilder {
         pageTitle: String?,
         pageUrl: String?,
         pageText: String,
-        pageHistoryMessages: List<AiMessageEntity>
+        pageHistoryMessages: List<MessageEntity>,
+        attachedDocumentLabel: String? = null,
+        attachedDocumentText: String? = null
     ): BuiltLocalPrompt {
         val cleanQuestion = normalizeSingleInput(question, maxChars = 700)
         val boundedPage = truncateAtWordBoundary(pageText.trim(), MAX_PAGE_CONTEXT_CHARS)
@@ -142,6 +171,16 @@ object LocalAiPromptBuilder {
             if (!pageUrl.isNullOrBlank()) append("URL: ").append(pageUrl.trim()).append('\n')
             append(boundedPage)
             append("\n=== END WEBPAGE CONTENT ===")
+            if (!attachedDocumentText.isNullOrBlank()) {
+                val docSnippet = truncateAtWordBoundary(attachedDocumentText.trim(), 1_000)
+                append("\n\n=== ATTACHED LOCAL DOCUMENT")
+                if (!attachedDocumentLabel.isNullOrBlank()) {
+                    append(": ").append(attachedDocumentLabel.trim().take(80))
+                }
+                append(" ===\n")
+                append(docSnippet)
+                append("\n=== END ATTACHED LOCAL DOCUMENT ===")
+            }
             if (pageHistory.isNotBlank()) {
                 append("\n\nEarlier questions about this page:\n")
                 append(pageHistory)
@@ -150,10 +189,25 @@ object LocalAiPromptBuilder {
         return BuiltLocalPrompt(
             systemPrompt = systemPrompt,
             userPrompt = cleanQuestion,
-            maxTokens = 360,
+            maxTokens = 448,
             temperature = 0.18f
         )
     }
+
+    @JvmName("buildAskAboutPagePromptLegacy")
+    fun buildAskAboutPagePrompt(
+        question: String,
+        pageTitle: String?,
+        pageUrl: String?,
+        pageText: String,
+        pageHistoryMessages: List<AiMessageEntity>
+    ): BuiltLocalPrompt = buildAskAboutPagePrompt(
+        question = question,
+        pageTitle = pageTitle,
+        pageUrl = pageUrl,
+        pageText = pageText,
+        pageHistoryMessages = pageHistoryMessages.map { it.toMessageEntity() }
+    )
 
     fun buildExplainTextPrompt(
         selectedText: String,
@@ -176,7 +230,7 @@ object LocalAiPromptBuilder {
         return BuiltLocalPrompt(
             systemPrompt = systemPrompt,
             userPrompt = userPrompt,
-            maxTokens = 320,
+            maxTokens = 384,
             temperature = 0.2f
         )
     }
@@ -200,13 +254,13 @@ object LocalAiPromptBuilder {
         return BuiltLocalPrompt(
             systemPrompt = systemPrompt,
             userPrompt = userPrompt,
-            maxTokens = 360,
+            maxTokens = 400,
             temperature = 0.1f
         )
     }
 
     private fun buildHistoryContext(
-        messages: List<AiMessageEntity>,
+        messages: List<MessageEntity>,
         maxChars: Int,
         includeOnlyPageActions: Boolean
     ): String {
@@ -216,7 +270,6 @@ object LocalAiPromptBuilder {
             if (includeOnlyPageActions) {
                 action == AiActionType.SUMMARIZE_PAGE || action == AiActionType.ASK_PAGE
             } else {
-                // Keep ordinary chat turns separated from webpage-injected prompts
                 action == AiActionType.CHAT
             }
         }
@@ -254,4 +307,20 @@ object LocalAiPromptBuilder {
             sliced.trimEnd() + "…"
         }
     }
+
+    private fun AiMessageEntity.toMessageEntity(): MessageEntity = MessageEntity(
+        id = id,
+        conversationId = conversationId,
+        role = role,
+        content = content,
+        actionType = actionType,
+        sourceSnippet = sourceSnippet,
+        targetLanguage = targetLanguage,
+        promptTokens = promptTokens,
+        generatedTokens = generatedTokens,
+        prefillMs = prefillMs,
+        decodeMs = decodeMs,
+        isCancelled = isCancelled,
+        timestamp = timestamp
+    )
 }

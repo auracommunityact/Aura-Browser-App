@@ -215,6 +215,7 @@ fun SettingsScreen(
     premiumEntitlement: PremiumEntitlementSnapshot = PremiumEntitlementSnapshot(),
     onOpenPremium: (PremiumFeature?) -> Unit = {},
     onOpenAiDownloadCenter: () -> Unit = {},
+    onClearAllLocalAiChats: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val isPremiumLocked = !premiumEntitlement.isPremiumUnlocked()
@@ -732,6 +733,26 @@ fun SettingsScreen(
                     },
                     onClick = onOpenPrivateStorage,
                     modifier = Modifier.testTag("settings_private_storage")
+                )
+            }
+        )
+        add(
+            SearchableSettingRow(
+                SettingsSearchEntry(
+                    id = "ai_chat_storage_privacy",
+                    section = SECTION_PRIVACY,
+                    title = "AI Chat Storage: Local Only",
+                    subtitle = "Encrypted on-device SQLCipher vault • Never synced or backed up",
+                    keywords = "ai chat storage local only privacy encrypted sqlcipher keystore gemma wipe clear"
+                )
+            ) {
+                VeyraSettingsItem(
+                    icon = Icons.Default.Lock,
+                    title = "AI Chat Storage: Local Only",
+                    subtitle = "Encrypted on-device SQLCipher vault • Never synced or backed up",
+                    trailingText = "Local Only",
+                    onClick = { activeDialog = SettingsDialogType.AI_CHAT_PRIVACY },
+                    modifier = Modifier.testTag("settings_ai_chat_privacy_row")
                 )
             }
         )
@@ -1429,6 +1450,7 @@ fun SettingsScreen(
         onPcCursorSizePxChanged = onPcCursorSizePxChanged,
         onPcCursorSensitivityChanged = onPcCursorSensitivityChanged,
         onOpenAutofillSettings = onOpenAutofillSettings,
+        onClearAllLocalAiChats = onClearAllLocalAiChats,
         onDismiss = { activeDialog = SettingsDialogType.NONE }
     )
 }

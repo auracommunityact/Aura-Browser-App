@@ -5,6 +5,7 @@ import androidx.activity.compose.ManagedActivityResultLauncher
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ai.assistant.AiAssistantViewModel
 import com.example.auth.AuthUserProfile
 import com.example.auth.AuthViewModel
 import com.example.permissions.OriginNormalizer
@@ -33,7 +34,8 @@ fun VeyraSettingsDestinationHost(
     incognitoTabCount: Int,
     customFolderPickerLauncher: ManagedActivityResultLauncher<Uri?, Uri?>,
     onPcModeToggled: (Boolean) -> Unit,
-    onInputModeSelected: (BrowserInputMode) -> Unit
+    onInputModeSelected: (BrowserInputMode) -> Unit,
+    aiAssistantViewModel: AiAssistantViewModel? = null
 ) {
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
     val unreadNotificationCount by viewModel.unreadNotificationCount.collectAsStateWithLifecycle()
@@ -153,6 +155,9 @@ fun VeyraSettingsDestinationHost(
         },
         onOpenAiDownloadCenter = {
             viewModel.navigateTo(AuraDestination.AiDownloadCenter)
+        },
+        onClearAllLocalAiChats = {
+            aiAssistantViewModel?.clearAllConversations()
         },
         onBack = { viewModel.returnToMainView() }
     )
