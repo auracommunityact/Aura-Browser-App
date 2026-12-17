@@ -61,6 +61,7 @@ internal fun AiAttachmentOptionsSheet(
     hasVisionProjectorInstalled: Boolean,
     onAttachActiveWebpage: () -> Unit,
     onPickLocalDocument: () -> Unit,
+    onPickPhoto: () -> Unit = {},
     onOpenDownloadCenter: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -176,16 +177,30 @@ internal fun AiAttachmentOptionsSheet(
                 }
             }
 
-            // 3. Gemma 4 Vision Projector Status (Honest status — no fake image preview)
+            // 3. Gemma 4 Vision Photo Picker (Zero-permission Android Photo Picker)
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(
+                    1.dp,
+                    if (hasVisionProjectorInstalled) {
+                        VeyraSuccessGreen.copy(alpha = 0.45f)
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant
+                    }
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        onDismiss()
+                        onPickPhoto()
+                    }
+                    .testTag("ai_attach_photo_option")
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .defaultMinSize(minHeight = 56.dp)
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -193,18 +208,18 @@ internal fun AiAttachmentOptionsSheet(
                     Icon(
                         imageVector = Icons.Default.Image,
                         contentDescription = null,
-                        tint = if (hasVisionProjectorInstalled) VeyraSuccessGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = if (hasVisionProjectorInstalled) VeyraSuccessGreen else MaterialTheme.colorScheme.primary
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Gemma 4 Vision Projector (mmproj)",
+                            text = "Attach Photo (Gemma 4 Vision)",
                             style = MaterialTheme.typography.titleSmall
                         )
                         Text(
                             text = if (hasVisionProjectorInstalled) {
-                                "mmproj weights verified on device. Direct image-to-prompt decoding awaits llama.cpp mtmd JNI binding in a future update."
+                                "Select an image via Android Photo Picker — decoded locally with mmproj."
                             } else {
-                                "Not installed yet. Download all Gemma 4 + mmproj weights in VEYRA AI Download Center."
+                                "Pick a photo to attach; requires mmproj download in Download Center to analyze."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant

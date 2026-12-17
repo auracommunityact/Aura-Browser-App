@@ -115,6 +115,12 @@ sealed interface GenerationState {
     data class Failed(val message: String) : GenerationState
 }
 
+data class RgbImagePayload(
+    val rgbBytes: ByteArray,
+    val width: Int,
+    val height: Int
+)
+
 data class Phase1RuntimeUiState(
     val capability: DeviceCapabilityReport,
     val nativeLibraryLoaded: Boolean,
@@ -1242,6 +1248,7 @@ class GemmaRuntimeManager(
         systemPrompt: String,
         maxTokens: Int = 384,
         temperature: Float = 0.25f,
+        imagePayload: RgbImagePayload? = null,
         onStreamingText: (String, Int) -> Unit
     ): AssistantGenerationResult {
         val trimmed = userPrompt.trim()
@@ -1261,6 +1268,23 @@ class GemmaRuntimeManager(
         if (_uiState.value.generationState is GenerationState.Generating) {
             val msg = "Another local AI response is already generating."
             return AssistantGenerationResult("", InferenceStats(0, 0, 0L, 0L), false, msg)
+        }
+
+        var resolvedMmprojPath: String? = null
+        var keepMmprojLoaded = false
+        if (imagePayload != null) {
+            val mmproj = _uiState.value.visionProjectorPath
+                ?.let { File(it) }
+                ?.takeIf { it.isFile && it.length() > 4L }
+                ?: discoverSavedMmprojFile()
+            if (mmproj == null) {
+                val msg = "Gemma 4 vision projector (gemma-4-E2B-it-mmproj.gguf) is not installed yet. Download it in VEYRA AI Download Center to analyze images."
+                _uiState.update { it.copy(generationState = GenerationState.Failed(msg)) }
+                return AssistantGenerationResult("", InferenceStats(0, 0, 0L, 0L), false, msg)
+            }
+            resolvedMmprojPath = mmproj.absolutePath
+            val cap = capabilityProvider(appContext)
+            keepMmprojLoaded = !cap.isLowMemorySystemState && cap.availableRamBytes >= 3_758_096_384L
         }
 
         generationCancelled.set(false)
@@ -1305,14 +1329,30 @@ class GemmaRuntimeManager(
 
         val resultCode = withContext(inferenceDispatcher) {
             runCatching {
-                bridge.generateText(
-                    handle = handle,
-                    systemPrompt = systemPrompt,
-                    userPrompt = trimmed,
-                    maxTokens = maxTokens.coerceIn(16, 1024),
-                    temperature = temperature.coerceIn(0f, 1.5f),
-                    callback = callback
-                )
+                if (imagePayload != null && resolvedMmprojPath != null) {
+                    bridge.generateWithImage(
+                        handle = handle,
+                        mmprojPath = resolvedMmprojPath,
+                        rgbBytes = imagePayload.rgbBytes,
+                        imageWidth = imagePayload.width,
+                        imageHeight = imagePayload.height,
+                        systemPrompt = systemPrompt,
+                        userPrompt = trimmed,
+                        maxTokens = maxTokens.coerceIn(16, 1024),
+                        temperature = temperature.coerceIn(0f, 1.5f),
+                        keepMmprojLoaded = keepMmprojLoaded,
+                        callback = callback
+                    )
+                } else {
+                    bridge.generateText(
+                        handle = handle,
+                        systemPrompt = systemPrompt,
+                        userPrompt = trimmed,
+                        maxTokens = maxTokens.coerceIn(16, 1024),
+                        temperature = temperature.coerceIn(0f, 1.5f),
+                        callback = callback
+                    )
+                }
             }.getOrElse { -99 }
         }
 
@@ -1397,10 +1437,20 @@ class GemmaRuntimeManager(
         }
     }
 
+    fun unloadVisionProjector() {
+        val handle = nativeHandle.get()
+        if (handle != 0L) {
+            scope.launch(inferenceDispatcher) {
+                runCatching { bridge.unloadVisionProjector(handle) }
+            }
+        }
+    }
+
     internal fun handleTrimMemory(level: Int) {
         val isSevere = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
             level == ComponentCallbacks2.TRIM_MEMORY_COMPLETE
         val isBackgrounded = level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+        val isModerate = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE
 
         if (isSevere || isBackgrounded) {
             if (nativeHandle.get() != 0L) {
@@ -1417,6 +1467,8 @@ class GemmaRuntimeManager(
                     }
                 }
             }
+        } else if (isModerate) {
+            unloadVisionProjector()
         }
     }
 

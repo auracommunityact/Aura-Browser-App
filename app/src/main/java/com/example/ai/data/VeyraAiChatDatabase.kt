@@ -5,6 +5,8 @@ import android.os.Build
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.database.AuraDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -19,7 +21,7 @@ import java.util.concurrent.atomic.AtomicBoolean
         ConversationEntity::class,
         MessageEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class VeyraAiChatDatabase : RoomDatabase() {
@@ -30,6 +32,14 @@ abstract class VeyraAiChatDatabase : RoomDatabase() {
         const val DATABASE_NAME = "veyra_ai_chat.db"
         private const val PREF_NAME = "veyra_ai_chat_security_prefs"
         private const val KEY_LEGACY_MIGRATED = "legacy_ai_chats_migrated_v1"
+
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE ai_messages ADD COLUMN attachmentImageUri TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE ai_messages ADD COLUMN sourcesJson TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE ai_messages ADD COLUMN webImageUrlsJson TEXT DEFAULT NULL")
+            }
+        }
 
         @Volatile
         private var INSTANCE: VeyraAiChatDatabase? = null
@@ -70,6 +80,7 @@ abstract class VeyraAiChatDatabase : RoomDatabase() {
                         DATABASE_NAME
                     )
                         .openHelperFactory(factory)
+                        .addMigrations(MIGRATION_1_2)
                         .fallbackToDestructiveMigration(dropAllTables = false)
                         .build()
                 } finally {
@@ -85,6 +96,7 @@ abstract class VeyraAiChatDatabase : RoomDatabase() {
                 VeyraAiChatDatabase::class.java,
                 DATABASE_NAME
             )
+                .addMigrations(MIGRATION_1_2)
                 .fallbackToDestructiveMigration(dropAllTables = false)
                 .build()
         }

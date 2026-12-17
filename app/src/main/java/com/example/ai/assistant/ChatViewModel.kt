@@ -15,8 +15,11 @@ import com.example.ai.data.MessageEntity
 import com.example.ai.data.MessageGenerationStatus
 import com.example.ai.data.VeyraAiChatDatabase
 import com.example.ai.runtime.GemmaRuntimeManager
+import com.example.ai.runtime.ImagePreprocessor
 import com.example.ai.runtime.ModelLoadState
+import com.example.ai.runtime.PendingImageAttachment
 import com.example.ai.runtime.Phase1RuntimeUiState
+import com.example.ai.runtime.RgbImagePayload
 import com.example.reader.ExtractedArticle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -58,8 +61,22 @@ data class LocalDocumentAttachment(
     val byteSize: Long
 )
 
+enum class AiActivityState(val label: String) {
+    IDLE("Ready"),
+    THINKING("Thinking…"),
+    SEARCHING("Searching the web…"),
+    READING_PAGE("Reading webpage…"),
+    PROCESSING_IMAGE("Processing image…"),
+    GENERATING("Generating…"),
+    COMPLETED("Completed"),
+    ERROR("Error"),
+    CANCELLED("Stopped")
+}
+
 data class AiAssistantUiState(
     val isGenerating: Boolean = false,
+    val activityState: AiActivityState = AiActivityState.IDLE,
+    val activityDetail: String? = null,
     val activeGenerationConversationId: Long? = null,
     val activeStreamingMessageId: Long? = null,
     val streamingResponseText: String = "",
@@ -71,6 +88,7 @@ data class AiAssistantUiState(
     val conversationSearchQuery: String = "",
     val editingMessage: MessageEntity? = null,
     val pendingAttachment: LocalDocumentAttachment? = null,
+    val pendingImageAttachment: PendingImageAttachment? = null,
     val activeModelDisplayName: String = AiModelIdentifiers.GEMMA_4_E2B_DISPLAY
 )
 
@@ -246,7 +264,10 @@ class ChatViewModel private constructor(
                         errorBanner = null,
                         lastDraftOnError = null,
                         editingMessage = null,
-                        pendingAttachment = null
+                        pendingAttachment = null,
+                        pendingImageAttachment = null,
+                        activityState = if (it.isGenerating) it.activityState else AiActivityState.IDLE,
+                        activityDetail = if (it.isGenerating) it.activityDetail else null
                     )
                 }
                 return@launch
@@ -259,7 +280,10 @@ class ChatViewModel private constructor(
                     errorBanner = null,
                     lastDraftOnError = null,
                     editingMessage = null,
-                    pendingAttachment = null
+                    pendingAttachment = null,
+                    pendingImageAttachment = null,
+                    activityState = if (it.isGenerating) it.activityState else AiActivityState.IDLE,
+                    activityDetail = if (it.isGenerating) it.activityDetail else null
                 )
             }
         }
@@ -272,7 +296,8 @@ class ChatViewModel private constructor(
             it.copy(
                 errorBanner = null,
                 editingMessage = null,
-                pendingAttachment = null
+                pendingAttachment = null,
+                pendingImageAttachment = null
             )
         }
     }
@@ -330,18 +355,24 @@ class ChatViewModel private constructor(
                 stopGeneration()
             }
             activeGenerationJob?.cancel()
-            repository.deleteAllConversations()
+            withContext(ioDispatcher) {
+                repository.deleteAllConversations()
+                ImagePreprocessor.clearSavedImages(appContext)
+            }
             _activeConversationId.value = null
             _messageWindowLimit.value = MESSAGE_PAGE_SIZE
             _uiState.update {
                 it.copy(
                     isGenerating = false,
+                    activityState = AiActivityState.IDLE,
+                    activityDetail = null,
                     activeGenerationConversationId = null,
                     activeStreamingMessageId = null,
                     streamingResponseText = "",
                     streamingTokenCount = 0,
                     editingMessage = null,
                     pendingAttachment = null,
+                    pendingImageAttachment = null,
                     errorBanner = null,
                     statusBanner = "All local AI conversations deleted"
                 )
@@ -385,6 +416,49 @@ class ChatViewModel private constructor(
 
     fun clearPendingAttachment() {
         _uiState.update { it.copy(pendingAttachment = null) }
+    }
+
+    fun attachImageUri(uri: Uri) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    activityState = AiActivityState.PROCESSING_IMAGE,
+                    activityDetail = "Preparing photo for Gemma 4 Vision…",
+                    errorBanner = null
+                )
+            }
+            val processed = withContext(ioDispatcher) {
+                ImagePreprocessor.preprocessUri(appContext, uri)
+            }
+            processed.onSuccess { imageAttachment ->
+                val hasMmproj = !runtimeManager.uiState.value.visionProjectorPath.isNullOrBlank()
+                _uiState.update {
+                    it.copy(
+                        pendingImageAttachment = imageAttachment,
+                        activityState = if (it.isGenerating) it.activityState else AiActivityState.IDLE,
+                        activityDetail = null,
+                        errorBanner = null,
+                        statusBanner = if (hasMmproj) {
+                            "Photo ready (${imageAttachment.width}×${imageAttachment.height}) • 100% on-device"
+                        } else {
+                            "Photo attached (${imageAttachment.width}×${imageAttachment.height}). Install mmproj in Download Center to analyze images."
+                        }
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        activityState = if (it.isGenerating) it.activityState else AiActivityState.IDLE,
+                        activityDetail = null,
+                        errorBanner = err.message ?: "Could not load selected image."
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearPendingImageAttachment() {
+        _uiState.update { it.copy(pendingImageAttachment = null) }
     }
 
     fun beginEditingMessage(message: MessageEntity) {
@@ -474,12 +548,13 @@ class ChatViewModel private constructor(
             val (precedingUser, priorHistory) = prepared
             val conv = repository.getConversation(convId)
             val action = AiActionType.fromDb(precedingUser.actionType)
+            val pageContext = conv?.pageContextText
             val builtPrompt = when {
-                action == AiActionType.SUMMARIZE_PAGE && !conv?.pageContextText.isNullOrBlank() -> {
+                action == AiActionType.SUMMARIZE_PAGE && !pageContext.isNullOrBlank() -> {
                     LocalAiPromptBuilder.buildSummarizePagePrompt(
-                        pageTitle = conv?.pageTitle,
-                        pageUrl = conv?.pageUrl,
-                        pageText = conv?.pageContextText.orEmpty()
+                        pageTitle = conv.pageTitle,
+                        pageUrl = conv.pageUrl,
+                        pageText = pageContext
                     )
                 }
                 action == AiActionType.EXPLAIN_TEXT && !precedingUser.sourceSnippet.isNullOrBlank() -> {
@@ -502,16 +577,28 @@ class ChatViewModel private constructor(
                 )
             }
 
+            val reloadImagePayload = if (!precedingUser.attachmentImageUri.isNullOrBlank()) {
+                withContext(ioDispatcher) {
+                    ImagePreprocessor.loadRgbPayloadFromLocalPath(precedingUser.attachmentImageUri).getOrNull()
+                }
+            } else {
+                null
+            }
+
             executeAssistantReplyTurn(
                 conversationId = convId,
                 actionType = action,
-                builtPrompt = builtPrompt
+                builtPrompt = builtPrompt,
+                imagePayload = reloadImagePayload
             )
         }
     }
 
     fun sendUserMessage(rawPrompt: String) {
-        val clean = rawPrompt.trim()
+        val pendingImage = _uiState.value.pendingImageAttachment
+        val clean = rawPrompt.trim().ifBlank {
+            if (pendingImage != null) "Analyze and describe this image concisely." else ""
+        }
         if (clean.isEmpty()) return
 
         val editing = _uiState.value.editingMessage
@@ -552,8 +639,10 @@ class ChatViewModel private constructor(
                 userDisplayContent = clean,
                 actionType = actionType,
                 builtPrompt = builtPrompt,
-                attachmentLabel = attachment?.fileName,
-                restoreDraftIfUnready = clean
+                attachmentLabel = attachment?.fileName ?: pendingImage?.displayName,
+                attachmentImageUri = pendingImage?.localPreviewPath,
+                imagePayload = pendingImage?.rgbPayload,
+                restoreDraftIfUnready = rawPrompt.trim()
             )
         }
     }
@@ -732,13 +821,13 @@ class ChatViewModel private constructor(
         priorHistory: List<MessageEntity>,
         attachment: LocalDocumentAttachment?
     ): BuiltLocalPrompt {
-        val hasPageContext = !conversation?.pageContextText.isNullOrBlank()
-        return if (hasPageContext && conversation != null) {
+        val pageContext = conversation?.pageContextText
+        return if (!pageContext.isNullOrBlank()) {
             LocalAiPromptBuilder.buildAskAboutPagePrompt(
                 question = promptText,
                 pageTitle = conversation.pageTitle,
                 pageUrl = conversation.pageUrl,
-                pageText = conversation.pageContextText.orEmpty(),
+                pageText = pageContext,
                 pageHistoryMessages = priorHistory,
                 attachedDocumentLabel = attachment?.fileName,
                 attachedDocumentText = attachment?.textContent
@@ -761,14 +850,25 @@ class ChatViewModel private constructor(
         sourceSnippet: String? = null,
         targetLanguage: String? = null,
         attachmentLabel: String? = null,
+        attachmentImageUri: String? = null,
+        imagePayload: RgbImagePayload? = null,
         restoreDraftIfUnready: String? = null
     ) {
-        _uiState.update { it.copy(errorBanner = null, statusBanner = null) }
+        _uiState.update {
+            it.copy(
+                errorBanner = null,
+                statusBanner = null,
+                activityState = AiActivityState.THINKING,
+                activityDetail = "Preparing Gemma 4 context…"
+            )
+        }
 
         val ready = ensureModelReadyForTurn()
         if (!ready) {
             _uiState.update {
                 it.copy(
+                    activityState = AiActivityState.ERROR,
+                    activityDetail = null,
                     errorBanner = modelNotReadyErrorMessage(),
                     lastDraftOnError = restoreDraftIfUnready,
                     pendingAutoLoadNotice = null
@@ -787,15 +887,17 @@ class ChatViewModel private constructor(
             actionType = actionType,
             sourceSnippet = sourceSnippet,
             targetLanguage = targetLanguage,
-            attachmentLabel = attachmentLabel
+            attachmentLabel = attachmentLabel,
+            attachmentImageUri = attachmentImageUri
         )
-        _uiState.update { it.copy(pendingAttachment = null) }
+        _uiState.update { it.copy(pendingAttachment = null, pendingImageAttachment = null) }
 
         executeAssistantReplyTurn(
             conversationId = conversationId,
             actionType = actionType,
             builtPrompt = builtPrompt,
-            modelId = activeModelId
+            modelId = activeModelId,
+            imagePayload = imagePayload
         )
     }
 
@@ -803,7 +905,8 @@ class ChatViewModel private constructor(
         conversationId: Long,
         actionType: AiActionType,
         builtPrompt: BuiltLocalPrompt,
-        modelId: String = activeModelId()
+        modelId: String = activeModelId(),
+        imagePayload: RgbImagePayload? = null
     ) {
         val placeholderId = repository.beginAssistantPlaceholder(
             conversationId = conversationId,
@@ -814,6 +917,16 @@ class ChatViewModel private constructor(
         _uiState.update {
             it.copy(
                 isGenerating = true,
+                activityState = if (imagePayload != null) {
+                    AiActivityState.PROCESSING_IMAGE
+                } else {
+                    AiActivityState.THINKING
+                },
+                activityDetail = if (imagePayload != null) {
+                    "Encoding photo with Gemma 4 Vision…"
+                } else {
+                    "Preparing Gemma 4 E2B context on your device…"
+                },
                 activeGenerationConversationId = conversationId,
                 activeStreamingMessageId = placeholderId,
                 streamingResponseText = "",
@@ -829,9 +942,12 @@ class ChatViewModel private constructor(
                 systemPrompt = builtPrompt.systemPrompt,
                 maxTokens = builtPrompt.maxTokens,
                 temperature = builtPrompt.temperature,
+                imagePayload = imagePayload,
                 onStreamingText = { partialText, count ->
                     _uiState.update {
                         it.copy(
+                            activityState = AiActivityState.GENERATING,
+                            activityDetail = null,
                             streamingResponseText = partialText,
                             streamingTokenCount = count
                         )
@@ -869,6 +985,8 @@ class ChatViewModel private constructor(
                     _uiState.update {
                         it.copy(
                             isGenerating = false,
+                            activityState = AiActivityState.ERROR,
+                            activityDetail = null,
                             activeGenerationConversationId = null,
                             activeStreamingMessageId = null,
                             streamingResponseText = "",
@@ -896,6 +1014,8 @@ class ChatViewModel private constructor(
                     _uiState.update {
                         it.copy(
                             isGenerating = false,
+                            activityState = AiActivityState.CANCELLED,
+                            activityDetail = null,
                             activeGenerationConversationId = null,
                             activeStreamingMessageId = null,
                             streamingResponseText = "",
@@ -925,6 +1045,8 @@ class ChatViewModel private constructor(
                     _uiState.update {
                         it.copy(
                             isGenerating = false,
+                            activityState = AiActivityState.COMPLETED,
+                            activityDetail = null,
                             activeGenerationConversationId = null,
                             activeStreamingMessageId = null,
                             streamingResponseText = "",
@@ -951,6 +1073,8 @@ class ChatViewModel private constructor(
             _uiState.update {
                 it.copy(
                     isGenerating = false,
+                    activityState = AiActivityState.CANCELLED,
+                    activityDetail = null,
                     activeGenerationConversationId = null,
                     activeStreamingMessageId = null,
                     streamingResponseText = "",
@@ -974,6 +1098,8 @@ class ChatViewModel private constructor(
             _uiState.update {
                 it.copy(
                     isGenerating = false,
+                    activityState = AiActivityState.ERROR,
+                    activityDetail = null,
                     activeGenerationConversationId = null,
                     activeStreamingMessageId = null,
                     streamingResponseText = "",

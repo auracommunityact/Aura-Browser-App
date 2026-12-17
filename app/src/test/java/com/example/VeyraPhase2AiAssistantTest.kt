@@ -263,7 +263,9 @@ class VeyraPhase2AiAssistantTest {
             viewModel.sendUserMessage("Explain local privacy")
             val activeId = viewModel.activeConversationId.value!!
             val replyDeadline = System.currentTimeMillis() + 3_000L
-            while (runBlocking { repo.getMessages(activeId).size } < 2 && System.currentTimeMillis() < replyDeadline) {
+            while ((viewModel.uiState.value.isGenerating || runBlocking { repo.getMessages(activeId).size } < 2) &&
+                System.currentTimeMillis() < replyDeadline
+            ) {
                 Thread.sleep(15)
             }
             val savedMsgs = runBlocking { repo.getMessages(activeId) }

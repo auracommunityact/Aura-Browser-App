@@ -3,6 +3,7 @@ package com.example.ai.ui
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -79,6 +80,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
@@ -90,6 +93,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.ai.assistant.AiActivityState
 import com.example.ai.assistant.AiAssistantUiState
 import com.example.ai.data.AiModelIdentifiers
 import com.example.ai.data.ConversationEntity
@@ -140,6 +144,8 @@ fun AiAssistantScreen(
     onRegenerateResponse: (MessageEntity) -> Unit = {},
     onAttachLocalFile: (Uri) -> Unit = {},
     onClearPendingAttachment: () -> Unit = {},
+    onAttachPhotoUri: (Uri) -> Unit = {},
+    onClearPendingImageAttachment: () -> Unit = {},
     onOpenSafeUrl: ((String) -> Unit)? = null
 ) {
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -176,6 +182,14 @@ fun AiAssistantScreen(
     ) { uri ->
         if (uri != null) {
             onAttachLocalFile(uri)
+        }
+    }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            onAttachPhotoUri(uri)
         }
     }
 
@@ -233,7 +247,8 @@ fun AiAssistantScreen(
 
     fun submitInput() {
         val clean = inputText.trim()
-        if (clean.isEmpty() || uiState.isGenerating) return
+        val hasImage = uiState.pendingImageAttachment != null
+        if ((clean.isEmpty() && !hasImage) || uiState.isGenerating) return
         inputText = ""
         focusManager.clearFocus()
         onSendMessage(clean)
@@ -492,6 +507,17 @@ fun AiAssistantScreen(
                         )
                     }
 
+                    if (!uiState.isGenerating &&
+                        (uiState.activityState == AiActivityState.PROCESSING_IMAGE ||
+                            uiState.activityState == AiActivityState.SEARCHING ||
+                            uiState.activityState == AiActivityState.READING_PAGE)
+                    ) {
+                        AiActivityStatusPill(
+                            activityState = uiState.activityState,
+                            activityDetail = uiState.activityDetail
+                        )
+                    }
+
                     val bannerMsg = uiState.errorBanner ?: uiState.pendingAutoLoadNotice ?: uiState.statusBanner
                     if (!bannerMsg.isNullOrBlank()) {
                         val isErr = uiState.errorBanner != null
@@ -609,6 +635,8 @@ fun AiAssistantScreen(
                                     AiStreamingBubble(
                                         streamingText = uiState.streamingResponseText,
                                         tokenCount = uiState.streamingTokenCount,
+                                        activityState = uiState.activityState,
+                                        activityDetail = uiState.activityDetail,
                                         onCopyCode = { code ->
                                             clipboard.setText(AnnotatedString(code))
                                             onCopiedMessageFeedback()
@@ -693,6 +721,55 @@ fun AiAssistantScreen(
                                         .testTag("ai_cancel_edit_button")
                                 ) {
                                     Text("Cancel")
+                                }
+                            }
+                        }
+
+                        val pendingImage = uiState.pendingImageAttachment
+                        AnimatedVisibility(visible = pendingImage != null) {
+                            if (pendingImage != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                        .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
+                                        .testTag("ai_pending_image_preview_bar"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    LocalFileThumbnailImage(
+                                        filePath = pendingImage.localPreviewPath,
+                                        contentDescription = "Selected photo preview",
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = pendingImage.displayName,
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${pendingImage.width}×${pendingImage.height} • Gemma 4 Vision",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = onClearPendingImageAttachment,
+                                        modifier = Modifier
+                                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                            .testTag("ai_remove_pending_image_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Remove attached photo",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -804,7 +881,7 @@ fun AiAssistantScreen(
                                     }
                                 }
                             } else {
-                                val canSend = inputText.isNotBlank()
+                                val canSend = inputText.isNotBlank() || uiState.pendingImageAttachment != null
                                 Surface(
                                     onClick = { submitInput() },
                                     enabled = canSend,
@@ -848,6 +925,11 @@ fun AiAssistantScreen(
             onPickLocalDocument = {
                 documentAttachmentLauncher.launch(
                     arrayOf("text/*", "application/json", "application/xml", "*/*")
+                )
+            },
+            onPickPhoto = {
+                photoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                 )
             },
             onOpenDownloadCenter = onOpenDownloadCenter,

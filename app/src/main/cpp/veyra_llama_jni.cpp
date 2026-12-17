@@ -3,6 +3,8 @@
 
 #include "llama.h"
 #include "ggml.h"
+#include "mtmd.h"
+#include "mtmd-helper.h"
 
 #include <algorithm>
 #include <atomic>
@@ -33,6 +35,8 @@ namespace {
 struct EngineState {
     llama_model * model = nullptr;
     llama_context * ctx = nullptr;
+    mtmd_context * mtmd_ctx = nullptr;
+    std::string loaded_mmproj_path;
     int32_t n_ctx = 2048;
     int32_t n_batch = 256;
     int32_t n_threads = 4;
@@ -139,12 +143,22 @@ std::string get_last_error() {
     return g_last_error;
 }
 
+void destroy_mtmd_unlocked(EngineState * state) {
+    if (state == nullptr) return;
+    if (state->mtmd_ctx != nullptr) {
+        mtmd_free(state->mtmd_ctx);
+        state->mtmd_ctx = nullptr;
+    }
+    state->loaded_mmproj_path.clear();
+}
+
 void destroy_engine_unlocked(EngineState * state) {
     if (state == nullptr) return;
     if (g_active_states.erase(state) == 0) {
         LOGW("Ignoring unload for unknown or already-freed engine handle");
         return;
     }
+    destroy_mtmd_unlocked(state);
     if (state->ctx != nullptr) {
         llama_free(state->ctx);
         state->ctx = nullptr;
@@ -251,6 +265,7 @@ Java_com_example_ai_nativebridge_VeyraLlamaNative_nativeInitBackend(JNIEnv * /*e
     bool expected = false;
     if (g_backend_initialized.compare_exchange_strong(expected, true)) {
         llama_log_set(veyra_llama_log_callback, nullptr);
+        mtmd_helper_log_set(veyra_llama_log_callback, nullptr);
         llama_backend_init();
         LOGI("llama_backend_init succeeded (commit %s)", VEYRA_LLAMA_CPP_COMMIT);
     }
@@ -292,6 +307,7 @@ Java_com_example_ai_nativebridge_VeyraLlamaNative_nativeLoadModel(
 
     if (!g_backend_initialized.load()) {
         llama_log_set(veyra_llama_log_callback, nullptr);
+        mtmd_helper_log_set(veyra_llama_log_callback, nullptr);
         llama_backend_init();
         g_backend_initialized.store(true);
     }
@@ -493,7 +509,7 @@ Java_com_example_ai_nativebridge_VeyraLlamaNative_nativeGenerateText(
         return -5;
     }
     if (prompt_len >= state->n_ctx - 16) {
-        set_last_error("Prompt exceeds configured 2048-token context budget.");
+        set_last_error("Prompt exceeds configured " + std::to_string(state->n_ctx) + "-token context budget.");
         return -6;
     }
 
@@ -615,6 +631,307 @@ Java_com_example_ai_nativebridge_VeyraLlamaNative_nativeGenerateText(
     LOGI("Generation completed: prompt=%d tok (%lldms), generated=%d tok (%lldms)",
          prompt_len, static_cast<long long>(prefill_ms), generated, static_cast<long long>(decode_ms));
     return 0;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_ai_nativebridge_VeyraLlamaNative_nativeGenerateWithImage(
+    JNIEnv * env,
+    jobject /*thiz*/,
+    jlong handle,
+    jstring mmproj_path_j,
+    jbyteArray rgb_bytes_j,
+    jint image_width,
+    jint image_height,
+    jstring system_prompt_j,
+    jstring user_prompt_j,
+    jint max_tokens,
+    jfloat temperature,
+    jboolean keep_mmproj_loaded,
+    jobject callback
+) {
+    std::lock_guard<std::mutex> lock(g_engine_mutex);
+    set_last_error("");
+    clear_recent_llama_errors();
+    g_cancel_requested.store(false);
+
+    auto * state = reinterpret_cast<EngineState *>(handle);
+    if (state == nullptr || g_active_states.count(state) == 0 || state->model == nullptr || state->ctx == nullptr) {
+        set_last_error("Model is not loaded.");
+        return -1;
+    }
+    if (callback == nullptr) {
+        set_last_error("Token callback is null.");
+        return -2;
+    }
+    const std::string mmproj_path = read_jstring(env, mmproj_path_j);
+    if (mmproj_path.empty()) {
+        set_last_error("Vision projector path (mmproj) is empty.");
+        return -20;
+    }
+    if (rgb_bytes_j == nullptr || image_width <= 0 || image_height <= 0) {
+        set_last_error("Invalid RGB image payload.");
+        return -21;
+    }
+    const jsize rgb_len = env->GetArrayLength(rgb_bytes_j);
+    const jsize expected_len = static_cast<jsize>(static_cast<int64_t>(image_width) * static_cast<int64_t>(image_height) * 3L);
+    if (rgb_len <= 0 || rgb_len != expected_len) {
+        set_last_error("Image RGB buffer size does not match width * height * 3.");
+        return -21;
+    }
+
+    jclass cb_cls = env->GetObjectClass(callback);
+    if (cb_cls == nullptr) {
+        set_last_error("Failed resolving TokenCallback class.");
+        return -3;
+    }
+    jmethodID on_token_method = env->GetMethodID(cb_cls, "onTokenBytes", "([B)V");
+    jmethodID on_stats_method = env->GetMethodID(cb_cls, "onGenerationStats", "(IIJJ)V");
+    env->DeleteLocalRef(cb_cls);
+
+    if (on_token_method == nullptr || on_stats_method == nullptr) {
+        set_last_error("TokenCallback methods not found.");
+        return -3;
+    }
+
+    if (state->mtmd_ctx == nullptr || state->loaded_mmproj_path != mmproj_path) {
+        destroy_mtmd_unlocked(state);
+        mtmd_context_params mparams = mtmd_context_params_default();
+        mparams.use_gpu = false;
+        mparams.print_timings = false;
+        mparams.n_threads = state->n_threads;
+        mparams.warmup = false;
+        clear_recent_llama_errors();
+        errno = 0;
+        try {
+            state->mtmd_ctx = mtmd_init_from_file(mmproj_path.c_str(), state->model, mparams);
+        } catch (const std::bad_alloc &) {
+            destroy_mtmd_unlocked(state);
+            set_last_error("[OOM] Out of memory loading Gemma 4 vision projector (mmproj).");
+            return -22;
+        } catch (const std::exception & e) {
+            destroy_mtmd_unlocked(state);
+            set_last_error(std::string("Exception loading Gemma 4 vision projector: ") + e.what());
+            return -22;
+        }
+        if (state->mtmd_ctx == nullptr) {
+            const std::string detail = get_recent_llama_errors_summary();
+            std::string msg = contains_oom_hint(detail) || errno == ENOMEM ? "[OOM] " : "";
+            msg += "Failed initializing Gemma 4 vision projector (mmproj).";
+            if (!detail.empty()) msg += " Detail: " + detail;
+            set_last_error(msg);
+            return -22;
+        }
+        if (!mtmd_support_vision(state->mtmd_ctx)) {
+            destroy_mtmd_unlocked(state);
+            set_last_error("Loaded mmproj does not report vision support.");
+            return -23;
+        }
+        state->loaded_mmproj_path = mmproj_path;
+    }
+
+    auto release_mmproj_if_transient = [&]() {
+        if (keep_mmproj_loaded != JNI_TRUE) {
+            destroy_mtmd_unlocked(state);
+        }
+    };
+
+    jbyte * rgb_ptr = env->GetByteArrayElements(rgb_bytes_j, nullptr);
+    if (rgb_ptr == nullptr) {
+        release_mmproj_if_transient();
+        set_last_error("[OOM] Failed pinning image RGB buffer.");
+        return -24;
+    }
+    mtmd::bitmap bmp(
+        mtmd_bitmap_init(
+            static_cast<uint32_t>(image_width),
+            static_cast<uint32_t>(image_height),
+            reinterpret_cast<const unsigned char *>(rgb_ptr)
+        )
+    );
+    env->ReleaseByteArrayElements(rgb_bytes_j, rgb_ptr, JNI_ABORT);
+    if (bmp.ptr == nullptr) {
+        release_mmproj_if_transient();
+        set_last_error("[OOM] Failed allocating native image bitmap.");
+        return -24;
+    }
+
+    const std::string system_prompt = read_jstring(env, system_prompt_j);
+    std::string user_prompt = read_jstring(env, user_prompt_j);
+    const char * marker = mtmd_default_marker();
+    if (user_prompt.find(marker) == std::string::npos) {
+        user_prompt = std::string(marker) + "\n" + user_prompt;
+    }
+    const std::string prompt = format_prompt(state->model, state->architecture, system_prompt, user_prompt);
+
+    mtmd_input_text inp_text {
+        prompt.c_str(),
+        true,
+        true
+    };
+    mtmd::input_chunks chunks(mtmd_input_chunks_init());
+    const mtmd_bitmap * bmp_arr[1] = { bmp.ptr.get() };
+    const int32_t tok_rc = mtmd_tokenize(state->mtmd_ctx, chunks.ptr.get(), &inp_text, bmp_arr, 1);
+    if (tok_rc != 0) {
+        release_mmproj_if_transient();
+        set_last_error("mtmd_tokenize failed for image prompt (rc=" + std::to_string(tok_rc) + ").");
+        return -25;
+    }
+
+    const int32_t prompt_len = static_cast<int32_t>(mtmd_helper_get_n_tokens(chunks.ptr.get()));
+    if (prompt_len <= 0) {
+        release_mmproj_if_transient();
+        set_last_error("Multimodal tokenization produced zero tokens.");
+        return -25;
+    }
+    if (prompt_len >= state->n_ctx - 16) {
+        release_mmproj_if_transient();
+        set_last_error("Image + prompt exceeds configured " + std::to_string(state->n_ctx) + "-token context budget (" + std::to_string(prompt_len) + " tokens).");
+        return -6;
+    }
+
+    const llama_vocab * vocab = llama_model_get_vocab(state->model);
+    if (vocab == nullptr) {
+        release_mmproj_if_transient();
+        set_last_error("Failed to acquire model vocabulary.");
+        return -4;
+    }
+
+    llama_memory_t mem = llama_get_memory(state->ctx);
+    if (mem != nullptr) {
+        llama_memory_clear(mem, true);
+    }
+
+    const auto t_prefill_start = std::chrono::steady_clock::now();
+    llama_pos n_past = 0;
+    const size_t n_chunks = mtmd_input_chunks_size(chunks.ptr.get());
+    for (size_t i = 0; i < n_chunks; i++) {
+        if (g_cancel_requested.load() || env->ExceptionCheck()) {
+            release_mmproj_if_transient();
+            return 1;
+        }
+        const bool logits_last = (i == n_chunks - 1);
+        const mtmd_input_chunk * chunk = mtmd_input_chunks_get(chunks.ptr.get(), i);
+        llama_pos next_n_past = n_past;
+        const int32_t eval_rc = mtmd_helper_eval_chunk_single(
+            state->mtmd_ctx,
+            state->ctx,
+            chunk,
+            n_past,
+            0,
+            state->n_batch,
+            logits_last,
+            &next_n_past
+        );
+        if (eval_rc != 0) {
+            release_mmproj_if_transient();
+            const std::string detail = get_recent_llama_errors_summary();
+            std::string msg = "Vision/text chunk evaluation failed (rc=" + std::to_string(eval_rc) + ").";
+            if (!detail.empty()) msg += " Detail: " + detail;
+            set_last_error(msg);
+            return -26;
+        }
+        n_past = next_n_past;
+    }
+
+    // Free vision encoder weights immediately after encoding on memory-constrained devices
+    release_mmproj_if_transient();
+
+    const auto t_prefill_end = std::chrono::steady_clock::now();
+    const int64_t prefill_ms = std::chrono::duration_cast<std::chrono::milliseconds>(t_prefill_end - t_prefill_start).count();
+
+    auto sparams = llama_sampler_chain_default_params();
+    llama_sampler * smpl = llama_sampler_chain_init(sparams);
+    if (smpl == nullptr) {
+        set_last_error("Failed to allocate sampler chain.");
+        return -9;
+    }
+    if (temperature <= 0.0f) {
+        llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
+    } else {
+        const uint32_t seed = static_cast<uint32_t>(std::random_device{}());
+        llama_sampler_chain_add(smpl, llama_sampler_init_top_k(40));
+        llama_sampler_chain_add(smpl, llama_sampler_init_top_p(0.95f, 1));
+        llama_sampler_chain_add(smpl, llama_sampler_init_temp(temperature));
+        llama_sampler_chain_add(smpl, llama_sampler_init_dist(seed));
+    }
+
+    llama_batch decode_batch = llama_batch_init(1, 0, 1);
+    const int32_t max_budget = std::min(static_cast<int32_t>(max_tokens), state->n_ctx - prompt_len - 1);
+    int32_t generated = 0;
+    const auto t_decode_start = std::chrono::steady_clock::now();
+
+    while (generated < max_budget) {
+        if (g_cancel_requested.load() || env->ExceptionCheck()) {
+            llama_batch_free(decode_batch);
+            llama_sampler_free(smpl);
+            const auto t_now = std::chrono::steady_clock::now();
+            const int64_t decode_ms = std::chrono::duration_cast<std::chrono::milliseconds>(t_now - t_decode_start).count();
+            env->CallVoidMethod(callback, on_stats_method, prompt_len, generated, static_cast<jlong>(prefill_ms), static_cast<jlong>(decode_ms));
+            return 1;
+        }
+
+        const llama_token next_token = llama_sampler_sample(smpl, state->ctx, -1);
+        if (llama_vocab_is_eog(vocab, next_token)) {
+            break;
+        }
+
+        char piece_buf[256];
+        int32_t piece_len = llama_token_to_piece(vocab, next_token, piece_buf, sizeof(piece_buf), 0, false);
+        bool emitted = true;
+        if (piece_len < 0) {
+            std::vector<char> large_buf(static_cast<size_t>(-piece_len));
+            piece_len = llama_token_to_piece(vocab, next_token, large_buf.data(), static_cast<int32_t>(large_buf.size()), 0, false);
+            if (piece_len > 0) {
+                emitted = emit_token_bytes(env, callback, on_token_method, std::string(large_buf.data(), static_cast<size_t>(piece_len)));
+            }
+        } else if (piece_len > 0) {
+            emitted = emit_token_bytes(env, callback, on_token_method, std::string(piece_buf, static_cast<size_t>(piece_len)));
+        }
+        if (!emitted) {
+            llama_batch_free(decode_batch);
+            llama_sampler_free(smpl);
+            set_last_error("Stream callback aborted with JVM error.");
+            return -11;
+        }
+
+        generated++;
+
+        decode_batch.n_tokens = 1;
+        decode_batch.token[0] = next_token;
+        decode_batch.pos[0] = n_past++;
+        decode_batch.n_seq_id[0] = 1;
+        decode_batch.seq_id[0][0] = 0;
+        decode_batch.logits[0] = true;
+
+        const int32_t rc = llama_decode(state->ctx, decode_batch);
+        if (rc != 0) {
+            llama_batch_free(decode_batch);
+            llama_sampler_free(smpl);
+            const std::string detail = get_recent_llama_errors_summary();
+            std::string msg = "llama_decode failed during multimodal generation (rc=" + std::to_string(rc) + ").";
+            if (!detail.empty()) msg += " Detail: " + detail;
+            set_last_error(msg);
+            return -10;
+        }
+    }
+
+    llama_batch_free(decode_batch);
+    llama_sampler_free(smpl);
+    const auto t_decode_end = std::chrono::steady_clock::now();
+    const int64_t decode_ms = std::chrono::duration_cast<std::chrono::milliseconds>(t_decode_end - t_decode_start).count();
+    env->CallVoidMethod(callback, on_stats_method, prompt_len, generated, static_cast<jlong>(prefill_ms), static_cast<jlong>(decode_ms));
+    LOGI("Multimodal generation completed: prompt=%d tok (%lldms), generated=%d tok (%lldms)",
+         prompt_len, static_cast<long long>(prefill_ms), generated, static_cast<long long>(decode_ms));
+    return 0;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_ai_nativebridge_VeyraLlamaNative_nativeUnloadVisionProjector(JNIEnv * /*env*/, jobject /*thiz*/, jlong handle) {
+    std::lock_guard<std::mutex> lock(g_engine_mutex);
+    auto * state = reinterpret_cast<EngineState *>(handle);
+    if (state != nullptr && g_active_states.count(state) != 0) {
+        destroy_mtmd_unlocked(state);
+    }
 }
 
 JNIEXPORT void JNICALL

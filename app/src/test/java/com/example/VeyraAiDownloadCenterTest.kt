@@ -69,7 +69,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36], qualifiers = "w412dp-h915dp-port")
+@Config(sdk = [34], qualifiers = "w412dp-h915dp-port")
 class VeyraAiDownloadCenterTest {
 
     @get:Rule

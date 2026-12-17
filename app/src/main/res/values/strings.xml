@@ -194,4 +194,15 @@
     <string name="ai_download_center_subtitle">Offline Gemma 4 E2B Model Installer</string>
     <string name="ai_download_install_cta">DOWNLOAD &amp; INSTALL VEYRA AI</string>
     <string name="ai_download_open_assistant_cta">Open AI Assistant</string>
+    <string name="ai_activity_idle">Ready</string>
+    <string name="ai_activity_thinking">Thinking…</string>
+    <string name="ai_activity_searching">Searching the web…</string>
+    <string name="ai_activity_reading_page">Reading webpage…</string>
+    <string name="ai_activity_processing_image">Processing image…</string>
+    <string name="ai_activity_generating">Generating…</string>
+    <string name="ai_activity_completed">Completed</string>
+    <string name="ai_activity_error">Error</string>
+    <string name="ai_activity_cancelled">Stopped</string>
+    <string name="ai_attach_photo_title">Attach Photo (Gemma 4 Vision)</string>
+    <string name="ai_attach_photo_desc">Select a photo privately via Android Photo Picker for on-device analysis.</string>
 </resources>

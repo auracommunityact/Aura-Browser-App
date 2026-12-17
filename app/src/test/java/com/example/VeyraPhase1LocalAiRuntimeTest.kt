@@ -17,8 +17,10 @@ import com.example.ai.runtime.IncrementalUtf8Decoder
 import com.example.ai.runtime.MemorySnapshot
 import com.example.ai.runtime.ModelErrorKind
 import com.example.ai.runtime.ModelLoadState
+import com.example.ai.runtime.RgbImagePayload
 import com.example.ai.runtime.VeyraModelReleaseManifest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -382,6 +384,67 @@ class VeyraPhase1LocalAiRuntimeTest {
         }
     }
 
+    @Test
+    fun runtimeManager_generateWithImageRequiresMmprojAndStreamsWhenPresent() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val modelFile = File.createTempFile("gemma4-vision-test", ".gguf", context.cacheDir).apply {
+            writeBytes(createValidHeaderBytes())
+        }
+        val mmprojDir = File(File(context.filesDir, "veyra_ai"), "mmproj").apply { mkdirs() }
+        val mmprojFile = File(mmprojDir, VeyraModelReleaseManifest.MMPROJ_FILENAME)
+        mmprojFile.delete()
+
+        val fakeBridge = FakeLlamaBridge()
+        val manager = GemmaRuntimeManager(
+            context = context,
+            bridge = fakeBridge,
+            capabilityProvider = { highRamReport() },
+            inferenceDispatcher = Dispatchers.Unconfined,
+            ioDispatcher = Dispatchers.Unconfined,
+            mainDispatcher = Dispatchers.Unconfined
+        )
+
+        val rgb = RgbImagePayload(rgbBytes = ByteArray(14 * 14 * 3) { 0x40 }, width = 14, height = 14)
+
+        try {
+            manager.loadLocalFile(modelFile.absolutePath)
+            assertTrue(manager.uiState.value.modelState is ModelLoadState.Ready)
+
+            // 1. Missing mmproj must report explicit error without invoking generateWithImage
+            val missingResult = runBlocking {
+                manager.runAssistantGeneration(
+                    userPrompt = "Describe this photo",
+                    systemPrompt = "You are VEYRA AI.",
+                    imagePayload = rgb,
+                    onStreamingText = { _, _ -> }
+                )
+            }
+            assertNotNull(missingResult.errorMessage)
+            assertTrue(missingResult.errorMessage!!.contains("mmproj", ignoreCase = true))
+            assertEquals(0, fakeBridge.imageCallCount.get())
+
+            // 2. Installed mmproj enables native generateWithImage streaming
+            mmprojFile.writeBytes(createValidHeaderBytes())
+            val okResult = runBlocking {
+                manager.runAssistantGeneration(
+                    userPrompt = "Describe this photo",
+                    systemPrompt = "You are VEYRA AI.",
+                    imagePayload = rgb,
+                    onStreamingText = { _, _ -> }
+                )
+            }
+            assertEquals(null, okResult.errorMessage)
+            assertFalse(okResult.wasCancelled)
+            assertEquals("Vision ok", okResult.outputText)
+            assertEquals(1, fakeBridge.imageCallCount.get())
+            assertEquals(mmprojFile.absolutePath, fakeBridge.lastMmprojPath)
+        } finally {
+            manager.release()
+            modelFile.delete()
+            mmprojFile.delete()
+        }
+    }
+
     private class FakeLlamaBridge : LlamaNativeBridge {
         override val isLibraryLoaded: Boolean = true
         override val loadFailureReason: String? = null
@@ -393,6 +456,8 @@ class VeyraPhase1LocalAiRuntimeTest {
         val cancelCalled = AtomicBoolean(false)
         val unloadCount = AtomicInteger(0)
         val loadCallCount = AtomicInteger(0)
+        val imageCallCount = AtomicInteger(0)
+        var lastMmprojPath: String? = null
 
         override fun initBackend(): Boolean = true
         override fun getRuntimeInfo(): String = "commit=${VeyraLlamaNative.PINNED_LLAMA_CPP_COMMIT}\nsystem=NEON"
@@ -447,6 +512,27 @@ class VeyraPhase1LocalAiRuntimeTest {
             }
             callback.onGenerationStats(promptTokens = 10, generatedTokens = 1, prefillMs = 80, decodeMs = 50)
             return if (cancelCalled.get()) 1 else 0
+        }
+
+        override fun generateWithImage(
+            handle: Long,
+            mmprojPath: String,
+            rgbBytes: ByteArray,
+            imageWidth: Int,
+            imageHeight: Int,
+            systemPrompt: String,
+            userPrompt: String,
+            maxTokens: Int,
+            temperature: Float,
+            keepMmprojLoaded: Boolean,
+            callback: TokenStreamCallback
+        ): Int {
+            imageCallCount.incrementAndGet()
+            lastMmprojPath = mmprojPath
+            callback.onTokenBytes("Vision".toByteArray(Charsets.UTF_8))
+            callback.onTokenBytes(" ok".toByteArray(Charsets.UTF_8))
+            callback.onGenerationStats(promptTokens = 24, generatedTokens = 2, prefillMs = 210, decodeMs = 180)
+            return 0
         }
 
         override fun cancelGeneration() {

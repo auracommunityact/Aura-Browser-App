@@ -87,8 +87,8 @@ object LocalAiPromptBuilder {
                     "Give clear, accurate, well-structured answers using Markdown headings, bullet lists, tables, or fenced code blocks where appropriate. " +
                     "Do not claim to browse the live internet."
             )
-            if (hasDoc) {
-                val docSnippet = truncateAtWordBoundary(attachedDocumentText!!.trim(), MAX_DOCUMENT_ATTACHMENT_CHARS)
+            if (!attachedDocumentText.isNullOrBlank()) {
+                val docSnippet = truncateAtWordBoundary(attachedDocumentText.trim(), MAX_DOCUMENT_ATTACHMENT_CHARS)
                 append("\n\n=== ATTACHED LOCAL DOCUMENT")
                 if (!attachedDocumentLabel.isNullOrBlank()) {
                     append(": ").append(attachedDocumentLabel.trim().take(80))

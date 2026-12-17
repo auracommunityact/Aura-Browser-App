@@ -38,6 +38,24 @@ interface LlamaNativeBridge {
         callback: TokenStreamCallback
     ): Int
 
+    fun generateWithImage(
+        handle: Long,
+        mmprojPath: String,
+        rgbBytes: ByteArray,
+        imageWidth: Int,
+        imageHeight: Int,
+        systemPrompt: String,
+        userPrompt: String,
+        maxTokens: Int,
+        temperature: Float,
+        keepMmprojLoaded: Boolean,
+        callback: TokenStreamCallback
+    ): Int {
+        return -20
+    }
+
+    fun unloadVisionProjector(handle: Long) {}
+
     fun cancelGeneration()
     fun unloadModel(handle: Long)
 }
@@ -108,6 +126,40 @@ object VeyraLlamaNative : LlamaNativeBridge {
         return nativeGenerateText(handle, systemPrompt, userPrompt, maxTokens, temperature, callback)
     }
 
+    override fun generateWithImage(
+        handle: Long,
+        mmprojPath: String,
+        rgbBytes: ByteArray,
+        imageWidth: Int,
+        imageHeight: Int,
+        systemPrompt: String,
+        userPrompt: String,
+        maxTokens: Int,
+        temperature: Float,
+        keepMmprojLoaded: Boolean,
+        callback: TokenStreamCallback
+    ): Int {
+        if (!isLibraryLoaded || handle == 0L) return -1
+        return nativeGenerateWithImage(
+            handle = handle,
+            mmprojPath = mmprojPath,
+            rgbBytes = rgbBytes,
+            imageWidth = imageWidth,
+            imageHeight = imageHeight,
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+            maxTokens = maxTokens,
+            temperature = temperature,
+            keepMmprojLoaded = keepMmprojLoaded,
+            callback = callback
+        )
+    }
+
+    override fun unloadVisionProjector(handle: Long) {
+        if (!isLibraryLoaded || handle == 0L) return
+        nativeUnloadVisionProjector(handle)
+    }
+
     override fun cancelGeneration() {
         if (!isLibraryLoaded) return
         nativeCancelGeneration()
@@ -139,6 +191,21 @@ object VeyraLlamaNative : LlamaNativeBridge {
         callback: TokenStreamCallback
     ): Int
 
+    private external fun nativeGenerateWithImage(
+        handle: Long,
+        mmprojPath: String,
+        rgbBytes: ByteArray,
+        imageWidth: Int,
+        imageHeight: Int,
+        systemPrompt: String,
+        userPrompt: String,
+        maxTokens: Int,
+        temperature: Float,
+        keepMmprojLoaded: Boolean,
+        callback: TokenStreamCallback
+    ): Int
+
+    private external fun nativeUnloadVisionProjector(handle: Long)
     private external fun nativeCancelGeneration()
     private external fun nativeUnloadModel(handle: Long)
 }

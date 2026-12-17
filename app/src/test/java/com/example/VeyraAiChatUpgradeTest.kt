@@ -10,6 +10,10 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import android.graphics.Bitmap
+import android.media.ExifInterface
+import androidx.compose.material3.lightColorScheme
+import com.example.ai.assistant.AiActivityState
 import com.example.ai.assistant.AiAssistantUiState
 import com.example.ai.assistant.ChatViewModel
 import com.example.ai.assistant.ConversationDateBucket
@@ -29,11 +33,15 @@ import com.example.ai.nativebridge.VeyraLlamaNative
 import com.example.ai.runtime.CompatibilityLevel
 import com.example.ai.runtime.DeviceCapabilityReport
 import com.example.ai.runtime.GemmaRuntimeManager
+import com.example.ai.runtime.ImagePreprocessor
 import com.example.ai.runtime.ModelLoadState
+import com.example.ai.runtime.PendingImageAttachment
 import com.example.ai.runtime.Phase1RuntimeUiState
+import com.example.ai.runtime.RgbImagePayload
 import com.example.ai.ui.AiAssistantScreen
 import com.example.ai.ui.AiMarkdownParser
 import com.example.ai.ui.MarkdownBlock
+import com.example.ai.ui.buildMarkdownInlineAnnotatedString
 import com.example.browser.GeckoEngineInfo
 import com.example.settings.BrowserPreferences
 import com.example.ui.settings.SettingsScreen
@@ -581,6 +589,146 @@ class VeyraAiChatUpgradeTest {
         composeRule.onNodeWithTag("settings_ai_chat_privacy_clear_button").performClick()
         composeRule.onNodeWithTag("settings_ai_chat_privacy_confirm_clear_button").performClick()
         assertTrue(clearedFromSettings)
+    }
+
+    @Test
+    fun imagePreprocessor_downscalesRotatesSavesPreviewAndPacksRgb() {
+        val raw = Bitmap.createBitmap(1600, 800, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.rgb(12, 34, 56))
+        }
+        val directRgb = ImagePreprocessor.bitmapToRgbPayload(
+            Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply {
+                eraseColor(android.graphics.Color.rgb(12, 34, 56))
+            }
+        )
+        assertEquals(12, directRgb.rgbBytes[0].toInt() and 0xFF)
+        assertEquals(34, directRgb.rgbBytes[1].toInt() and 0xFF)
+        assertEquals(56, directRgb.rgbBytes[2].toInt() and 0xFF)
+
+        val attachment = ImagePreprocessor.processBitmap(
+            context = context,
+            decoded = raw,
+            exifOrientation = ExifInterface.ORIENTATION_ROTATE_90,
+            displayName = "receipt.jpg",
+            maxDimensionPx = 784
+        )
+        try {
+            // After 90-degree rotation of 1600x800, height should be 784 and width 392
+            assertEquals(392, attachment.width)
+            assertEquals(784, attachment.height)
+            assertEquals(attachment.width * attachment.height * 3, attachment.rgbPayload.rgbBytes.size)
+            val savedFile = File(attachment.localPreviewPath)
+            assertTrue(savedFile.exists() && savedFile.length() > 0L)
+
+            val reloaded = ImagePreprocessor.loadRgbPayloadFromLocalPath(attachment.localPreviewPath).getOrThrow()
+            assertEquals(attachment.width, reloaded.width)
+            assertEquals(attachment.height, reloaded.height)
+        } finally {
+            ImagePreprocessor.clearSavedImages(context)
+        }
+    }
+
+    @Test
+    fun markdown_handlesStreamingCodeFencesCachingAndBareHttpLinks() {
+        val md = """
+            ## Summary
+            Visit https://example.org/docs for details or `snake_case_id` here.
+            | Engine | Status |
+            | --- | --- |
+            | **Gemma 4** | [Docs](https://example.org) |
+
+            ```kotlin
+            val x = 1
+        """.trimIndent()
+
+        val first = AiMarkdownParser.parseCached(md)
+        val second = AiMarkdownParser.parseCached(md)
+        assertTrue(first === second) // Bounded LruCache hit
+        val codeBlock = first.filterIsInstance<MarkdownBlock.CodeBlock>().single()
+        assertFalse(codeBlock.isClosed)
+        assertEquals("kotlin", codeBlock.language)
+
+        var openedUrl: String? = null
+        val annotated = buildMarkdownInlineAnnotatedString(
+            text = "Check https://veyra.invalid/test. and `my_var_name`",
+            colorScheme = lightColorScheme(),
+            onOpenSafeUrl = { openedUrl = it },
+            appendStreamingCursor = true
+        )
+        assertTrue(annotated.text.contains("https://veyra.invalid/test"))
+        assertTrue(annotated.text.endsWith("▌"))
+        val links = annotated.getLinkAnnotations(0, annotated.length)
+        assertEquals(1, links.size)
+        assertEquals("https://veyra.invalid/test", (links.first().item as? androidx.compose.ui.text.LinkAnnotation.Url)?.url)
+        assertNull(openedUrl)
+    }
+
+    @Test
+    fun composeUi_displaysLiveActivityStateAndPendingImagePreview() {
+        val previewFile = File(context.cacheDir, "composer_preview_test.jpg").apply {
+            val bmp = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+            outputStream().use { out -> bmp.compress(Bitmap.CompressFormat.JPEG, 80, out) }
+            bmp.recycle()
+        }
+        var removedPendingImage = false
+
+        try {
+            composeRule.setContent {
+                VeyraBrowserTheme {
+                    AiAssistantScreen(
+                        uiState = AiAssistantUiState(
+                            isGenerating = true,
+                            activityState = AiActivityState.SEARCHING,
+                            activityDetail = "Searching web for offline privacy...",
+                            streamingResponseText = "",
+                            pendingImageAttachment = PendingImageAttachment(
+                                displayName = "chart.jpg",
+                                localPreviewPath = previewFile.absolutePath,
+                                width = 640,
+                                height = 480,
+                                rgbPayload = RgbImagePayload(ByteArray(32 * 32 * 3), 32, 32)
+                            )
+                        ),
+                        runtimeState = Phase1RuntimeUiState(
+                            capability = highRamReport(),
+                            nativeLibraryLoaded = true,
+                            nativeRuntimeInfo = "test"
+                        ),
+                        conversations = emptyList(),
+                        activeConversation = null,
+                        messages = emptyList(),
+                        hasActiveWebTab = false,
+                        activeTabTitle = null,
+                        onBack = {},
+                        onSendMessage = {},
+                        onStopGeneration = {},
+                        onNewChat = {},
+                        onClearConversation = {},
+                        onSelectConversation = {},
+                        onDeleteConversation = {},
+                        onDetachWebpageContext = {},
+                        onLoadSavedModel = {},
+                        onStageAndLoadModelUris = {},
+                        onUnloadModel = {},
+                        onSummarizeActivePage = {},
+                        onAskAboutActivePage = {},
+                        onConsumeDraftOnError = {},
+                        onDismissBanners = {},
+                        onClearPendingImageAttachment = { removedPendingImage = true }
+                    )
+                }
+            }
+
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("ai_pending_image_preview_bar").assertIsDisplayed()
+            composeRule.onNodeWithText("chart.jpg").assertIsDisplayed()
+            composeRule.onNodeWithTag("ai_streaming_status_label").assertIsDisplayed()
+            composeRule.onNodeWithText("Searching the web…").assertIsDisplayed()
+            composeRule.onNodeWithTag("ai_remove_pending_image_button").performClick()
+            assertTrue(removedPendingImage)
+        } finally {
+            previewFile.delete()
+        }
     }
 
     private fun waitUntil(timeoutMs: Long = 3_000L, condition: () -> Boolean) {

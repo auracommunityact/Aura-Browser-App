@@ -1,5 +1,6 @@
 package com.example.ai.ui
 
+import android.util.LruCache
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -76,6 +77,15 @@ object AiMarkdownParser {
     private val BULLET_RE = Regex("^(\\s*)[-*•]\\s+(.+)$")
     private val RULE_RE = Regex("^\\s*([-*_])\\1{2,}\\s*$")
     private val TABLE_SEP_CELL_RE = Regex("^:?-{2,}:?$")
+
+    private val parsedBlockCache = LruCache<String, List<MarkdownBlock>>(64)
+
+    fun parseCached(rawMarkdown: String): List<MarkdownBlock> {
+        if (rawMarkdown.isBlank()) return emptyList()
+        if (rawMarkdown.length > 24_000) return parse(rawMarkdown)
+        parsedBlockCache.get(rawMarkdown)?.let { return it }
+        return parse(rawMarkdown).also { parsedBlockCache.put(rawMarkdown, it) }
+    }
 
     fun parse(rawMarkdown: String): List<MarkdownBlock> {
         if (rawMarkdown.isBlank()) return emptyList()
@@ -231,7 +241,9 @@ fun AiMarkdownContent(
     isStreaming: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val blocks = remember(markdown) { AiMarkdownParser.parse(markdown) }
+    val blocks = remember(markdown, isStreaming) {
+        if (isStreaming) AiMarkdownParser.parse(markdown) else AiMarkdownParser.parseCached(markdown)
+    }
     val colorScheme = MaterialTheme.colorScheme
     val bodyStyle = MaterialTheme.typography.bodyMedium.copy(
         lineHeight = 23.sp,
@@ -354,7 +366,8 @@ fun AiMarkdownContent(
                             MarkdownTableCard(
                                 headers = block.headers,
                                 rows = block.rows,
-                                colorScheme = colorScheme
+                                colorScheme = colorScheme,
+                                onOpenSafeUrl = onOpenSafeUrl
                             )
                         }
                     }
@@ -460,7 +473,8 @@ private fun MarkdownCodeBlockCard(
 private fun MarkdownTableCard(
     headers: List<String>,
     rows: List<List<String>>,
-    colorScheme: ColorScheme
+    colorScheme: ColorScheme,
+    onOpenSafeUrl: ((String) -> Unit)?
 ) {
     val colCount = maxOf(headers.size, rows.maxOfOrNull { it.size } ?: 0)
     if (colCount == 0) return
@@ -486,7 +500,12 @@ private fun MarkdownTableCard(
             ) {
                 for (c in 0 until colCount) {
                     Text(
-                        text = headers.getOrElse(c) { "" },
+                        text = rememberInlineAnnotatedString(
+                            raw = headers.getOrElse(c) { "" },
+                            colorScheme = colorScheme,
+                            onOpenSafeUrl = onOpenSafeUrl,
+                            appendStreamingCursor = false
+                        ),
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = colorScheme.onSurface,
                         modifier = Modifier.widthIn(min = 84.dp, max = 220.dp)
@@ -501,7 +520,12 @@ private fun MarkdownTableCard(
                 ) {
                     for (c in 0 until colCount) {
                         Text(
-                            text = row.getOrElse(c) { "" },
+                            text = rememberInlineAnnotatedString(
+                                raw = row.getOrElse(c) { "" },
+                                colorScheme = colorScheme,
+                                onOpenSafeUrl = onOpenSafeUrl,
+                                appendStreamingCursor = false
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = colorScheme.onSurface,
                             modifier = Modifier.widthIn(min = 84.dp, max = 220.dp)
@@ -530,22 +554,27 @@ private fun rememberInlineAnnotatedString(
     }
 }
 
+private val INLINE_TOKEN_RE = Regex(
+    "(\\[([^\\]]+)\\]\\(([^)\\s]+)\\))|" +
+        "(https?://[^\\s<>\\]\\)\"']+)|" +
+        "(`([^`\\n]+)`)|" +
+        "(\\*\\*\\*([^*\\n]+)\\*\\*\\*)|" +
+        "(\\*\\*([^*\\n]+)\\*\\*)|" +
+        "(__([^_\\n]+)__)|" +
+        "(~~([^~\\n]+)~~)|" +
+        "(\\*([^*\\n]+)\\*)|" +
+        "((?<![A-Za-z0-9_])_([^_\\n]+)_(?![A-Za-z0-9_]))"
+)
+
 internal fun buildMarkdownInlineAnnotatedString(
     text: String,
     colorScheme: ColorScheme,
     onOpenSafeUrl: ((String) -> Unit)? = null,
     appendStreamingCursor: Boolean = false
 ): AnnotatedString {
-    val tokenRe = Regex(
-        "(\\[([^\\]]+)\\]\\(([^)\\s]+)\\))|" +
-            "(`([^`]+)`)|" +
-            "(\\*\\*([^*]+)\\*\\*)|" +
-            "(~~([^~]+)~~)|" +
-            "(\\*([^*\\n]+)\\*)"
-    )
     return buildAnnotatedString {
         var cursor = 0
-        for (match in tokenRe.findAll(text)) {
+        for (match in INLINE_TOKEN_RE.findAll(text)) {
             if (match.range.first > cursor) {
                 append(text.substring(cursor, match.range.first))
             }
@@ -581,6 +610,33 @@ internal fun buildMarkdownInlineAnnotatedString(
                 }
 
                 match.groups[4] != null -> {
+                    val rawFound = match.groupValues[4]
+                    val trimmedUrl = rawFound.trimEnd('.', ',', ';', ':', '!', '?')
+                    val trailing = rawFound.substring(trimmedUrl.length)
+                    if (onOpenSafeUrl != null) {
+                        withLink(
+                            LinkAnnotation.Url(
+                                url = trimmedUrl,
+                                styles = TextLinkStyles(
+                                    style = SpanStyle(
+                                        color = colorScheme.primary,
+                                        textDecoration = TextDecoration.Underline
+                                    )
+                                ),
+                                linkInteractionListener = { onOpenSafeUrl(trimmedUrl) }
+                            )
+                        ) {
+                            append(trimmedUrl)
+                        }
+                    } else {
+                        withStyle(SpanStyle(color = colorScheme.primary, textDecoration = TextDecoration.Underline)) {
+                            append(trimmedUrl)
+                        }
+                    }
+                    if (trailing.isNotEmpty()) append(trailing)
+                }
+
+                match.groups[5] != null -> {
                     withStyle(
                         SpanStyle(
                             fontFamily = JetBrainsMonoFamily,
@@ -589,25 +645,43 @@ internal fun buildMarkdownInlineAnnotatedString(
                             color = colorScheme.primary
                         )
                     ) {
-                        append(" ${match.groupValues[5]} ")
+                        append(" ${match.groupValues[6]} ")
                     }
                 }
 
-                match.groups[6] != null -> {
+                match.groups[7] != null -> {
+                    withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)) {
+                        append(match.groupValues[8])
+                    }
+                }
+
+                match.groups[9] != null -> {
                     withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                        append(match.groupValues[7])
+                        append(match.groupValues[10])
                     }
                 }
 
-                match.groups[8] != null -> {
+                match.groups[11] != null -> {
+                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                        append(match.groupValues[12])
+                    }
+                }
+
+                match.groups[13] != null -> {
                     withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
-                        append(match.groupValues[9])
+                        append(match.groupValues[14])
                     }
                 }
 
-                match.groups[10] != null -> {
+                match.groups[15] != null -> {
                     withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                        append(match.groupValues[11])
+                        append(match.groupValues[16])
+                    }
+                }
+
+                match.groups[17] != null -> {
+                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                        append(match.groupValues[18])
                     }
                 }
             }

@@ -5,7 +5,9 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,11 +35,13 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -51,17 +56,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.ai.assistant.AiActivityState
 import com.example.ai.data.AiActionType
 import com.example.ai.data.AiMessageRole
 import com.example.ai.data.AiModelIdentifiers
@@ -75,7 +85,10 @@ import com.example.search.SearchUrlResolver
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.VeyraErrorRed
 import com.example.ui.theme.VeyraSuccessGreen
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Locale
 
 @Composable
@@ -432,6 +445,18 @@ internal fun AiChatBubbleItem(
                         }
                     }
 
+                    if (!message.attachmentImageUri.isNullOrBlank()) {
+                        LocalFileThumbnailImage(
+                            filePath = message.attachmentImageUri,
+                            contentDescription = "Attached photo for VEYRA AI Vision",
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 96.dp, max = 210.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .testTag("ai_message_image_preview")
+                        )
+                    }
+
                     Text(
                         text = message.content,
                         style = MaterialTheme.typography.bodyMedium,
@@ -551,6 +576,11 @@ internal fun AiChatBubbleItem(
                 )
             }
 
+            AiSourcesChipRow(
+                sourcesJson = message.sourcesJson,
+                onOpenUrl = { url -> onOpenSafeUrl?.invoke(url) }
+            )
+
             // Footer Actions & Telemetry
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -626,9 +656,60 @@ private fun StatusChip(label: String, isError: Boolean) {
 }
 
 @Composable
+internal fun AiActivityStatusPill(
+    activityState: AiActivityState,
+    activityDetail: String?,
+    modifier: Modifier = Modifier
+) {
+    val icon = when (activityState) {
+        AiActivityState.SEARCHING -> Icons.Default.Search
+        AiActivityState.READING_PAGE -> Icons.Default.Language
+        AiActivityState.PROCESSING_IMAGE -> Icons.Default.Image
+        else -> Icons.Default.Memory
+    }
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("ai_activity_status_pill")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = activityDetail?.takeIf { it.isNotBlank() } ?: activityState.label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
 internal fun AiStreamingBubble(
     streamingText: String,
     tokenCount: Int,
+    activityState: AiActivityState = AiActivityState.GENERATING,
+    activityDetail: String? = null,
     onCopyCode: (String) -> Unit,
     onOpenSafeUrl: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -643,6 +724,14 @@ internal fun AiStreamingBubble(
         ),
         label = "pulse_alpha"
     )
+
+    val statusText = when {
+        tokenCount > 0 && activityState == AiActivityState.GENERATING ->
+            "Generating locally • $tokenCount tok"
+        activityState != AiActivityState.IDLE && activityState != AiActivityState.COMPLETED ->
+            activityState.label
+        else -> "Thinking locally…"
+    }
 
     Column(
         modifier = modifier
@@ -664,9 +753,10 @@ internal fun AiStreamingBubble(
                     .background(MaterialTheme.colorScheme.primary)
             )
             Text(
-                text = if (tokenCount > 0) "Generating locally • $tokenCount tok" else "Thinking locally…",
+                text = statusText,
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                color = MaterialTheme.colorScheme.primary
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.testTag("ai_streaming_status_label")
             )
         }
 
@@ -679,7 +769,8 @@ internal fun AiStreamingBubble(
             )
         } else {
             Text(
-                text = "Preparing Gemma 4 E2B context on your device…",
+                text = activityDetail?.takeIf { it.isNotBlank() }
+                    ?: "Preparing Gemma 4 E2B context on your device…",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -880,6 +971,47 @@ internal fun AiEmptyWelcomeView(
     }
 }
 
+@Composable
+internal fun LocalFileThumbnailImage(
+    filePath: String,
+    contentDescription: String,
+    modifier: Modifier = Modifier
+) {
+    val imageBitmap by produceState<ImageBitmap?>(initialValue = null, key1 = filePath) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val file = File(filePath)
+                if (file.isFile && file.canRead()) {
+                    BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
+                } else {
+                    null
+                }
+            }.getOrNull()
+        }
+    }
+    val bmp = imageBitmap
+    if (bmp != null) {
+        Image(
+            bitmap = bmp,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+        )
+    } else {
+        Box(
+            modifier = modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.Image,
+                contentDescription = contentDescription,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
 private fun formatShortModelBadge(modelId: String): String {
     val clean = modelId.trim()
     return when {
@@ -888,3 +1020,74 @@ private fun formatShortModelBadge(modelId: String): String {
         else -> clean.removeSuffix(".gguf")
     }
 }
+
+@Composable
+internal fun AiSourcesChipRow(
+    sourcesJson: String?,
+    onOpenUrl: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val citations = remember(sourcesJson) {
+        com.example.ai.browsing.SourceManager.deserializeSourcesFromJson(sourcesJson)
+    }
+    if (citations.isEmpty()) return
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp)
+            .testTag("ai_sources_chip_row"),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = "Web Sources (${citations.size})",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            citations.forEach { citation ->
+                Surface(
+                    onClick = { onOpenUrl(citation.url) },
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 36.dp)
+                        .testTag("ai_source_chip_${citation.id}")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                            modifier = Modifier.size(16.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = citation.id,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        Text(
+                            text = citation.domain.ifBlank { citation.title },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 120.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

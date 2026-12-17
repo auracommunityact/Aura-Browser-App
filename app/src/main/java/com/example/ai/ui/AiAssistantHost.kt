@@ -77,6 +77,8 @@ fun AiAssistantDestinationHost(
         },
         onAttachLocalFile = { uri -> aiAssistantViewModel.attachLocalTextFile(uri) },
         onClearPendingAttachment = { aiAssistantViewModel.clearPendingAttachment() },
+        onAttachPhotoUri = { uri -> aiAssistantViewModel.attachImageUri(uri) },
+        onClearPendingImageAttachment = { aiAssistantViewModel.clearPendingImageAttachment() },
         onOpenSafeUrl = { url ->
             viewModel.openUrl(url, inNewTab = true)
             viewModel.returnToMainView()
