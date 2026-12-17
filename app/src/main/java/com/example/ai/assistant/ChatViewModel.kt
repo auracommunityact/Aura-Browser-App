@@ -14,6 +14,7 @@ import com.example.ai.data.ConversationEntity
 import com.example.ai.data.MessageEntity
 import com.example.ai.data.MessageGenerationStatus
 import com.example.ai.data.VeyraAiChatDatabase
+import com.example.ai.orchestrator.AiOrchestrator
 import com.example.ai.runtime.GemmaRuntimeManager
 import com.example.ai.runtime.ImagePreprocessor
 import com.example.ai.runtime.ModelLoadState
@@ -89,7 +90,8 @@ data class AiAssistantUiState(
     val editingMessage: MessageEntity? = null,
     val pendingAttachment: LocalDocumentAttachment? = null,
     val pendingImageAttachment: PendingImageAttachment? = null,
-    val activeModelDisplayName: String = AiModelIdentifiers.GEMMA_4_E2B_DISPLAY
+    val activeModelDisplayName: String = AiModelIdentifiers.GEMMA_4_E2B_DISPLAY,
+    val enableWebSearch: Boolean = false
 )
 
 typealias ChatUiState = AiAssistantUiState
@@ -183,6 +185,12 @@ class ChatViewModel private constructor(
 
     private val _uiState = MutableStateFlow(AiAssistantUiState())
     val uiState: StateFlow<AiAssistantUiState> = _uiState.asStateFlow()
+
+    private val aiOrchestrator = AiOrchestrator(appContext, runtimeManager)
+
+    fun setEnableWebSearch(enabled: Boolean) {
+        _uiState.update { it.copy(enableWebSearch = enabled) }
+    }
 
     private var activeGenerationJob: Job? = null
 
@@ -937,12 +945,18 @@ class ChatViewModel private constructor(
         }
 
         try {
-            val result = runtimeManager.runAssistantGeneration(
+            val orchestrated = aiOrchestrator.executeOrchestratedQuery(
                 userPrompt = builtPrompt.userPrompt,
+                enableWebSearch = _uiState.value.enableWebSearch,
                 systemPrompt = builtPrompt.systemPrompt,
                 maxTokens = builtPrompt.maxTokens,
                 temperature = builtPrompt.temperature,
                 imagePayload = imagePayload,
+                onActivityStateChanged = { st, detail ->
+                    _uiState.update {
+                        it.copy(activityState = st, activityDetail = detail)
+                    }
+                },
                 onStreamingText = { partialText, count ->
                     _uiState.update {
                         it.copy(
@@ -955,6 +969,9 @@ class ChatViewModel private constructor(
                 }
             )
 
+            val result = orchestrated.generationResult
+            val sourcesJson = com.example.ai.browsing.SourceManager.serializeSourcesToJson(orchestrated.citations)
+
             when {
                 result.errorMessage != null -> {
                     if (result.outputText.isNotBlank()) {
@@ -965,6 +982,7 @@ class ChatViewModel private constructor(
                             generationStatus = MessageGenerationStatus.ERROR,
                             modelId = modelId,
                             actionType = actionType,
+                            sourcesJson = sourcesJson,
                             promptTokens = result.stats.promptTokens,
                             generatedTokens = result.stats.generatedTokens,
                             prefillMs = result.stats.prefillMs,
@@ -979,6 +997,7 @@ class ChatViewModel private constructor(
                             generationStatus = MessageGenerationStatus.ERROR,
                             modelId = modelId,
                             actionType = actionType,
+                            sourcesJson = sourcesJson,
                             isCancelled = false
                         )
                     }
@@ -1005,6 +1024,7 @@ class ChatViewModel private constructor(
                         generationStatus = MessageGenerationStatus.STOPPED,
                         modelId = modelId,
                         actionType = actionType,
+                        sourcesJson = sourcesJson,
                         promptTokens = result.stats.promptTokens,
                         generatedTokens = result.stats.generatedTokens,
                         prefillMs = result.stats.prefillMs,
@@ -1036,6 +1056,7 @@ class ChatViewModel private constructor(
                         generationStatus = MessageGenerationStatus.COMPLETED,
                         modelId = modelId,
                         actionType = actionType,
+                        sourcesJson = sourcesJson,
                         promptTokens = result.stats.promptTokens,
                         generatedTokens = result.stats.generatedTokens,
                         prefillMs = result.stats.prefillMs,

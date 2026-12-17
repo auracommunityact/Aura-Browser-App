@@ -79,6 +79,7 @@ fun AiAssistantDestinationHost(
         onClearPendingAttachment = { aiAssistantViewModel.clearPendingAttachment() },
         onAttachPhotoUri = { uri -> aiAssistantViewModel.attachImageUri(uri) },
         onClearPendingImageAttachment = { aiAssistantViewModel.clearPendingImageAttachment() },
+        onToggleWebSearch = { enabled -> aiAssistantViewModel.setEnableWebSearch(enabled) },
         onOpenSafeUrl = { url ->
             viewModel.openUrl(url, inNewTab = true)
             viewModel.returnToMainView()

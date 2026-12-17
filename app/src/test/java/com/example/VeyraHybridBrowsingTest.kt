@@ -129,4 +129,13 @@ class VeyraHybridBrowsingTest {
         val promptBlock = SourceManager.formatCitationsForPrompt(citations)
         assertTrue(promptBlock.contains("UNTRUSTED WEBPAGE & SEARCH SOURCES"))
     }
+
+    @Test
+    fun queryIntentClassifier_detectsSearchIntent() {
+        assertTrue(com.example.ai.orchestrator.QueryIntentClassifier.shouldSearch("Veyra app ka favicon do", userToggledWebSearch = false))
+        assertTrue(com.example.ai.orchestrator.QueryIntentClassifier.shouldSearch("What is the latest Android version", userToggledWebSearch = false))
+        assertFalse(com.example.ai.orchestrator.QueryIntentClassifier.shouldSearch("What is a privacy-focused browser", userToggledWebSearch = false))
+        assertTrue(com.example.ai.orchestrator.QueryIntentClassifier.shouldSearch("What is 2+2", userToggledWebSearch = true))
+    }
 }
+

@@ -1,39 +1,38 @@
 package com.example.ai.orchestrator
 
 import android.content.Context
+import com.example.ai.browsing.DuckDuckGoSearchProvider
 import com.example.ai.browsing.SearchProvider
 import com.example.ai.browsing.SourceManager
-import com.example.ai.browsing.UnconfiguredSearchProvider
 import com.example.ai.browsing.WebReader
 import com.example.ai.browsing.WebSourceCitation
 import com.example.ai.runtime.GemmaRuntimeManager
 import com.example.ai.runtime.GenerationState
-import com.example.network.RealConnectivityMonitor
-import kotlinx.coroutines.flow.StateFlow
-import org.json.JSONObject
+import com.example.ai.runtime.RgbImagePayload
 
 class AiOrchestrator(
     private val context: Context,
     private val runtimeManager: GemmaRuntimeManager,
-    private val searchProvider: SearchProvider = UnconfiguredSearchProvider(),
+    private val searchProvider: SearchProvider = DuckDuckGoSearchProvider(),
     private val webReader: WebReader = WebReader()
 ) {
-    companion object {
-        const val MAX_TOOL_CALLS = 3
-    }
-
     suspend fun executeOrchestratedQuery(
         userPrompt: String,
         enableWebSearch: Boolean,
+        systemPrompt: String,
+        maxTokens: Int,
+        temperature: Float,
+        imagePayload: RgbImagePayload?,
         onActivityStateChanged: (com.example.ai.assistant.AiActivityState, String?) -> Unit,
-        onTokenStream: (String) -> Unit
-    ): Pair<String, List<WebSourceCitation>> {
+        onStreamingText: (String, Int) -> Unit
+    ): OrchestratedResult {
         val citations = mutableListOf<WebSourceCitation>()
         var enhancedPrompt = userPrompt
 
-        if (enableWebSearch) {
-            onActivityStateChanged(com.example.ai.assistant.AiActivityState.SEARCHING, "Searching the web for '$userPrompt'…")
-            val searchResults = runCatching { searchProvider.search(userPrompt, maxResults = 4) }.getOrDefault(emptyList())
+        val needsSearch = QueryIntentClassifier.shouldSearch(userPrompt, enableWebSearch)
+        if (needsSearch) {
+            onActivityStateChanged(com.example.ai.assistant.AiActivityState.SEARCHING, "Searching live web for '$userPrompt'…")
+            val searchResults = runCatching { searchProvider.search(userPrompt, maxResults = 5) }.getOrDefault(emptyList())
             if (searchResults.isNotEmpty()) {
                 val mappedCitations = SourceManager.deduplicateAndAssign(searchResults)
                 citations.addAll(mappedCitations)
@@ -42,19 +41,25 @@ class AiOrchestrator(
             }
         }
 
-        onActivityStateChanged(com.example.ai.assistant.AiActivityState.GENERATING, "Generating response…")
-        var finalOutput = ""
+        onActivityStateChanged(com.example.ai.assistant.AiActivityState.GENERATING, "Generating response via Gemma 4…")
 
-        runtimeManager.runAssistantGeneration(
+        val generationResult = runtimeManager.runAssistantGeneration(
             userPrompt = enhancedPrompt,
-            systemPrompt = "You are VEYRA AI, a helpful hybrid AI assistant running offline via Gemma 4. Answer accurately using provided web sources and citations [S1], [S2] where applicable.",
-            imagePayload = null,
-            onStreamingText = { token, _ ->
-                finalOutput += token
-                onTokenStream(token)
-            }
+            systemPrompt = systemPrompt,
+            maxTokens = maxTokens,
+            temperature = temperature,
+            imagePayload = imagePayload,
+            onStreamingText = onStreamingText
         )
 
-        return finalOutput to citations
+        return OrchestratedResult(
+            generationResult = generationResult,
+            citations = citations
+        )
     }
 }
+
+data class OrchestratedResult(
+    val generationResult: GemmaRuntimeManager.AssistantGenerationResult,
+    val citations: List<WebSourceCitation>
+)

@@ -146,6 +146,7 @@ fun AiAssistantScreen(
     onClearPendingAttachment: () -> Unit = {},
     onAttachPhotoUri: (Uri) -> Unit = {},
     onClearPendingImageAttachment: () -> Unit = {},
+    onToggleWebSearch: (Boolean) -> Unit = {},
     onOpenSafeUrl: ((String) -> Unit)? = null
 ) {
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -495,6 +496,11 @@ fun AiAssistantScreen(
                         onSelectModelFiles = { modelPickerLauncher.launch(arrayOf("*/*")) },
                         onUnloadModel = onUnloadModel,
                         onOpenDownloadCenter = onOpenDownloadCenter
+                    )
+
+                    AiWebsearchToggleBar(
+                        enableWebSearch = uiState.enableWebSearch,
+                        onToggle = onToggleWebSearch
                     )
 
                     val pageText = activeConversation?.pageContextText
