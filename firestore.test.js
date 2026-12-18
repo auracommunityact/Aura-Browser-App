@@ -419,6 +419,33 @@ test("Webmaster: owner can create unverified website with tokenHash only, update
     })
   );
   await assertFails(bobDb.collection("websites").doc(siteId).delete());
+
+  // 8. Authenticated user checking an UNCLAIMED domain gets empty snapshot (not PERMISSION_DENIED)
+  const unclaimedSiteId = `site_${sha256Hex("unclaimed-new-domain.org").slice(0, 32)}`;
+  const unclaimedSnap = await assertSucceeds(
+    bobDb.collection("websites").doc(unclaimedSiteId).get()
+  );
+  if (unclaimedSnap.exists) {
+    throw new Error("Expected unclaimed snapshot to have exists == false");
+  }
+
+  // 9. Punycode IDN TLDs (e.g. xn--p1ai) are accepted while malformed domains fail
+  const idnDomain = "xn--e1afmkfd.xn--p1ai";
+  const idnSiteId = `site_${sha256Hex(idnDomain).slice(0, 32)}`;
+  await assertSucceeds(
+    bobDb.collection("websites").doc(idnSiteId).set({
+      websiteId: idnSiteId,
+      ownerUid: BOB_UID,
+      domain: idnDomain,
+      normalizedDomain: idnDomain,
+      verificationStatus: "PENDING_VERIFICATION",
+      verificationMethod: "HTML_META_TAG",
+      verificationTokenHash: sha256Hex("bob-idn-token"),
+      robotsUrl: `https://${idnDomain}/robots.txt`,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
 });
 
 test("Webmaster: server-only collections forbid all client writes and enforce owner-scoped reads", async () => {

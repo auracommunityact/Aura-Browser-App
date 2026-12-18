@@ -8,6 +8,7 @@ import com.example.veyrasearch.model.CrawlLogItem
 import com.example.veyrasearch.model.IndexedPageItem
 import com.example.veyrasearch.model.RemovalRequestItem
 import com.example.veyrasearch.model.SubmittedWebsiteRecord
+import com.example.veyrasearch.model.WebmasterErrorCode
 import com.example.veyrasearch.model.WebmasterSitemapItem
 import com.example.veyrasearch.model.WebmasterVerificationMethod
 import com.example.veyrasearch.model.WebmasterVerificationStatus
@@ -64,6 +65,38 @@ class SharedPrefsWebmasterTokenVault(
     }
 }
 
+class WebmasterRegistrationException(
+    val code: WebmasterErrorCode,
+    override val message: String,
+    cause: Throwable? = null
+) : IllegalStateException(message, cause)
+
+sealed interface WebmasterRegistrationOutcome {
+    data class Created(
+        val website: SubmittedWebsiteRecord,
+        val message: String
+    ) : WebmasterRegistrationOutcome
+
+    data class AlreadyVerifiedByYou(
+        val website: SubmittedWebsiteRecord,
+        val code: WebmasterErrorCode = WebmasterErrorCode.DOMAIN_ALREADY_VERIFIED_BY_YOU,
+        val message: String
+    ) : WebmasterRegistrationOutcome
+
+    data class PendingVerificationExists(
+        val website: SubmittedWebsiteRecord,
+        val code: WebmasterErrorCode = WebmasterErrorCode.PENDING_VERIFICATION_EXISTS,
+        val tokenRegenerated: Boolean,
+        val message: String
+    ) : WebmasterRegistrationOutcome
+
+    data class Failure(
+        val code: WebmasterErrorCode,
+        val message: String,
+        val cause: Throwable? = null
+    ) : WebmasterRegistrationOutcome
+}
+
 interface CloudWebmasterDataSource {
     val isBackendWorkerConfigured: Boolean
     fun observeWebsites(uid: String): Flow<List<SubmittedWebsiteRecord>>
@@ -73,6 +106,35 @@ interface CloudWebmasterDataSource {
     fun observeCrawlJobs(uid: String): Flow<List<CrawlJobItem>>
     fun observeCrawlLogs(uid: String): Flow<List<CrawlLogItem>>
     fun observeRemovalRequests(uid: String): Flow<List<RemovalRequestItem>>
+
+    suspend fun registerWebsite(
+        domainInput: String,
+        method: WebmasterVerificationMethod
+    ): WebmasterRegistrationOutcome {
+        return submitWebsite(domainInput, method).fold(
+            onSuccess = { site ->
+                if (site.isVerified) {
+                    WebmasterRegistrationOutcome.AlreadyVerifiedByYou(
+                        website = site,
+                        message = "You already own and verified ${site.domain}."
+                    )
+                } else {
+                    WebmasterRegistrationOutcome.Created(
+                        website = site,
+                        message = "Website ${site.domain} saved (Pending verification). Place the token below and tap Verify."
+                    )
+                }
+            },
+            onFailure = { err ->
+                val regEx = err as? WebmasterRegistrationException
+                WebmasterRegistrationOutcome.Failure(
+                    code = regEx?.code ?: WebmasterErrorCode.REGISTRATION_FAILED,
+                    message = err.message ?: "Unable to submit website.",
+                    cause = err
+                )
+            }
+        )
+    }
 
     suspend fun submitWebsite(
         domainInput: String,
@@ -174,43 +236,47 @@ class FirestoreWebmasterRepository(
                     FirestoreWebsiteDoc::class.java,
                     DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                 ).map { doc ->
-                    val status = WebmasterVerificationStatus.fromRaw(doc.verificationStatus)
-                    val method = WebmasterVerificationMethod.fromRaw(doc.verificationMethod)
-                    val localToken = tokenVault.getToken(uid, doc.websiteId).orEmpty()
-                    val resolvedStatusSummary = when (status) {
-                        WebmasterVerificationStatus.VERIFIED -> "Verified"
-                        WebmasterVerificationStatus.VERIFICATION_FAILED ->
-                            doc.verificationFailureReason?.takeIf { it.isNotBlank() }
-                                ?: "Verification failed"
-                        WebmasterVerificationStatus.PENDING_VERIFICATION -> "Pending verification"
-                    }
-                    SubmittedWebsiteRecord(
-                        id = doc.websiteId,
-                        domain = doc.domain.ifBlank { doc.normalizedDomain },
-                        verificationToken = localToken,
-                        selectedMethod = method,
-                        isVerified = status == WebmasterVerificationStatus.VERIFIED,
-                        backendStatus = resolvedStatusSummary,
-                        sitemapUrl = doc.sitemapUrl,
-                        robotsStatus = doc.robotsStatus?.takeIf { it.isNotBlank() }
-                            ?: "Not fetched yet (${doc.robotsUrl})",
-                        indexedPagesCount = null,
-                        crawlHistoryNote = doc.sitemapDiscoveryStatus ?: "No crawl jobs recorded yet",
-                        ownerUid = doc.ownerUid,
-                        verificationStatus = status,
-                        verificationTokenHash = doc.verificationTokenHash,
-                        robotsUrl = doc.robotsUrl,
-                        crawlDelaySeconds = doc.crawlDelaySeconds?.toInt(),
-                        sitemapDiscoveryStatus = doc.sitemapDiscoveryStatus ?: "Not submitted",
-                        verificationFailureReason = doc.verificationFailureReason,
-                        createdAtEpochMs = doc.createdAt?.toDate()?.time,
-                        verifiedAtEpochMs = doc.verifiedAt?.toDate()?.time,
-                        lastCrawledAtEpochMs = doc.lastCrawledAt?.toDate()?.time,
-                        hasLocalRawToken = localToken.isNotBlank()
-                    )
+                    doc.toSubmittedWebsiteRecord(uid)
                 }.sortedByDescending { it.createdAtEpochMs ?: 0L }
             }
             .wrapFirestoreFlowErrors(uid, path)
+    }
+
+    private fun FirestoreWebsiteDoc.toSubmittedWebsiteRecord(uid: String): SubmittedWebsiteRecord {
+        val status = WebmasterVerificationStatus.fromRaw(verificationStatus)
+        val method = WebmasterVerificationMethod.fromRaw(verificationMethod)
+        val localToken = tokenVault.getToken(uid, websiteId).orEmpty()
+        val resolvedStatusSummary = when (status) {
+            WebmasterVerificationStatus.VERIFIED -> "Verified"
+            WebmasterVerificationStatus.VERIFICATION_FAILED ->
+                verificationFailureReason?.takeIf { it.isNotBlank() }
+                    ?: "Verification failed"
+            WebmasterVerificationStatus.PENDING_VERIFICATION -> "Pending verification"
+        }
+        return SubmittedWebsiteRecord(
+            id = websiteId,
+            domain = domain.ifBlank { normalizedDomain },
+            verificationToken = localToken,
+            selectedMethod = method,
+            isVerified = status == WebmasterVerificationStatus.VERIFIED,
+            backendStatus = resolvedStatusSummary,
+            sitemapUrl = sitemapUrl,
+            robotsStatus = robotsStatus?.takeIf { it.isNotBlank() }
+                ?: "Not fetched yet ($robotsUrl)",
+            indexedPagesCount = null,
+            crawlHistoryNote = sitemapDiscoveryStatus ?: "No crawl jobs recorded yet",
+            ownerUid = ownerUid,
+            verificationStatus = status,
+            verificationTokenHash = verificationTokenHash,
+            robotsUrl = robotsUrl,
+            crawlDelaySeconds = crawlDelaySeconds?.toInt(),
+            sitemapDiscoveryStatus = sitemapDiscoveryStatus ?: "Not submitted",
+            verificationFailureReason = verificationFailureReason,
+            createdAtEpochMs = createdAt?.toDate()?.time,
+            verifiedAtEpochMs = verifiedAt?.toDate()?.time,
+            lastCrawledAtEpochMs = lastCrawledAt?.toDate()?.time,
+            hasLocalRawToken = localToken.isNotBlank()
+        )
     }
 
     override fun observeVerifications(uid: String): Flow<List<WebsiteVerificationLogItem>> {
@@ -366,81 +432,434 @@ class FirestoreWebmasterRepository(
             .wrapFirestoreFlowErrors(uid, path)
     }
 
+    override suspend fun registerWebsite(
+        domainInput: String,
+        method: WebmasterVerificationMethod
+    ): WebmasterRegistrationOutcome {
+        val currentUser = auth.currentUser
+        val uid = currentUser?.uid?.takeIf { it.isNotBlank() }
+            ?: return WebmasterRegistrationOutcome.Failure(
+                code = WebmasterErrorCode.AUTH_REQUIRED,
+                message = "Sign in with Firebase Auth before registering a website domain."
+            )
+
+        val normalizedDomain = WebmasterDomainNormalizer.normalizeDomain(domainInput)
+            ?: return WebmasterRegistrationOutcome.Failure(
+                code = WebmasterErrorCode.INVALID_DOMAIN,
+                message = "Enter a valid public domain such as example.org or docs.example.org (IPs and localhost are blocked)."
+            )
+
+        val websiteId = WebmasterDomainNormalizer.deterministicWebsiteId(normalizedDomain)
+        val localRawToken = tokenVault.getToken(uid, websiteId)
+        val localTokenHash = localRawToken?.let { WebmasterTokenCrypto.sha256Hex(it) }
+        val freshRawToken = WebmasterTokenCrypto.generateVerificationToken()
+        val freshTokenHash = WebmasterTokenCrypto.sha256Hex(freshRawToken)
+
+        if (backendClient.isConfigured) {
+            val idToken = runCatching { requireIdToken() }.getOrElse { err ->
+                if (err is CancellationException) throw err
+                return WebmasterRegistrationOutcome.Failure(
+                    code = WebmasterErrorCode.AUTH_REQUIRED,
+                    message = "Your Firebase Auth session could not be verified. Sign in again and retry.",
+                    cause = err
+                )
+            }
+
+            when (
+                val res = backendClient.registerWebsite(
+                    firebaseIdToken = idToken,
+                    normalizedDomain = normalizedDomain,
+                    method = method,
+                    verificationTokenHash = freshTokenHash,
+                    existingTokenHash = localTokenHash,
+                    regenerateToken = false
+                )
+            ) {
+                is WebmasterBackendResult.Success -> {
+                    val data = res.data
+                    val w = data.website
+                    val resolvedId = w.websiteId.ifBlank { websiteId }
+                    val status = WebmasterVerificationStatus.fromRaw(w.verificationStatus)
+                    val resolvedMethod = WebmasterVerificationMethod.fromRaw(w.verificationMethod)
+                    val effectiveToken = when {
+                        !data.generatedVerificationToken.isNullOrBlank() -> {
+                            tokenVault.saveToken(uid, resolvedId, data.generatedVerificationToken)
+                            data.generatedVerificationToken
+                        }
+                        data.tokenRotated -> {
+                            tokenVault.saveToken(uid, resolvedId, freshRawToken)
+                            freshRawToken
+                        }
+                        else -> localRawToken.orEmpty()
+                    }
+                    val record = SubmittedWebsiteRecord(
+                        id = resolvedId,
+                        domain = w.domain.ifBlank { normalizedDomain },
+                        verificationToken = effectiveToken,
+                        selectedMethod = resolvedMethod,
+                        isVerified = status == WebmasterVerificationStatus.VERIFIED,
+                        backendStatus = when (status) {
+                            WebmasterVerificationStatus.VERIFIED -> "Verified"
+                            WebmasterVerificationStatus.VERIFICATION_FAILED ->
+                                w.verificationFailureReason ?: "Verification failed"
+                            WebmasterVerificationStatus.PENDING_VERIFICATION -> "Pending verification"
+                        },
+                        sitemapUrl = w.sitemapUrl,
+                        robotsStatus = w.robotsStatus ?: "Not fetched yet (${w.robotsUrl})",
+                        crawlHistoryNote = w.sitemapDiscoveryStatus ?: "No crawl jobs recorded yet",
+                        ownerUid = uid,
+                        verificationStatus = status,
+                        robotsUrl = w.robotsUrl,
+                        crawlDelaySeconds = w.crawlDelaySeconds,
+                        sitemapDiscoveryStatus = w.sitemapDiscoveryStatus ?: "Not submitted",
+                        verificationFailureReason = w.verificationFailureReason,
+                        hasLocalRawToken = effectiveToken.isNotBlank()
+                    )
+                    return when (WebmasterErrorCode.fromRaw(data.code)) {
+                        WebmasterErrorCode.DOMAIN_ALREADY_VERIFIED_BY_YOU ->
+                            WebmasterRegistrationOutcome.AlreadyVerifiedByYou(
+                                website = record,
+                                message = data.message
+                            )
+                        WebmasterErrorCode.PENDING_VERIFICATION_EXISTS ->
+                            WebmasterRegistrationOutcome.PendingVerificationExists(
+                                website = record,
+                                tokenRegenerated = data.tokenRotated,
+                                message = data.message
+                            )
+                        else ->
+                            WebmasterRegistrationOutcome.Created(
+                                website = record,
+                                message = data.message
+                            )
+                    }
+                }
+
+                is WebmasterBackendResult.Failure -> {
+                    val mappedCode = WebmasterErrorCode.fromRaw(res.errorCode) ?: when (res.httpCode) {
+                        401 -> WebmasterErrorCode.AUTH_REQUIRED
+                        403 -> WebmasterErrorCode.PERMISSION_DENIED
+                        409 -> WebmasterErrorCode.DOMAIN_ALREADY_CLAIMED
+                        400 -> WebmasterErrorCode.INVALID_DOMAIN
+                        else -> WebmasterErrorCode.REGISTRATION_FAILED
+                    }
+                    return WebmasterRegistrationOutcome.Failure(
+                        code = mappedCode,
+                        message = res.message
+                    )
+                }
+
+                is WebmasterBackendResult.WorkerNotConfigured -> {
+                    // Fall through to direct Firestore registration
+                }
+            }
+        }
+
+        return registerWebsiteDirectFirestore(
+            uid = uid,
+            normalizedDomain = normalizedDomain,
+            websiteId = websiteId,
+            method = method,
+            freshRawToken = freshRawToken,
+            freshTokenHash = freshTokenHash
+        )
+    }
+
     override suspend fun submitWebsite(
         domainInput: String,
         method: WebmasterVerificationMethod
     ): Result<SubmittedWebsiteRecord> {
-        var docPath = "websites"
-        return try {
-            val uid = requireUid()
-            val normalizedDomain = WebmasterDomainNormalizer.normalizeDomain(domainInput)
-                ?: return Result.failure(
-                    IllegalArgumentException(
-                        "Enter a valid public domain such as example.org or docs.example.org (IPs and localhost are blocked)."
-                    )
-                )
-            val websiteId = WebmasterDomainNormalizer.deterministicWebsiteId(normalizedDomain)
-            docPath = "websites/$websiteId"
-            val docRef = db.collection("websites").document(websiteId)
+        return when (val outcome = registerWebsite(domainInput, method)) {
+            is WebmasterRegistrationOutcome.Created -> Result.success(outcome.website)
+            is WebmasterRegistrationOutcome.AlreadyVerifiedByYou -> Result.success(outcome.website)
+            is WebmasterRegistrationOutcome.PendingVerificationExists -> Result.success(outcome.website)
+            is WebmasterRegistrationOutcome.Failure -> Result.failure(
+                WebmasterRegistrationException(outcome.code, outcome.message, outcome.cause)
+            )
+        }
+    }
 
-            // Check duplicate ownership for the current owner (another owner's doc triggers PERMISSION_DENIED on get/update)
-            val existingSnap = runCatching { docRef.get().await() }.getOrNull()
-            if (existingSnap != null && existingSnap.exists()) {
-                return Result.failure(
-                    IllegalStateException("This domain ($normalizedDomain) is already registered in your Webmaster Console.")
+    private suspend fun registerWebsiteDirectFirestore(
+        uid: String,
+        normalizedDomain: String,
+        websiteId: String,
+        method: WebmasterVerificationMethod,
+        freshRawToken: String,
+        freshTokenHash: String
+    ): WebmasterRegistrationOutcome {
+        val docPath = "websites/$websiteId"
+        val docRef = db.collection("websites").document(websiteId)
+
+        // 1. Check caller's own websites collection first (single-field index, matches security rules).
+        val ownQueryResult = runCatching {
+            db.collection("websites")
+                .whereEqualTo("ownerUid", uid)
+                .get()
+                .await()
+        }
+        ownQueryResult.exceptionOrNull()?.let { err ->
+            if (err is CancellationException) throw err
+        }
+
+        val ownMatchedDoc = ownQueryResult.getOrNull()?.documents
+            ?.firstOrNull { snap ->
+                snap.id == websiteId ||
+                    snap.getString("normalizedDomain").equals(normalizedDomain, ignoreCase = true)
+            }
+            ?.toObject(FirestoreWebsiteDoc::class.java)
+
+        if (ownMatchedDoc != null) {
+            return continueOwnWebsiteRegistration(
+                uid = uid,
+                existingDoc = ownMatchedDoc,
+                method = method,
+                freshRawToken = freshRawToken,
+                freshTokenHash = freshTokenHash
+            )
+        }
+
+        // 2. Check deterministic websiteId directly to detect another-owner claim vs unclaimed doc.
+        val existingDocResult = runCatching { docRef.get().await() }
+        if (existingDocResult.isFailure) {
+            val err = existingDocResult.exceptionOrNull()!!
+            if (err is CancellationException) throw err
+            return mapDirectFirestoreFailure(
+                exception = err,
+                operationType = FirestoreOperationType.GET,
+                docPath = docPath,
+                normalizedDomain = normalizedDomain,
+                callerCanListOwnWebsites = ownQueryResult.isSuccess
+            )
+        }
+
+        val existingSnap = existingDocResult.getOrThrow()
+        if (existingSnap.exists()) {
+            val parsed = existingSnap.toObject(FirestoreWebsiteDoc::class.java)
+            if (parsed != null && parsed.ownerUid == uid) {
+                return continueOwnWebsiteRegistration(
+                    uid = uid,
+                    existingDoc = parsed,
+                    method = method,
+                    freshRawToken = freshRawToken,
+                    freshTokenHash = freshTokenHash
+                )
+            }
+            return WebmasterRegistrationOutcome.Failure(
+                code = WebmasterErrorCode.DOMAIN_ALREADY_CLAIMED,
+                message = "$normalizedDomain is already claimed by another owner."
+            )
+        }
+
+        // 3. Create atomically via Firestore transaction to guard against concurrent duplicates.
+        val robotsUrl = "https://$normalizedDomain/robots.txt"
+        val payload = mapOf(
+            "websiteId" to websiteId,
+            "ownerUid" to uid,
+            "domain" to normalizedDomain,
+            "normalizedDomain" to normalizedDomain,
+            "verificationStatus" to WebmasterVerificationStatus.PENDING_VERIFICATION.firestoreValue,
+            "verificationMethod" to method.name,
+            "verificationTokenHash" to freshTokenHash,
+            "robotsUrl" to robotsUrl,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
+        return try {
+            val existingWinner = db.runTransaction<FirestoreWebsiteDoc?> { transaction ->
+                val snap = transaction.get(docRef)
+                if (snap.exists()) {
+                    snap.toObject(FirestoreWebsiteDoc::class.java)
+                } else {
+                    transaction.set(docRef, payload)
+                    null
+                }
+            }.await()
+
+            if (existingWinner != null) {
+                if (existingWinner.ownerUid == uid) {
+                    return continueOwnWebsiteRegistration(
+                        uid = uid,
+                        existingDoc = existingWinner,
+                        method = method,
+                        freshRawToken = freshRawToken,
+                        freshTokenHash = freshTokenHash
+                    )
+                }
+                return WebmasterRegistrationOutcome.Failure(
+                    code = WebmasterErrorCode.DOMAIN_ALREADY_CLAIMED,
+                    message = "$normalizedDomain is already claimed by another owner."
                 )
             }
 
-            val rawToken = WebmasterTokenCrypto.generateVerificationToken()
-            val tokenHash = WebmasterTokenCrypto.sha256Hex(rawToken)
-            val robotsUrl = "https://$normalizedDomain/robots.txt"
-
-            val payload = mapOf(
-                "websiteId" to websiteId,
-                "ownerUid" to uid,
-                "domain" to normalizedDomain,
-                "normalizedDomain" to normalizedDomain,
-                "verificationStatus" to WebmasterVerificationStatus.PENDING_VERIFICATION.firestoreValue,
-                "verificationMethod" to method.name,
-                "verificationTokenHash" to tokenHash,
-                "robotsUrl" to robotsUrl,
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-
-            docRef.set(payload).await()
-            tokenVault.saveToken(uid, websiteId, rawToken)
-
-            Result.success(
-                SubmittedWebsiteRecord(
+            tokenVault.saveToken(uid, websiteId, freshRawToken)
+            WebmasterRegistrationOutcome.Created(
+                website = SubmittedWebsiteRecord(
                     id = websiteId,
                     domain = normalizedDomain,
-                    verificationToken = rawToken,
+                    verificationToken = freshRawToken,
                     selectedMethod = method,
                     isVerified = false,
                     backendStatus = "Pending verification",
                     robotsStatus = "Not fetched yet ($robotsUrl)",
                     ownerUid = uid,
                     verificationStatus = WebmasterVerificationStatus.PENDING_VERIFICATION,
-                    verificationTokenHash = tokenHash,
+                    verificationTokenHash = freshTokenHash,
                     robotsUrl = robotsUrl,
                     hasLocalRawToken = true
-                )
+                ),
+                message = "Website $normalizedDomain saved (Pending verification). Place the token below and tap Verify."
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, FirestoreOperationType.CREATE, docPath)
-            val firestoreEx = generateSequence<Throwable>(e) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            val friendly = if (firestoreEx?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
-                IllegalStateException(
-                    "This domain may already be claimed by another owner or you lack permission to register it.",
-                    e
+            // Re-check caller's own websites on race condition in case same user submitted twice concurrently
+            val raceOwnDoc = runCatching {
+                db.collection("websites")
+                    .whereEqualTo("ownerUid", uid)
+                    .get()
+                    .await()
+                    .documents
+                    .firstOrNull { it.id == websiteId }
+                    ?.toObject(FirestoreWebsiteDoc::class.java)
+            }.getOrNull()
+            if (raceOwnDoc != null) {
+                return continueOwnWebsiteRegistration(
+                    uid = uid,
+                    existingDoc = raceOwnDoc,
+                    method = method,
+                    freshRawToken = freshRawToken,
+                    freshTokenHash = freshTokenHash
                 )
-            } else e
-            Result.failure(friendly)
+            }
+            mapDirectFirestoreFailure(
+                exception = e,
+                operationType = FirestoreOperationType.CREATE,
+                docPath = docPath,
+                normalizedDomain = normalizedDomain,
+                callerCanListOwnWebsites = ownQueryResult.isSuccess
+            )
+        }
+    }
+
+    private suspend fun continueOwnWebsiteRegistration(
+        uid: String,
+        existingDoc: FirestoreWebsiteDoc,
+        method: WebmasterVerificationMethod,
+        freshRawToken: String,
+        freshTokenHash: String
+    ): WebmasterRegistrationOutcome {
+        val status = WebmasterVerificationStatus.fromRaw(existingDoc.verificationStatus)
+        val record = existingDoc.toSubmittedWebsiteRecord(uid)
+        if (status == WebmasterVerificationStatus.VERIFIED) {
+            return WebmasterRegistrationOutcome.AlreadyVerifiedByYou(
+                website = record,
+                message = "You already own and verified ${record.domain}."
+            )
+        }
+
+        val existingRawToken = tokenVault.getToken(uid, existingDoc.websiteId)
+        val hasMatchingLocalToken = !existingRawToken.isNullOrBlank() &&
+            WebmasterTokenCrypto.matchesTokenHash(existingRawToken, existingDoc.verificationTokenHash)
+
+        if (hasMatchingLocalToken) {
+            val resolvedRecord = if (method != record.selectedMethod) {
+                runCatching {
+                    db.collection("websites").document(existingDoc.websiteId).update(
+                        mapOf(
+                            "verificationMethod" to method.name,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+                record.copy(selectedMethod = method)
+            } else {
+                record
+            }
+            return WebmasterRegistrationOutcome.PendingVerificationExists(
+                website = resolvedRecord,
+                tokenRegenerated = false,
+                message = "Continuing existing pending verification for ${resolvedRecord.domain}."
+            )
+        }
+
+        // Local device lacks matching plaintext token (e.g., new device/reinstall); rotate hash safely
+        return try {
+            db.collection("websites").document(existingDoc.websiteId).update(
+                mapOf(
+                    "verificationMethod" to method.name,
+                    "verificationTokenHash" to freshTokenHash,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            tokenVault.saveToken(uid, existingDoc.websiteId, freshRawToken)
+            WebmasterRegistrationOutcome.PendingVerificationExists(
+                website = record.copy(
+                    verificationToken = freshRawToken,
+                    verificationTokenHash = freshTokenHash,
+                    selectedMethod = method,
+                    hasLocalRawToken = true
+                ),
+                tokenRegenerated = true,
+                message = "Continuing pending verification for ${record.domain} with a refreshed verification token."
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, FirestoreOperationType.UPDATE, "websites/${existingDoc.websiteId}")
+            WebmasterRegistrationOutcome.PendingVerificationExists(
+                website = record,
+                tokenRegenerated = false,
+                message = "Continuing pending verification for ${record.domain}. Tap Regenerate Token if needed."
+            )
+        }
+    }
+
+    private fun mapDirectFirestoreFailure(
+        exception: Throwable,
+        operationType: FirestoreOperationType,
+        docPath: String,
+        normalizedDomain: String,
+        callerCanListOwnWebsites: Boolean
+    ): WebmasterRegistrationOutcome.Failure {
+        handleFirestoreError(exception, operationType, docPath)
+        val firestoreEx = generateSequence<Throwable>(exception) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        return when (firestoreEx?.code) {
+            FirebaseFirestoreException.Code.UNAUTHENTICATED -> WebmasterRegistrationOutcome.Failure(
+                code = WebmasterErrorCode.AUTH_REQUIRED,
+                message = "Sign in with Firebase Auth before registering a domain.",
+                cause = exception
+            )
+            FirebaseFirestoreException.Code.PERMISSION_DENIED -> {
+                if (auth.currentUser == null) {
+                    WebmasterRegistrationOutcome.Failure(
+                        code = WebmasterErrorCode.AUTH_REQUIRED,
+                        message = "Sign in with Firebase Auth before registering a domain.",
+                        cause = exception
+                    )
+                } else if (callerCanListOwnWebsites) {
+                    WebmasterRegistrationOutcome.Failure(
+                        code = WebmasterErrorCode.DOMAIN_ALREADY_CLAIMED,
+                        message = "$normalizedDomain is already claimed by another owner.",
+                        cause = exception
+                    )
+                } else {
+                    WebmasterRegistrationOutcome.Failure(
+                        code = WebmasterErrorCode.PERMISSION_DENIED,
+                        message = "Permission denied while registering $normalizedDomain. Check your account sign-in and Firestore rules.",
+                        cause = exception
+                    )
+                }
+            }
+            else -> WebmasterRegistrationOutcome.Failure(
+                code = WebmasterErrorCode.REGISTRATION_FAILED,
+                message = firestoreEx?.message?.takeIf { it.isNotBlank() }
+                    ?: exception.message?.takeIf { it.isNotBlank() }
+                    ?: "Unable to complete website registration right now.",
+                cause = exception
+            )
         }
     }
 

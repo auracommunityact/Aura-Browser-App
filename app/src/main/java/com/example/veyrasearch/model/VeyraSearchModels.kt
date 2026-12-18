@@ -134,6 +134,23 @@ enum class WebmasterVerificationStatus(
     }
 }
 
+enum class WebmasterErrorCode {
+    DOMAIN_ALREADY_VERIFIED_BY_YOU,
+    DOMAIN_ALREADY_CLAIMED,
+    PENDING_VERIFICATION_EXISTS,
+    INVALID_DOMAIN,
+    AUTH_REQUIRED,
+    PERMISSION_DENIED,
+    REGISTRATION_FAILED;
+
+    companion object {
+        fun fromRaw(raw: String?): WebmasterErrorCode? {
+            if (raw.isNullOrBlank()) return null
+            return entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) }
+        }
+    }
+}
+
 @Immutable
 data class SubmittedWebsiteRecord(
     val id: String,
@@ -292,6 +309,7 @@ data class VeyraSearchUiState(
     val isUrlInspecting: Boolean = false,
     val isSubmittingRemoval: Boolean = false,
     val webmasterError: String? = null,
+    val webmasterRegistrationCode: WebmasterErrorCode? = null,
     val webmasterActionBanner: String? = null,
     val submittedSites: List<SubmittedWebsiteRecord> = emptyList(),
     val selectedSiteId: String? = null,

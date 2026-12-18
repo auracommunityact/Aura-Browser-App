@@ -11,6 +11,7 @@ import com.example.veyrasearch.data.VeyraWebmasterRepository
 import com.example.veyrasearch.data.WebmasterActionOutcome
 import com.example.veyrasearch.data.WebmasterBackendResult
 import com.example.veyrasearch.data.WebmasterDomainNormalizer
+import com.example.veyrasearch.data.WebmasterRegistrationOutcome
 import com.example.veyrasearch.model.SavedSearchEntry
 import com.example.veyrasearch.model.SubmittedWebsiteRecord
 import com.example.veyrasearch.model.VeyraSafeSearchLevel
@@ -21,6 +22,7 @@ import com.example.veyrasearch.model.VeyraSearchTab
 import com.example.veyrasearch.model.VeyraSearchUiState
 import com.example.veyrasearch.model.VeyraSortOrder
 import com.example.veyrasearch.model.VeyraTimeRange
+import com.example.veyrasearch.model.WebmasterErrorCode
 import com.example.veyrasearch.model.WebmasterVerificationMethod
 import com.example.veyrasearch.model.WebmasterVerificationStatus
 import kotlinx.coroutines.CancellationException
@@ -414,26 +416,45 @@ class VeyraSearchViewModel(
         _uiState.update {
             it.copy(
                 webmasterAddFormVisible = visible,
-                webmasterDomainError = null
+                webmasterDomainError = null,
+                webmasterRegistrationCode = null
             )
         }
     }
 
     fun updateWebmasterDomainInput(domain: String) {
-        _uiState.update { it.copy(webmasterDomainInput = domain, webmasterDomainError = null) }
+        _uiState.update {
+            it.copy(
+                webmasterDomainInput = domain,
+                webmasterDomainError = null,
+                webmasterRegistrationCode = null
+            )
+        }
     }
 
     fun dismissWebmasterBanner() {
-        _uiState.update { it.copy(webmasterActionBanner = null, webmasterError = null) }
+        _uiState.update {
+            it.copy(
+                webmasterActionBanner = null,
+                webmasterError = null,
+                webmasterRegistrationCode = null
+            )
+        }
     }
 
     fun submitWebsiteDraft(method: WebmasterVerificationMethod = WebmasterVerificationMethod.HTML_META_TAG) {
-        val raw = _uiState.value.webmasterDomainInput
+        val currentState = _uiState.value
+        val raw = currentState.webmasterDomainInput
         val cloudRepo = cloudWebmasterRepository
         if (cloudRepo == null) {
             when (val outcome = webmasterRepository.createDraftWebsite(raw, method)) {
                 is WebmasterActionOutcome.ValidationError -> {
-                    _uiState.update { it.copy(webmasterDomainError = outcome.message) }
+                    _uiState.update {
+                        it.copy(
+                            webmasterDomainError = outcome.message,
+                            webmasterRegistrationCode = WebmasterErrorCode.INVALID_DOMAIN
+                        )
+                    }
                 }
 
                 is WebmasterActionOutcome.DraftSaved -> {
@@ -444,6 +465,7 @@ class VeyraSearchViewModel(
                             webmasterAddFormVisible = false,
                             webmasterDomainInput = "",
                             webmasterDomainError = null,
+                            webmasterRegistrationCode = null,
                             submittedSites = deduplicated,
                             selectedSiteId = outcome.site.id,
                             sitemapInput = "https://${outcome.site.domain}/sitemap.xml",
@@ -459,18 +481,30 @@ class VeyraSearchViewModel(
             return
         }
 
-        if (_uiState.value.webmasterAuthenticatedUid.isNullOrBlank()) {
+        if (currentState.isWebmasterSubmitting) return
+
+        if (currentState.webmasterAuthenticatedUid.isNullOrBlank()) {
             _uiState.update {
-                it.copy(webmasterDomainError = "Sign in on the Profile tab first to submit a website to Cloud Firestore.")
+                it.copy(
+                    webmasterDomainError = "Sign in on the Profile tab first to submit a website to Cloud Firestore.",
+                    webmasterRegistrationCode = WebmasterErrorCode.AUTH_REQUIRED
+                )
             }
             return
         }
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isWebmasterSubmitting = true, webmasterDomainError = null, webmasterError = null) }
-            val result = cloudRepo.submitWebsite(raw, method)
-            result.fold(
-                onSuccess = { site ->
+            _uiState.update {
+                it.copy(
+                    isWebmasterSubmitting = true,
+                    webmasterDomainError = null,
+                    webmasterError = null,
+                    webmasterRegistrationCode = null
+                )
+            }
+            when (val outcome = cloudRepo.registerWebsite(raw, method)) {
+                is WebmasterRegistrationOutcome.Created -> {
+                    val site = outcome.website
                     _uiState.update { current ->
                         val merged = listOf(site) + current.submittedSites.filterNot { it.id == site.id }
                         current.copy(
@@ -478,22 +512,61 @@ class VeyraSearchViewModel(
                             webmasterAddFormVisible = false,
                             webmasterDomainInput = "",
                             webmasterDomainError = null,
+                            webmasterRegistrationCode = null,
                             submittedSites = merged,
                             selectedSiteId = site.id,
-                            sitemapInput = "https://${site.domain}/sitemap.xml",
-                            webmasterActionBanner = "Website ${site.domain} saved (Pending verification). Place the token below and tap Verify."
-                        )
-                    }
-                },
-                onFailure = { err ->
-                    _uiState.update {
-                        it.copy(
-                            isWebmasterSubmitting = false,
-                            webmasterDomainError = err.message ?: "Unable to submit website."
+                            sitemapInput = site.sitemapUrl ?: "https://${site.domain}/sitemap.xml",
+                            webmasterActionBanner = outcome.message
                         )
                     }
                 }
-            )
+
+                is WebmasterRegistrationOutcome.AlreadyVerifiedByYou -> {
+                    val site = outcome.website
+                    _uiState.update { current ->
+                        val merged = listOf(site) + current.submittedSites.filterNot { it.id == site.id }
+                        current.copy(
+                            isWebmasterSubmitting = false,
+                            webmasterAddFormVisible = false,
+                            webmasterDomainInput = "",
+                            webmasterDomainError = null,
+                            webmasterRegistrationCode = outcome.code,
+                            submittedSites = merged,
+                            selectedSiteId = site.id,
+                            sitemapInput = site.sitemapUrl ?: "https://${site.domain}/sitemap.xml",
+                            webmasterActionBanner = outcome.message
+                        )
+                    }
+                }
+
+                is WebmasterRegistrationOutcome.PendingVerificationExists -> {
+                    val site = outcome.website
+                    _uiState.update { current ->
+                        val merged = listOf(site) + current.submittedSites.filterNot { it.id == site.id }
+                        current.copy(
+                            isWebmasterSubmitting = false,
+                            webmasterAddFormVisible = false,
+                            webmasterDomainInput = "",
+                            webmasterDomainError = null,
+                            webmasterRegistrationCode = outcome.code,
+                            submittedSites = merged,
+                            selectedSiteId = site.id,
+                            sitemapInput = site.sitemapUrl ?: "https://${site.domain}/sitemap.xml",
+                            webmasterActionBanner = outcome.message
+                        )
+                    }
+                }
+
+                is WebmasterRegistrationOutcome.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            isWebmasterSubmitting = false,
+                            webmasterDomainError = outcome.message,
+                            webmasterRegistrationCode = outcome.code
+                        )
+                    }
+                }
+            }
         }
     }
 

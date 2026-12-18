@@ -28,7 +28,12 @@ object WebmasterDomainNormalizer {
         if (scheme != "http" && scheme != "https") return null
         if (!parsedUri.userInfo.isNullOrBlank()) return null
 
-        val rawHost = parsedUri.host?.trim()?.trimEnd('.') ?: return null
+        val rawHost = (
+            parsedUri.host
+                ?: parsedUri.rawAuthority
+                    ?.takeIf { it.isNotBlank() && !it.contains('@') && !it.contains('[') && !it.contains(']') }
+                    ?.substringBefore(':')
+            )?.trim()?.trimEnd('.') ?: return null
         if (rawHost.isBlank()) return null
 
         val asciiHost = runCatching {
@@ -57,8 +62,10 @@ object WebmasterDomainNormalizer {
         return asciiHost
     }
 
-    fun deterministicWebsiteId(normalizedDomain: String): String {
-        val hash = WebmasterTokenCrypto.sha256Hex("veyra-site:$normalizedDomain")
+    fun deterministicWebsiteId(domainInput: String): String {
+        val canonical = normalizeDomain(domainInput)
+            ?: domainInput.trim().trimEnd('.').lowercase(Locale.ROOT).removePrefix("www.")
+        val hash = WebmasterTokenCrypto.sha256Hex("veyra-site:$canonical")
         return "site_${hash.take(32)}"
     }
 

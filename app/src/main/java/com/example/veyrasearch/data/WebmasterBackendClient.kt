@@ -15,8 +15,35 @@ import org.json.JSONObject
 sealed interface WebmasterBackendResult<out T> {
     data class Success<T>(val data: T) : WebmasterBackendResult<T>
     data class WorkerNotConfigured(val message: String) : WebmasterBackendResult<Nothing>
-    data class Failure(val httpCode: Int, val message: String) : WebmasterBackendResult<Nothing>
+    data class Failure(
+        val httpCode: Int,
+        val message: String,
+        val errorCode: String? = null
+    ) : WebmasterBackendResult<Nothing>
 }
+
+data class RegisterWebsiteServerWebsite(
+    val websiteId: String,
+    val domain: String,
+    val normalizedDomain: String,
+    val verificationStatus: String,
+    val verificationMethod: String,
+    val robotsUrl: String,
+    val sitemapUrl: String?,
+    val robotsStatus: String?,
+    val crawlDelaySeconds: Int?,
+    val sitemapDiscoveryStatus: String?,
+    val verificationFailureReason: String?
+)
+
+data class RegisterWebsiteServerResponse(
+    val code: String,
+    val existing: Boolean,
+    val tokenRotated: Boolean,
+    val generatedVerificationToken: String?,
+    val message: String,
+    val website: RegisterWebsiteServerWebsite
+)
 
 data class VerifyWebsiteServerResponse(
     val verified: Boolean,
@@ -59,6 +86,55 @@ class WebmasterBackendClient(
     val isConfigured: Boolean
         get() = resolvedBaseUrl.isNotEmpty() &&
             UrlSecurityValidator.isSafeUrl(resolvedBaseUrl, allowLocalhostForTesting)
+
+    suspend fun registerWebsite(
+        firebaseIdToken: String,
+        normalizedDomain: String,
+        method: WebmasterVerificationMethod,
+        verificationTokenHash: String,
+        existingTokenHash: String? = null,
+        regenerateToken: Boolean = false
+    ): WebmasterBackendResult<RegisterWebsiteServerResponse> = postAuthenticated(
+        endpoint = "/v1/webmaster/register",
+        firebaseIdToken = firebaseIdToken,
+        payload = JSONObject().apply {
+            put("domain", normalizedDomain)
+            put("verificationMethod", method.name)
+            put("verificationTokenHash", verificationTokenHash)
+            if (!existingTokenHash.isNullOrBlank()) {
+                put("existingTokenHash", existingTokenHash)
+            }
+            if (regenerateToken) {
+                put("regenerateToken", true)
+            }
+        }
+    ) { json ->
+        val siteObj = json.optJSONObject("website") ?: JSONObject()
+        val domainVal = siteObj.optString("normalizedDomain", normalizedDomain).ifBlank { normalizedDomain }
+        RegisterWebsiteServerResponse(
+            code = json.optString("code", "REGISTERED"),
+            existing = json.optBoolean("existing", false),
+            tokenRotated = json.optBoolean("tokenRotated", false),
+            generatedVerificationToken = json.optString("generatedVerificationToken").takeIf { it.isNotBlank() },
+            message = json.optString("message").takeIf { it.isNotBlank() }
+                ?: "Website $domainVal registered.",
+            website = RegisterWebsiteServerWebsite(
+                websiteId = siteObj.optString("websiteId"),
+                domain = siteObj.optString("domain", domainVal).ifBlank { domainVal },
+                normalizedDomain = domainVal,
+                verificationStatus = siteObj.optString("verificationStatus", "PENDING_VERIFICATION"),
+                verificationMethod = siteObj.optString("verificationMethod", method.name),
+                robotsUrl = siteObj.optString("robotsUrl", "https://$domainVal/robots.txt"),
+                sitemapUrl = siteObj.optString("sitemapUrl").takeIf { it.isNotBlank() && it != "null" },
+                robotsStatus = siteObj.optString("robotsStatus").takeIf { it.isNotBlank() && it != "null" },
+                crawlDelaySeconds = if (siteObj.has("crawlDelaySeconds") && !siteObj.isNull("crawlDelaySeconds")) {
+                    siteObj.optInt("crawlDelaySeconds")
+                } else null,
+                sitemapDiscoveryStatus = siteObj.optString("sitemapDiscoveryStatus").takeIf { it.isNotBlank() && it != "null" },
+                verificationFailureReason = siteObj.optString("verificationFailureReason").takeIf { it.isNotBlank() && it != "null" }
+            )
+        )
+    }
 
     suspend fun verifyWebsite(
         firebaseIdToken: String,
@@ -189,7 +265,8 @@ class WebmasterBackendClient(
                 if (!response.isSuccessful) {
                     val serverMsg = json?.optString("error")?.takeIf { it.isNotBlank() }
                         ?: "Verification service returned HTTP ${response.code}."
-                    return@use WebmasterBackendResult.Failure(response.code, serverMsg)
+                    val serverCode = json?.optString("code")?.takeIf { it.isNotBlank() }
+                    return@use WebmasterBackendResult.Failure(response.code, serverMsg, errorCode = serverCode)
                 }
                 if (json == null) {
                     return@use WebmasterBackendResult.Failure(502, "Malformed JSON response from Webmaster backend.")

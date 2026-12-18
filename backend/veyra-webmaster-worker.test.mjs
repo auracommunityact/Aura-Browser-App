@@ -12,6 +12,7 @@ import {
   verifyHtmlMetaTag,
   verifyDnsTxtAnswers,
   handleVerifyWebsite,
+  handleRegisterWebsite,
   handleDiscoverSitemaps,
   handleRequestCrawlOrInspect,
   extractHtmlContent,
@@ -32,6 +33,16 @@ function createMemoryFirestore(initial = {}) {
     async getDoc(col, id) {
       return store[col]?.get(id) || null;
     },
+    async createDocIfAbsent(col, id, data) {
+      if (!store[col]) store[col] = new Map();
+      if (store[col].has(id)) {
+        const err = new Error(`Document ${col}/${id} already exists.`);
+        err.code = "ALREADY_EXISTS";
+        throw err;
+      }
+      store[col].set(id, { ...data });
+      return store[col].get(id);
+    },
     async setDoc(col, id, data) {
       if (!store[col]) store[col] = new Map();
       store[col].set(id, { ...data });
@@ -49,8 +60,10 @@ function createMemoryFirestore(initial = {}) {
 
 const aliceAuth = async () => ({ uid: "alice_1", email: "alice@example.org", emailVerified: true });
 
-test("domain normalization rejects localhost, IP literals, schemes with spaces, and strips www", () => {
+test("domain normalization rejects localhost, IP literals, schemes with spaces, trailing dots, and strips www", () => {
   assert.equal(normalizeDomain("https://www.Docs.Example.ORG/path?a=1"), "docs.example.org");
+  assert.equal(normalizeDomain("HTTPS://www.Example.org./foo?x=1#frag"), "example.org");
+  assert.equal(normalizeDomain("example.org.."), "example.org");
   assert.equal(normalizeDomain("example.org"), "example.org");
   assert.equal(normalizeDomain("localhost"), null);
   assert.equal(normalizeDomain("127.0.0.1"), null);
@@ -367,4 +380,359 @@ test("extractHtmlContent extracts title, description, canonical, headings, body 
   assert.deepEqual(extracted.h1, ["Independent Search"]);
   assert.equal(extracted.noindex, false);
   assert.equal(extracted.wordCount > 0, true);
+});
+
+const bobAuth = async () => ({ uid: "bob_2", email: "bob@example.org", emailVerified: true });
+
+test("registerWebsite: new registration ignores spoofed ownerUid, handles www normalization, and stores hashed token only", async () => {
+  const db = createMemoryFirestore();
+  const tokHash = await sha256Hex("veyra-verify-client-secret-token");
+
+  const res = await handleRegisterWebsite(
+    new Request("https://worker.test/v1/webmaster/register", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer alice-token",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        domain: "HTTPS://WWW.Example.ORG./docs?q=1#top",
+        ownerUid: "spoofed_other_uid",
+        verificationMethod: "DNS_TXT",
+        verificationTokenHash: tokHash,
+      }),
+    }),
+    {},
+    { authVerifier: aliceAuth, firestore: db }
+  );
+
+  assert.equal(res.status, 201);
+  const body = await res.json();
+  assert.equal(body.code, "REGISTERED");
+  assert.equal(body.existing, false);
+  assert.equal(body.website.normalizedDomain, "example.org");
+  assert.equal(body.website.verificationMethod, "DNS_TXT");
+  assert.equal(body.website.ownerUid, undefined); // Never trust or echo internal ownerUid
+
+  const stored = [...db.store.websites.values()][0];
+  assert.equal(stored.ownerUid, "alice_1"); // Always uses verified Firebase UID
+  assert.equal(stored.verificationTokenHash, tokHash);
+});
+
+test("registerWebsite: same user registering domain twice or continuing pending with www/non-www preserves & rotates safely", async () => {
+  const db = createMemoryFirestore();
+  const tokHash1 = await sha256Hex("veyra-verify-first-token-123456");
+  const tokHash2 = await sha256Hex("veyra-verify-second-token-789012");
+
+  // 1. Initial registration
+  const first = await handleRegisterWebsite(
+    new Request("https://worker.test/v1/webmaster/register", {
+      method: "POST",
+      headers: { Authorization: "Bearer alice-token", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        domain: "example.org",
+        verificationMethod: "HTML_META_TAG",
+        verificationTokenHash: tokHash1,
+      }),
+    }),
+    {},
+    { authVerifier: aliceAuth, firestore: db }
+  );
+  assert.equal(first.status, 201);
+
+  // 2. Registering same domain via www.example.org with matching existingTokenHash continues without rotation
+  const second = await handleRegisterWebsite(
+    new Request("https://worker.test/v1/webmaster/register", {
+      method: "POST",
+      headers: { Authorization: "Bearer alice-token", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        domain: "www.example.org",
+        verificationMethod: "HTML_META_TAG",
+        existingTokenHash: tokHash1,
+        verificationTokenHash: tokHash2,
+      }),
+    }),
+    {},
+    { authVerifier: aliceAuth, firestore: db }
+  );
+  assert.equal(second.status, 200);
+  const secondJson = await second.json();
+  assert.equal(secondJson.code, "PENDING_VERIFICATION_EXISTS");
+  assert.equal(secondJson.existing, true);
+  assert.equal(secondJson.tokenRotated, false);
+  const storedAfterSecond = [...db.store.websites.values()][0];
+  assert.equal(storedAfterSecond.verificationTokenHash, tokHash1);
+
+  // 3. Continuing pending on a new device without local token (no existingTokenHash) safely rotates hash
+  const third = await handleRegisterWebsite(
+    new Request("https://worker.test/v1/webmaster/register", {
+      method: "POST",
+      headers: { Authorization: "Bearer alice-token", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        domain: "https://example.org/",
+        verificationMethod: "HTML_FILE",
+        verificationTokenHash: tokHash2,
+      }),
+    }),
+    {},
+    { authVerifier: aliceAuth, firestore: db }
+  );
+  assert.equal(third.status, 200);
+  const thirdJson = await third.json();
+  assert.equal(thirdJson.code, "PENDING_VERIFICATION_EXISTS");
+  assert.equal(thirdJson.tokenRotated, true);
+  assert.equal(thirdJson.website.verificationMethod, "HTML_FILE");
+  const storedAfterThird = [...db.store.websites.values()][0];
+  assert.equal(storedAfterThird.verificationTokenHash, tokHash2);
+});
+
+test("registerWebsite: same user registering an already verified domain returns DOMAIN_ALREADY_VERIFIED_BY_YOU without modification", async () => {
+  const siteId = `site_${(await sha256Hex("veyra-site:verified.org")).slice(0, 32)}`;
+  const existingHash = await sha256Hex("veyra-verify-existing-verified");
+  const db = createMemoryFirestore({
+    websites: {
+      [siteId]: {
+        websiteId: siteId,
+        ownerUid: "alice_1",
+        domain: "verified.org",
+        normalizedDomain: "verified.org",
+        verificationStatus: "VERIFIED",
+        verificationMethod: "DNS_TXT",
+        verificationTokenHash: existingHash,
+        robotsUrl: "https://verified.org/robots.txt",
+        verifiedAt: "2026-12-10T00:00:00.000Z",
+      },
+    },
+  });
+
+  const res = await handleRegisterWebsite(
+    new Request("https://worker.test/v1/webmaster/register", {
+      method: "POST",
+      headers: { Authorization: "Bearer alice-token", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        domain: "www.verified.org",
+        verificationMethod: "HTML_META_TAG",
+        verificationTokenHash: await sha256Hex("should-not-overwrite"),
+      }),
+    }),
+    {},
+    { authVerifier: aliceAuth, firestore: db }
+  );
+
+  assert.equal(res.status, 200);
+  const json = await res.json();
+  assert.equal(json.code, "DOMAIN_ALREADY_VERIFIED_BY_YOU");
+  assert.equal(json.existing, true);
+  assert.equal(json.tokenRotated, false);
+  assert.equal(json.website.verificationStatus, "VERIFIED");
+  assert.equal(db.store.websites.get(siteId).verificationTokenHash, existingHash);
+});
+
+test("registerWebsite: another user registering a claimed domain returns 409 DOMAIN_ALREADY_CLAIMED without leaking ownerUid or tokenHash", async () => {
+  const siteId = `site_${(await sha256Hex("veyra-site:claimed.org")).slice(0, 32)}`;
+  const db = createMemoryFirestore({
+    websites: {
+      [siteId]: {
+        websiteId: siteId,
+        ownerUid: "alice_secret_uid_999",
+        domain: "claimed.org",
+        normalizedDomain: "claimed.org",
+        verificationStatus: "VERIFIED",
+        verificationMethod: "HTML_FILE",
+        verificationTokenHash: await sha256Hex("alice-secret-token"),
+        robotsUrl: "https://claimed.org/robots.txt",
+      },
+    },
+  });
+
+  const res = await handleRegisterWebsite(
+    new Request("https://worker.test/v1/webmaster/register", {
+      method: "POST",
+      headers: { Authorization: "Bearer bob-token", "Content-Type": "application/json" },
+      body: JSON.stringify({ domain: "https://www.claimed.org/" }),
+    }),
+    {},
+    { authVerifier: bobAuth, firestore: db }
+  );
+
+  assert.equal(res.status, 409);
+  const rawText = await res.text();
+  assert.equal(rawText.includes("alice_secret_uid_999"), false);
+  assert.equal(rawText.includes("verificationTokenHash"), false);
+  const json = JSON.parse(rawText);
+  assert.equal(json.code, "DOMAIN_ALREADY_CLAIMED");
+  assert.equal(json.website, undefined);
+  // Original owner record remains untouched
+  assert.equal(db.store.websites.get(siteId).ownerUid, "alice_secret_uid_999");
+});
+
+test("registerWebsite: missing or invalid Firebase auth returns 401 AUTH_REQUIRED and invalid domain returns 400 INVALID_DOMAIN", async () => {
+  const db = createMemoryFirestore();
+
+  // Missing Authorization header
+  const missingAuthRes = await handleRegisterWebsite(
+    new Request("https://worker.test/v1/webmaster/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ domain: "example.org" }),
+    }),
+    {},
+    { firestore: db }
+  );
+  assert.equal(missingAuthRes.status, 401);
+  assert.equal((await missingAuthRes.json()).code, "AUTH_REQUIRED");
+
+  // Invalid/rejected token
+  const invalidAuthRes = await handleRegisterWebsite(
+    new Request("https://worker.test/v1/webmaster/register", {
+      method: "POST",
+      headers: { Authorization: "Bearer bad.jwt.token", "Content-Type": "application/json" },
+      body: JSON.stringify({ domain: "example.org" }),
+    }),
+    {},
+    { authVerifier: async () => null, firestore: db }
+  );
+  assert.equal(invalidAuthRes.status, 401);
+  assert.equal((await invalidAuthRes.json()).code, "AUTH_REQUIRED");
+
+  // Invalid domain
+  const invalidDomainRes = await handleRegisterWebsite(
+    new Request("https://worker.test/v1/webmaster/register", {
+      method: "POST",
+      headers: { Authorization: "Bearer alice-token", "Content-Type": "application/json" },
+      body: JSON.stringify({ domain: "127.0.0.1" }),
+    }),
+    {},
+    { authVerifier: aliceAuth, firestore: db }
+  );
+  assert.equal(invalidDomainRes.status, 400);
+  assert.equal((await invalidDomainRes.json()).code, "INVALID_DOMAIN");
+});
+
+test("registerWebsite: concurrent duplicate registration attempts safely resolve same-owner continuation and cross-owner claim", async () => {
+  const db = createMemoryFirestore();
+  // Simulate race where getDoc initially returns null for both callers before createDocIfAbsent runs
+  let gateResolve;
+  const raceGate = new Promise((r) => { gateResolve = r; });
+  let getCalls = 0;
+  const racingDb = {
+    async getDoc(col, id) {
+      getCalls++;
+      if (getCalls <= 2) {
+        if (getCalls === 2) gateResolve();
+        await raceGate;
+        return null;
+      }
+      return db.getDoc(col, id);
+    },
+    createDocIfAbsent: (...args) => db.createDocIfAbsent(...args),
+    patchDoc: (...args) => db.patchDoc(...args),
+  };
+
+  // Same user submits twice concurrently
+  const tokHash = await sha256Hex("veyra-verify-race-token-123456");
+  const [r1, r2] = await Promise.all([
+    handleRegisterWebsite(
+      new Request("https://worker.test/v1/webmaster/register", {
+        method: "POST",
+        headers: { Authorization: "Bearer alice-token", "Content-Type": "application/json" },
+        body: JSON.stringify({ domain: "race-same.org", verificationTokenHash: tokHash }),
+      }),
+      {},
+      { authVerifier: aliceAuth, firestore: racingDb }
+    ),
+    handleRegisterWebsite(
+      new Request("https://worker.test/v1/webmaster/register", {
+        method: "POST",
+        headers: { Authorization: "Bearer alice-token", "Content-Type": "application/json" },
+        body: JSON.stringify({ domain: "www.race-same.org", existingTokenHash: tokHash, verificationTokenHash: tokHash }),
+      }),
+      {},
+      { authVerifier: aliceAuth, firestore: racingDb }
+    ),
+  ]);
+  const j1 = await r1.json();
+  const j2 = await r2.json();
+  assert.deepEqual([j1.code, j2.code].sort(), ["PENDING_VERIFICATION_EXISTS", "REGISTERED"]);
+  assert.equal(db.store.websites.size, 1);
+
+  // Two different users race on an unclaimed domain: only one wins, the other gets DOMAIN_ALREADY_CLAIMED
+  const crossDb = createMemoryFirestore();
+  let crossGateResolve;
+  const crossGate = new Promise((r) => { crossGateResolve = r; });
+  let crossGetCalls = 0;
+  const crossRacingDb = {
+    async getDoc(col, id) {
+      crossGetCalls++;
+      if (crossGetCalls <= 2) {
+        if (crossGetCalls === 2) crossGateResolve();
+        await crossGate;
+        return null;
+      }
+      return crossDb.getDoc(col, id);
+    },
+    createDocIfAbsent: (...args) => crossDb.createDocIfAbsent(...args),
+    patchDoc: (...args) => crossDb.patchDoc(...args),
+  };
+
+  const [aRes, bRes] = await Promise.all([
+    handleRegisterWebsite(
+      new Request("https://worker.test/v1/webmaster/register", {
+        method: "POST",
+        headers: { Authorization: "Bearer alice-token", "Content-Type": "application/json" },
+        body: JSON.stringify({ domain: "race-cross.org" }),
+      }),
+      {},
+      { authVerifier: aliceAuth, firestore: crossRacingDb }
+    ),
+    handleRegisterWebsite(
+      new Request("https://worker.test/v1/webmaster/register", {
+        method: "POST",
+        headers: { Authorization: "Bearer bob-token", "Content-Type": "application/json" },
+        body: JSON.stringify({ domain: "race-cross.org" }),
+      }),
+      {},
+      { authVerifier: bobAuth, firestore: crossRacingDb }
+    ),
+  ]);
+  const [aJson, bJson] = await Promise.all([aRes.json(), bRes.json()]);
+  assert.deepEqual([aJson.code, bJson.code].sort(), ["DOMAIN_ALREADY_CLAIMED", "REGISTERED"]);
+});
+
+test("registerWebsite: upstream Firestore 403 and 500 map to PERMISSION_DENIED and REGISTRATION_FAILED", async () => {
+  const forbiddenDb = {
+    async getDoc() {
+      const err = new Error("Forbidden");
+      err.httpStatus = 403;
+      throw err;
+    },
+  };
+  const r403 = await handleRegisterWebsite(
+    new Request("https://worker.test/v1/webmaster/register", {
+      method: "POST",
+      headers: { Authorization: "Bearer alice-token", "Content-Type": "application/json" },
+      body: JSON.stringify({ domain: "example.org" }),
+    }),
+    {},
+    { authVerifier: aliceAuth, firestore: forbiddenDb }
+  );
+  assert.equal(r403.status, 403);
+  assert.equal((await r403.json()).code, "PERMISSION_DENIED");
+
+  const brokenDb = {
+    async getDoc() {
+      throw new Error("Connection reset");
+    },
+  };
+  const r500 = await handleRegisterWebsite(
+    new Request("https://worker.test/v1/webmaster/register", {
+      method: "POST",
+      headers: { Authorization: "Bearer alice-token", "Content-Type": "application/json" },
+      body: JSON.stringify({ domain: "example.org" }),
+    }),
+    {},
+    { authVerifier: aliceAuth, firestore: brokenDb }
+  );
+  assert.equal(r500.status, 500);
+  assert.equal((await r500.json()).code, "REGISTRATION_FAILED");
 });

@@ -97,9 +97,9 @@ export function normalizeDomain(rawInput) {
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
   if (parsed.username || parsed.password) return null;
-  let host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+  let host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
   if (host.startsWith("www.")) host = host.slice(4);
-  if (!host || host.length < 3 || host.length > 253) return null;
+  if (!host || host.length < 3 || host.length > 253 || host.includes("..")) return null;
   if (host === "localhost" || host.endsWith(".local") || host.endsWith(".internal")) return null;
   if (isIpAddressLiteral(host)) return null;
   if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(host)) {
@@ -110,8 +110,9 @@ export function normalizeDomain(rawInput) {
   return host;
 }
 
-export async function deterministicWebsiteId(normalizedDomain) {
-  const hash = await sha256Hex(`veyra-site:${normalizedDomain}`);
+export async function deterministicWebsiteId(domainInput) {
+  const canonical = normalizeDomain(domainInput) || String(domainInput || "").trim().replace(/\.+$/, "").toLowerCase().replace(/^www\./, "");
+  const hash = await sha256Hex(`veyra-site:${canonical}`);
   return `site_${hash.slice(0, 32)}`;
 }
 
@@ -841,6 +842,44 @@ export function createFirestoreRestClient(env, fetchImpl = fetch) {
       if (res.status === 404) return null;
       if (!res.ok) {
         throw new Error(`Firestore GET ${collection}/${docId} failed (${res.status}).`);
+      }
+      return decodeFirestoreDocument(await res.json());
+    },
+
+    async createDocIfAbsent(collection, docId, data) {
+      const token = await getGoogleAccessToken(env, fetchImpl);
+      const fields = {};
+      for (const [k, v] of Object.entries(data)) {
+        fields[k] = encodeFirestoreValue(v);
+      }
+      const res = await fetchImpl(
+        `${baseDocUrl}/${collection}/${encodeURIComponent(docId)}?currentDocument.exists=false`,
+        {
+          method: "PATCH",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ fields }),
+        }
+      );
+      if (res.status === 409) {
+        const err = new Error(`Document ${collection}/${docId} already exists.`);
+        err.code = "ALREADY_EXISTS";
+        throw err;
+      }
+      if (!res.ok) {
+        const text = await res.text();
+        if (text.includes("ALREADY_EXISTS") || text.includes("FAILED_PRECONDITION")) {
+          const err = new Error(`Document ${collection}/${docId} already exists.`);
+          err.code = "ALREADY_EXISTS";
+          throw err;
+        }
+        const err = new Error(
+          `Firestore CREATE ${collection}/${docId} failed (${res.status}): ${text.slice(0, 200)}`
+        );
+        err.httpStatus = res.status;
+        throw err;
       }
       return decodeFirestoreDocument(await res.json());
     },
@@ -1665,6 +1704,292 @@ export async function handleIndexStats(request, env) {
   });
 }
 
+function generateServerVerificationToken() {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return `veyra-verify-${toHex(bytes)}`;
+}
+
+function isValidSha256HexString(value) {
+  return typeof value === "string" && /^[a-f0-9]{64}$/i.test(value.trim());
+}
+
+function toSafeOwnerWebsiteRecord(doc) {
+  const normalizedDomain = doc.normalizedDomain || doc.domain || "";
+  return {
+    websiteId: doc.websiteId || "",
+    domain: doc.domain || normalizedDomain,
+    normalizedDomain,
+    verificationStatus: doc.verificationStatus || "PENDING_VERIFICATION",
+    verificationMethod: doc.verificationMethod || "HTML_META_TAG",
+    robotsUrl: doc.robotsUrl || (normalizedDomain ? `https://${normalizedDomain}/robots.txt` : ""),
+    sitemapUrl: doc.sitemapUrl || null,
+    robotsStatus: doc.robotsStatus || null,
+    crawlDelaySeconds: doc.crawlDelaySeconds ?? null,
+    sitemapDiscoveryStatus: doc.sitemapDiscoveryStatus || null,
+    verificationFailureReason: doc.verificationFailureReason || null,
+    createdAt: doc.createdAt || null,
+    verifiedAt: doc.verifiedAt || null,
+    lastCrawledAt: doc.lastCrawledAt || null,
+  };
+}
+
+export async function handleRegisterWebsite(
+  request,
+  env,
+  {
+    authVerifier = verifyFirebaseIdToken,
+    firestore = null,
+    fetchImpl = fetch,
+  } = {}
+) {
+  const authHeader = request.headers.get("Authorization") || "";
+  if (!authHeader.startsWith("Bearer ") && authVerifier === verifyFirebaseIdToken) {
+    return jsonResponse(
+      {
+        ok: false,
+        code: "AUTH_REQUIRED",
+        error: "Sign in with Firebase Auth before registering a website domain.",
+      },
+      401
+    );
+  }
+
+  const user = await authVerifier(request, env);
+  if (!user?.uid) {
+    return jsonResponse(
+      {
+        ok: false,
+        code: "AUTH_REQUIRED",
+        error: "Your Firebase authentication session is missing or expired. Sign in and retry.",
+      },
+      401
+    );
+  }
+
+  const body = await request.json().catch(() => null);
+  const rawDomain = typeof body?.domain === "string" ? body.domain : "";
+  const normalizedDomain = normalizeDomain(rawDomain);
+  if (!normalizedDomain) {
+    return jsonResponse(
+      {
+        ok: false,
+        code: "INVALID_DOMAIN",
+        error:
+          "Enter a valid public domain such as example.org or docs.example.org (IP addresses and local hosts are blocked).",
+      },
+      400
+    );
+  }
+
+  const requestedMethod = String(body?.verificationMethod || "HTML_META_TAG").trim().toUpperCase();
+  if (!["HTML_FILE", "HTML_META_TAG", "DNS_TXT"].includes(requestedMethod)) {
+    return jsonResponse(
+      {
+        ok: false,
+        code: "INVALID_DOMAIN",
+        error: "Invalid verification method. Choose HTML_FILE, HTML_META_TAG, or DNS_TXT.",
+      },
+      400
+    );
+  }
+
+  const regenerateRequested = Boolean(body?.regenerateToken);
+  const suppliedTokenHash = isValidSha256HexString(body?.verificationTokenHash)
+    ? body.verificationTokenHash.trim().toLowerCase()
+    : null;
+  const existingLocalTokenHash = isValidSha256HexString(body?.existingTokenHash)
+    ? body.existingTokenHash.trim().toLowerCase()
+    : null;
+
+  const websiteId = await deterministicWebsiteId(normalizedDomain);
+  const db = firestore || createFirestoreRestClient(env, fetchImpl);
+
+  const buildPendingResponse = async (existingDoc) => {
+    const now = new Date();
+    const hashesMatch =
+      existingLocalTokenHash &&
+      timingSafeEqualHex(existingLocalTokenHash, existingDoc.verificationTokenHash || "");
+    const shouldRotateToken =
+      regenerateRequested || (!hashesMatch && suppliedTokenHash !== null);
+    const shouldUpdateMethod =
+      Boolean(body?.verificationMethod) &&
+      requestedMethod !== existingDoc.verificationMethod;
+
+    let tokenHashToStore = existingDoc.verificationTokenHash;
+    let generatedToken = null;
+    let tokenRotated = false;
+
+    if (shouldRotateToken) {
+      if (suppliedTokenHash) {
+        tokenHashToStore = suppliedTokenHash;
+      } else {
+        generatedToken = generateServerVerificationToken();
+        tokenHashToStore = await sha256Hex(generatedToken);
+      }
+      tokenRotated = !timingSafeEqualHex(tokenHashToStore, existingDoc.verificationTokenHash || "");
+    }
+
+    let finalDoc = existingDoc;
+    if (tokenRotated || shouldUpdateMethod || existingDoc.verificationStatus === "VERIFICATION_FAILED") {
+      finalDoc = await db.patchDoc("websites", websiteId, {
+        verificationMethod: shouldUpdateMethod ? requestedMethod : existingDoc.verificationMethod,
+        verificationTokenHash: tokenHashToStore,
+        verificationStatus: "PENDING_VERIFICATION",
+        verificationFailureReason: null,
+        updatedAt: now,
+      });
+    }
+
+    const payload = {
+      ok: true,
+      code: "PENDING_VERIFICATION_EXISTS",
+      existing: true,
+      tokenRotated,
+      message: tokenRotated
+        ? `Continuing pending verification for ${normalizedDomain} with a refreshed verification token.`
+        : `Continuing existing pending verification for ${normalizedDomain}.`,
+      website: toSafeOwnerWebsiteRecord(finalDoc),
+    };
+    if (generatedToken) {
+      payload.generatedVerificationToken = generatedToken;
+    }
+    return jsonResponse(payload, 200);
+  };
+
+  try {
+    const existingDoc = await db.getDoc("websites", websiteId);
+    if (existingDoc) {
+      if (existingDoc.ownerUid !== user.uid) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "DOMAIN_ALREADY_CLAIMED",
+            normalizedDomain,
+            error:
+              existingDoc.verificationStatus === "VERIFIED"
+                ? `${normalizedDomain} is already verified and claimed by another owner.`
+                : `${normalizedDomain} is already registered or pending verification by another owner.`,
+          },
+          409
+        );
+      }
+      if (existingDoc.verificationStatus === "VERIFIED") {
+        return jsonResponse(
+          {
+            ok: true,
+            code: "DOMAIN_ALREADY_VERIFIED_BY_YOU",
+            existing: true,
+            tokenRotated: false,
+            message: `You already own and verified ${normalizedDomain}.`,
+            website: toSafeOwnerWebsiteRecord(existingDoc),
+          },
+          200
+        );
+      }
+      return await buildPendingResponse(existingDoc);
+    }
+
+    let generatedToken = null;
+    let tokenHash = suppliedTokenHash;
+    if (!tokenHash) {
+      generatedToken = generateServerVerificationToken();
+      tokenHash = await sha256Hex(generatedToken);
+    }
+
+    const now = new Date();
+    const robotsUrl = `https://${normalizedDomain}/robots.txt`;
+    const newDoc = {
+      websiteId,
+      ownerUid: user.uid,
+      domain: normalizedDomain,
+      normalizedDomain,
+      verificationStatus: "PENDING_VERIFICATION",
+      verificationMethod: requestedMethod,
+      verificationTokenHash: tokenHash,
+      robotsUrl,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    try {
+      const created = await db.createDocIfAbsent("websites", websiteId, newDoc);
+      const responsePayload = {
+        ok: true,
+        code: "REGISTERED",
+        existing: false,
+        tokenRotated: true,
+        message: `Website ${normalizedDomain} registered for ownership verification.`,
+        website: toSafeOwnerWebsiteRecord(created || newDoc),
+      };
+      if (generatedToken) {
+        responsePayload.generatedVerificationToken = generatedToken;
+      }
+      return jsonResponse(responsePayload, 201);
+    } catch (createErr) {
+      if (createErr?.code !== "ALREADY_EXISTS") {
+        throw createErr;
+      }
+      // Concurrent request race: re-read winning document and classify safely without overwriting
+      const racedDoc = await db.getDoc("websites", websiteId);
+      if (!racedDoc) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "REGISTRATION_FAILED",
+            error: "Concurrent registration conflict occurred. Please retry.",
+          },
+          409
+        );
+      }
+      if (racedDoc.ownerUid !== user.uid) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "DOMAIN_ALREADY_CLAIMED",
+            normalizedDomain,
+            error: `${normalizedDomain} was just claimed by another owner.`,
+          },
+          409
+        );
+      }
+      if (racedDoc.verificationStatus === "VERIFIED") {
+        return jsonResponse(
+          {
+            ok: true,
+            code: "DOMAIN_ALREADY_VERIFIED_BY_YOU",
+            existing: true,
+            tokenRotated: false,
+            message: `You already own and verified ${normalizedDomain}.`,
+            website: toSafeOwnerWebsiteRecord(racedDoc),
+          },
+          200
+        );
+      }
+      return await buildPendingResponse(racedDoc);
+    }
+  } catch (err) {
+    if (err?.httpStatus === 403) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "PERMISSION_DENIED",
+          error: "Permission denied while registering website property.",
+        },
+        403
+      );
+    }
+    return jsonResponse(
+      {
+        ok: false,
+        code: "REGISTRATION_FAILED",
+        error: "Unable to complete website registration right now. Please try again.",
+      },
+      500
+    );
+  }
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -1686,6 +2011,9 @@ export default {
     }
     if (method === "GET" && path === "/v1/index/stats") {
       return handleIndexStats(request, env);
+    }
+    if (method === "POST" && path === "/v1/webmaster/register") {
+      return handleRegisterWebsite(request, env);
     }
     if (method === "POST" && path === "/v1/webmaster/verify") {
       return handleVerifyWebsite(request, env);

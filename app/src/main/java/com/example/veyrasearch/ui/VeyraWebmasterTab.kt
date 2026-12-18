@@ -308,7 +308,13 @@ fun VeyraWebmasterTab(
                                 enabled = !uiState.isWebmasterSubmitting,
                                 isError = uiState.webmasterDomainError != null,
                                 supportingText = uiState.webmasterDomainError?.let { err ->
-                                    { Text(err, color = MaterialTheme.colorScheme.error) }
+                                    {
+                                        Text(
+                                            text = err,
+                                            color = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.testTag("veyra_webmaster_domain_error")
+                                        )
+                                    }
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()

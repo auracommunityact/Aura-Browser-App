@@ -34,7 +34,7 @@ service cloud.firestore {
       return val is string &&
              val.size() >= 3 &&
              val.size() <= 253 &&
-             val.matches('^[a-z0-9][a-z0-9.\\-]*\\.[a-z]{2,63}$');
+             val.matches('^[a-z0-9][a-z0-9.\\-]*(\\.[a-z]{2,63}|\\.xn--[a-z0-9]{2,59})$');
     }
 
     function isValidHttpUrl(val) {
@@ -177,7 +177,7 @@ service cloud.firestore {
 
     // VEYRA Webmaster Console — Website Properties
     match /websites/{websiteId} {
-      allow get: if isSignedIn() && isValidId(websiteId) && existing().ownerUid == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(websiteId) && (resource == null || existing().ownerUid == request.auth.uid);
       allow list: if isSignedIn() && existing().ownerUid == request.auth.uid;
 
       // Client may create a strictly unverified website property holding ONLY verificationTokenHash.
