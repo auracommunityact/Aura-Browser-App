@@ -337,17 +337,35 @@ class FaviconManager(
 
         val origin = FaviconDomainKey.buildOrigin(siteUrl)
         if (origin != null) {
-            // 2. Try website HTML <link rel="apple-touch-icon"|"icon"> tags (bounded 64KB head scan)
-            val htmlResponse = fetcher.fetchBytes(origin, maxBytes = HTML_HEAD_MAX_BYTES)
-            if (htmlResponse != null && htmlResponse.contentType.contains("text/html", ignoreCase = true)) {
-                val headText = runCatching { String(htmlResponse.body, Charsets.UTF_8) }.getOrEmpty()
+            // 2. Try website HTML <link rel="icon"> then <link rel="apple-touch-icon"> tags (bounded 64KB head scan)
+            var foundHtmlIcon = false
+            val originHtml = fetcher.fetchBytes(origin, maxBytes = HTML_HEAD_MAX_BYTES)
+            if (originHtml != null && originHtml.contentType.contains("text/html", ignoreCase = true)) {
+                val headText = runCatching { String(originHtml.body, Charsets.UTF_8) }.getOrEmpty()
                 val htmlCandidates = FaviconDomainKey.extractFaviconCandidatesFromHtml(
                     htmlHead = headText,
-                    baseUrl = htmlResponse.finalUrl
+                    baseUrl = originHtml.finalUrl
                 )
                 for (candidate in htmlCandidates.take(3)) {
+                    foundHtmlIcon = true
                     downloadAndCacheImage(domainKey, candidate, FaviconSource.SITE_HTML)?.let {
                         return it
+                    }
+                }
+            }
+
+            if (!foundHtmlIcon && !siteUrl.trimEnd('/').equals(origin.trimEnd('/'), ignoreCase = true)) {
+                val pageHtml = fetcher.fetchBytes(siteUrl, maxBytes = HTML_HEAD_MAX_BYTES)
+                if (pageHtml != null && pageHtml.contentType.contains("text/html", ignoreCase = true)) {
+                    val pageHeadText = runCatching { String(pageHtml.body, Charsets.UTF_8) }.getOrEmpty()
+                    val pageCandidates = FaviconDomainKey.extractFaviconCandidatesFromHtml(
+                        htmlHead = pageHeadText,
+                        baseUrl = pageHtml.finalUrl
+                    )
+                    for (candidate in pageCandidates.take(3)) {
+                        downloadAndCacheImage(domainKey, candidate, FaviconSource.SITE_HTML)?.let {
+                            return it
+                        }
                     }
                 }
             }

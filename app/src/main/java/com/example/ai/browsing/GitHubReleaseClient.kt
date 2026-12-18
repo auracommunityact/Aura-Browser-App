@@ -125,7 +125,14 @@ class GitHubReleaseClient(
                     title = "${target.owner}/${target.repo} • ${primary.releaseName.ifBlank { primary.tagName }}",
                     url = primary.htmlUrl.ifBlank { target.originalUrl },
                     domain = "github.com",
-                    snippet = summary
+                    snippet = summary,
+                    publisherName = "GitHub",
+                    description = primary.body
+                        .lineSequence()
+                        .map { it.trim() }
+                        .firstOrNull { it.isNotBlank() }
+                        ?.take(160)
+                        ?: "${primary.uploadedAssets.size} release asset(s) • ${primary.tagName}"
                 )
                 GitHubReleaseFetchOutcome.Success(
                     releases = releases,

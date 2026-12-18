@@ -221,12 +221,16 @@ class AiOrchestrator(
             }
         }.trim()
 
+        val realHost = extractHost(snapshot.url)
         return WebSourceCitation(
             id = "",
-            title = snapshot.title.ifBlank { snapshot.siteName },
+            title = snapshot.title.ifBlank { snapshot.siteName.ifBlank { realHost } },
             url = snapshot.url,
-            domain = snapshot.siteName.ifBlank { extractHost(snapshot.url) },
-            snippet = richSnippet
+            domain = realHost.ifBlank { snapshot.siteName },
+            snippet = richSnippet,
+            publisherName = snapshot.siteName.ifBlank { realHost },
+            faviconUrl = snapshot.faviconUrls.firstOrNull(),
+            description = snapshot.description
         )
     }
 

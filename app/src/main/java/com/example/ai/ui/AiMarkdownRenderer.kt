@@ -56,9 +56,12 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ai.browsing.SourceManager
+import com.example.ai.browsing.WebSourceCitation
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.VeyraSuccessGreen
 import kotlinx.coroutines.delay
+import java.util.Locale
 
 sealed interface MarkdownBlock {
     data class Heading(val level: Int, val text: String) : MarkdownBlock
@@ -238,6 +241,7 @@ fun AiMarkdownContent(
     textColor: Color = MaterialTheme.colorScheme.onSurface,
     onCopyCode: (String) -> Unit,
     onOpenSafeUrl: ((String) -> Unit)? = null,
+    citations: List<WebSourceCitation> = emptyList(),
     isStreaming: Boolean = false,
     modifier: Modifier = Modifier
 ) {
@@ -256,7 +260,16 @@ fun AiMarkdownContent(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (blocks.isEmpty() && markdown.isNotEmpty()) {
-                Text(text = markdown, style = bodyStyle)
+                Text(
+                    text = rememberInlineAnnotatedString(
+                        raw = markdown,
+                        colorScheme = colorScheme,
+                        citations = citations,
+                        onOpenSafeUrl = onOpenSafeUrl,
+                        appendStreamingCursor = isStreaming
+                    ),
+                    style = bodyStyle
+                )
             } else {
                 blocks.forEachIndexed { idx, block ->
                     val appendStreamingCursor = isStreaming && idx == blocks.lastIndex
@@ -269,7 +282,7 @@ fun AiMarkdownContent(
                                 else -> MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold, color = textColor)
                             }
                             Text(
-                                text = rememberInlineAnnotatedString(block.text, colorScheme, onOpenSafeUrl, appendStreamingCursor),
+                                text = rememberInlineAnnotatedString(block.text, colorScheme, citations, onOpenSafeUrl, appendStreamingCursor),
                                 style = style,
                                 modifier = Modifier.padding(top = if (idx == 0) 0.dp else 4.dp)
                             )
@@ -277,7 +290,7 @@ fun AiMarkdownContent(
 
                         is MarkdownBlock.Paragraph -> {
                             Text(
-                                text = rememberInlineAnnotatedString(block.text, colorScheme, onOpenSafeUrl, appendStreamingCursor),
+                                text = rememberInlineAnnotatedString(block.text, colorScheme, citations, onOpenSafeUrl, appendStreamingCursor),
                                 style = bodyStyle
                             )
                         }
@@ -295,7 +308,7 @@ fun AiMarkdownContent(
                                     style = bodyStyle.copy(fontWeight = FontWeight.Bold, color = colorScheme.primary)
                                 )
                                 Text(
-                                    text = rememberInlineAnnotatedString(block.text, colorScheme, onOpenSafeUrl, appendStreamingCursor),
+                                    text = rememberInlineAnnotatedString(block.text, colorScheme, citations, onOpenSafeUrl, appendStreamingCursor),
                                     style = bodyStyle,
                                     modifier = Modifier.weight(1f)
                                 )
@@ -315,7 +328,7 @@ fun AiMarkdownContent(
                                     style = bodyStyle.copy(fontWeight = FontWeight.SemiBold, color = colorScheme.primary)
                                 )
                                 Text(
-                                    text = rememberInlineAnnotatedString(block.text, colorScheme, onOpenSafeUrl, appendStreamingCursor),
+                                    text = rememberInlineAnnotatedString(block.text, colorScheme, citations, onOpenSafeUrl, appendStreamingCursor),
                                     style = bodyStyle,
                                     modifier = Modifier.weight(1f)
                                 )
@@ -339,7 +352,7 @@ fun AiMarkdownContent(
                                         .background(colorScheme.primary)
                                 )
                                 Text(
-                                    text = rememberInlineAnnotatedString(block.text, colorScheme, onOpenSafeUrl, appendStreamingCursor),
+                                    text = rememberInlineAnnotatedString(block.text, colorScheme, citations, onOpenSafeUrl, appendStreamingCursor),
                                     style = bodyStyle.copy(fontStyle = FontStyle.Italic, color = colorScheme.onSurfaceVariant),
                                     modifier = Modifier.padding(vertical = 8.dp)
                                 )
@@ -367,6 +380,7 @@ fun AiMarkdownContent(
                                 headers = block.headers,
                                 rows = block.rows,
                                 colorScheme = colorScheme,
+                                citations = citations,
                                 onOpenSafeUrl = onOpenSafeUrl
                             )
                         }
@@ -474,6 +488,7 @@ private fun MarkdownTableCard(
     headers: List<String>,
     rows: List<List<String>>,
     colorScheme: ColorScheme,
+    citations: List<WebSourceCitation>,
     onOpenSafeUrl: ((String) -> Unit)?
 ) {
     val colCount = maxOf(headers.size, rows.maxOfOrNull { it.size } ?: 0)
@@ -503,6 +518,7 @@ private fun MarkdownTableCard(
                         text = rememberInlineAnnotatedString(
                             raw = headers.getOrElse(c) { "" },
                             colorScheme = colorScheme,
+                            citations = citations,
                             onOpenSafeUrl = onOpenSafeUrl,
                             appendStreamingCursor = false
                         ),
@@ -523,6 +539,7 @@ private fun MarkdownTableCard(
                             text = rememberInlineAnnotatedString(
                                 raw = row.getOrElse(c) { "" },
                                 colorScheme = colorScheme,
+                                citations = citations,
                                 onOpenSafeUrl = onOpenSafeUrl,
                                 appendStreamingCursor = false
                             ),
@@ -541,16 +558,207 @@ private fun MarkdownTableCard(
 private fun rememberInlineAnnotatedString(
     raw: String,
     colorScheme: ColorScheme,
+    citations: List<WebSourceCitation>,
     onOpenSafeUrl: ((String) -> Unit)?,
     appendStreamingCursor: Boolean
 ): AnnotatedString {
-    return remember(raw, colorScheme, appendStreamingCursor, onOpenSafeUrl != null) {
+    return remember(raw, citations, colorScheme, appendStreamingCursor, onOpenSafeUrl != null) {
         buildMarkdownInlineAnnotatedString(
             text = raw,
             colorScheme = colorScheme,
+            citations = citations,
             onOpenSafeUrl = onOpenSafeUrl,
             appendStreamingCursor = appendStreamingCursor
         )
+    }
+}
+
+object AiCitationFormatter {
+    private val CITATION_GROUP_RE = Regex(
+        """[ \t]*(?:\[\s*(S\d+(?:\s*[,;]\s*S\d+)*)\s*\](?!\()[ \t]*)+""",
+        setOf(RegexOption.IGNORE_CASE)
+    )
+    private val SINGLE_ID_RE = Regex("""S\d+""", RegexOption.IGNORE_CASE)
+    private val LINK_SOURCE_LABEL_RE = Regex("""^\[*\s*(S\d+)\s*\]*$""", RegexOption.IGNORE_CASE)
+
+    fun resolveMarkdownLinkLabel(
+        label: String,
+        url: String,
+        citationsById: Map<String, WebSourceCitation>
+    ): String {
+        val match = LINK_SOURCE_LABEL_RE.matchEntire(label.trim()) ?: return label
+        val idKey = match.groupValues[1].uppercase(Locale.ROOT)
+        citationsById[idKey]?.let { citation ->
+            val domain = SourceManager.resolveDisplayDomain(citation)
+            if (domain.isNotBlank()) return domain
+            if (citation.title.isNotBlank()) return citation.title
+        }
+        val urlHost = runCatching {
+            android.net.Uri.parse(url).host?.lowercase(Locale.ROOT)?.removePrefix("www.")
+        }.getOrNull()
+        return urlHost?.takeIf { it.isNotBlank() } ?: "Source"
+    }
+
+    fun formatPlainTextForCopy(
+        rawText: String,
+        citations: List<WebSourceCitation>
+    ): String {
+        if (rawText.isBlank()) return rawText
+        val citationsById = citations.associateBy { it.id.uppercase(Locale.ROOT) }
+        val normalizedLinks = rawText.replace(Regex("""\[(\[*\s*S\d+\s*\]*)\]\(([^)\s]+)\)""", RegexOption.IGNORE_CASE)) { m ->
+            val resolvedLabel = resolveMarkdownLinkLabel(m.groupValues[1], m.groupValues[2], citationsById)
+            "[$resolvedLabel](${m.groupValues[2]})"
+        }
+        val sb = StringBuilder()
+        var cursor = 0
+        for (match in CITATION_GROUP_RE.findAll(normalizedLinks)) {
+            if (match.range.first > cursor) {
+                sb.append(normalizedLinks.substring(cursor, match.range.first))
+            }
+            val resolved = resolveMatchedCitations(match.value, citationsById)
+            val prevChar = if (sb.isNotEmpty()) sb.last() else null
+            val nextChar = normalizedLinks.getOrNull(match.range.last + 1)
+            if (resolved.isNotEmpty()) {
+                if (prevChar != null && !prevChar.isWhitespace() && prevChar != '(') {
+                    sb.append(' ')
+                }
+                sb.append('(')
+                resolved.forEachIndexed { idx, c ->
+                    if (idx > 0) sb.append(", ")
+                    sb.append(SourceManager.resolveDisplayDomain(c).ifBlank { c.title })
+                }
+                sb.append(')')
+                if (nextChar != null && !nextChar.isWhitespace() && nextChar !in ".,;:!?)]") {
+                    sb.append(' ')
+                }
+            } else if (prevChar != null && !prevChar.isWhitespace() &&
+                nextChar != null && !nextChar.isWhitespace() && nextChar !in ".,;:!?)]"
+            ) {
+                sb.append(' ')
+            }
+            cursor = match.range.last + 1
+        }
+        if (cursor < normalizedLinks.length) {
+            sb.append(normalizedLinks.substring(cursor))
+        }
+        return sb.toString()
+    }
+
+    internal fun appendSegmentWithCitations(
+        builder: AnnotatedString.Builder,
+        segment: String,
+        baseSpanStyle: SpanStyle?,
+        colorScheme: ColorScheme,
+        citationsById: Map<String, WebSourceCitation>,
+        onOpenSafeUrl: ((String) -> Unit)?
+    ) {
+        if (segment.isEmpty()) return
+
+        fun appendStyled(text: String) {
+            if (text.isEmpty()) return
+            if (baseSpanStyle != null) {
+                builder.withStyle(baseSpanStyle) { append(text) }
+            } else {
+                builder.append(text)
+            }
+        }
+
+        var cursor = 0
+        for (match in CITATION_GROUP_RE.findAll(segment)) {
+            if (match.range.first > cursor) {
+                appendStyled(segment.substring(cursor, match.range.first))
+            }
+            val resolved = resolveMatchedCitations(match.value, citationsById)
+            val prevChar = if (match.range.first > 0) segment[match.range.first - 1] else null
+            val nextChar = segment.getOrNull(match.range.last + 1)
+
+            if (resolved.isNotEmpty()) {
+                if (prevChar != null && !prevChar.isWhitespace() && prevChar != '(') {
+                    appendStyled(" ")
+                }
+                builder.withStyle(
+                    SpanStyle(
+                        color = colorScheme.onSurfaceVariant,
+                        fontSize = 12.sp
+                    )
+                ) {
+                    append("(")
+                }
+                resolved.forEachIndexed { idx, citation ->
+                    if (idx > 0) {
+                        builder.withStyle(
+                            SpanStyle(
+                                color = colorScheme.onSurfaceVariant,
+                                fontSize = 12.sp
+                            )
+                        ) {
+                            append(", ")
+                        }
+                    }
+                    val label = SourceManager.resolveDisplayDomain(citation)
+                        .ifBlank { SourceManager.resolvePublisherName(citation) }
+                        .ifBlank { citation.title }
+                    val chipStyle = SpanStyle(
+                        color = colorScheme.primary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        background = colorScheme.primaryContainer.copy(alpha = 0.42f)
+                    )
+                    if (onOpenSafeUrl != null) {
+                        builder.withLink(
+                            LinkAnnotation.Url(
+                                url = citation.url,
+                                styles = TextLinkStyles(style = chipStyle),
+                                linkInteractionListener = { onOpenSafeUrl(citation.url) }
+                            )
+                        ) {
+                            append(label)
+                        }
+                    } else {
+                        builder.withStyle(chipStyle) { append(label) }
+                    }
+                }
+                builder.withStyle(
+                    SpanStyle(
+                        color = colorScheme.onSurfaceVariant,
+                        fontSize = 12.sp
+                    )
+                ) {
+                    append(")")
+                }
+                if (nextChar != null && !nextChar.isWhitespace() && nextChar !in ".,;:!?)]") {
+                    appendStyled(" ")
+                }
+            } else {
+                // Strip raw unmatched [S1]/[S2]/[S3] marker while preserving natural word spacing
+                if (prevChar != null && !prevChar.isWhitespace() &&
+                    nextChar != null && !nextChar.isWhitespace() && nextChar !in ".,;:!?)]"
+                ) {
+                    appendStyled(" ")
+                }
+            }
+            cursor = match.range.last + 1
+        }
+        if (cursor < segment.length) {
+            appendStyled(segment.substring(cursor))
+        }
+    }
+
+    private fun resolveMatchedCitations(
+        rawTokenGroup: String,
+        citationsById: Map<String, WebSourceCitation>
+    ): List<WebSourceCitation> {
+        if (citationsById.isEmpty()) return emptyList()
+        val seenUrls = LinkedHashSet<String>()
+        val resolved = mutableListOf<WebSourceCitation>()
+        for (idMatch in SINGLE_ID_RE.findAll(rawTokenGroup)) {
+            val idKey = idMatch.value.uppercase(Locale.ROOT)
+            val citation = citationsById[idKey] ?: continue
+            if (seenUrls.add(citation.url)) {
+                resolved.add(citation)
+            }
+        }
+        return resolved
     }
 }
 
@@ -569,19 +777,29 @@ private val INLINE_TOKEN_RE = Regex(
 internal fun buildMarkdownInlineAnnotatedString(
     text: String,
     colorScheme: ColorScheme,
+    citations: List<WebSourceCitation> = emptyList(),
     onOpenSafeUrl: ((String) -> Unit)? = null,
     appendStreamingCursor: Boolean = false
 ): AnnotatedString {
+    val citationsById = citations.associateBy { it.id.uppercase(Locale.ROOT) }
     return buildAnnotatedString {
         var cursor = 0
         for (match in INLINE_TOKEN_RE.findAll(text)) {
             if (match.range.first > cursor) {
-                append(text.substring(cursor, match.range.first))
+                AiCitationFormatter.appendSegmentWithCitations(
+                    builder = this,
+                    segment = text.substring(cursor, match.range.first),
+                    baseSpanStyle = null,
+                    colorScheme = colorScheme,
+                    citationsById = citationsById,
+                    onOpenSafeUrl = onOpenSafeUrl
+                )
             }
             when {
                 match.groups[1] != null -> {
-                    val label = match.groupValues[2]
+                    val rawLabel = match.groupValues[2]
                     val rawUrl = match.groupValues[3]
+                    val label = AiCitationFormatter.resolveMarkdownLinkLabel(rawLabel, rawUrl, citationsById)
                     val safeUrl = rawUrl.takeIf {
                         it.startsWith("https://", ignoreCase = true) ||
                             it.startsWith("http://", ignoreCase = true)
@@ -650,45 +868,82 @@ internal fun buildMarkdownInlineAnnotatedString(
                 }
 
                 match.groups[7] != null -> {
-                    withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)) {
-                        append(match.groupValues[8])
-                    }
+                    AiCitationFormatter.appendSegmentWithCitations(
+                        builder = this,
+                        segment = match.groupValues[8],
+                        baseSpanStyle = SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic),
+                        colorScheme = colorScheme,
+                        citationsById = citationsById,
+                        onOpenSafeUrl = onOpenSafeUrl
+                    )
                 }
 
                 match.groups[9] != null -> {
-                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                        append(match.groupValues[10])
-                    }
+                    AiCitationFormatter.appendSegmentWithCitations(
+                        builder = this,
+                        segment = match.groupValues[10],
+                        baseSpanStyle = SpanStyle(fontWeight = FontWeight.Bold),
+                        colorScheme = colorScheme,
+                        citationsById = citationsById,
+                        onOpenSafeUrl = onOpenSafeUrl
+                    )
                 }
 
                 match.groups[11] != null -> {
-                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                        append(match.groupValues[12])
-                    }
+                    AiCitationFormatter.appendSegmentWithCitations(
+                        builder = this,
+                        segment = match.groupValues[12],
+                        baseSpanStyle = SpanStyle(fontWeight = FontWeight.Bold),
+                        colorScheme = colorScheme,
+                        citationsById = citationsById,
+                        onOpenSafeUrl = onOpenSafeUrl
+                    )
                 }
 
                 match.groups[13] != null -> {
-                    withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
-                        append(match.groupValues[14])
-                    }
+                    AiCitationFormatter.appendSegmentWithCitations(
+                        builder = this,
+                        segment = match.groupValues[14],
+                        baseSpanStyle = SpanStyle(textDecoration = TextDecoration.LineThrough),
+                        colorScheme = colorScheme,
+                        citationsById = citationsById,
+                        onOpenSafeUrl = onOpenSafeUrl
+                    )
                 }
 
                 match.groups[15] != null -> {
-                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                        append(match.groupValues[16])
-                    }
+                    AiCitationFormatter.appendSegmentWithCitations(
+                        builder = this,
+                        segment = match.groupValues[16],
+                        baseSpanStyle = SpanStyle(fontStyle = FontStyle.Italic),
+                        colorScheme = colorScheme,
+                        citationsById = citationsById,
+                        onOpenSafeUrl = onOpenSafeUrl
+                    )
                 }
 
                 match.groups[17] != null -> {
-                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                        append(match.groupValues[18])
-                    }
+                    AiCitationFormatter.appendSegmentWithCitations(
+                        builder = this,
+                        segment = match.groupValues[18],
+                        baseSpanStyle = SpanStyle(fontStyle = FontStyle.Italic),
+                        colorScheme = colorScheme,
+                        citationsById = citationsById,
+                        onOpenSafeUrl = onOpenSafeUrl
+                    )
                 }
             }
             cursor = match.range.last + 1
         }
         if (cursor < text.length) {
-            append(text.substring(cursor))
+            AiCitationFormatter.appendSegmentWithCitations(
+                builder = this,
+                segment = text.substring(cursor),
+                baseSpanStyle = null,
+                colorScheme = colorScheme,
+                citationsById = citationsById,
+                onOpenSafeUrl = onOpenSafeUrl
+            )
         }
         if (appendStreamingCursor) {
             withStyle(SpanStyle(color = colorScheme.primary, fontWeight = FontWeight.Bold)) {

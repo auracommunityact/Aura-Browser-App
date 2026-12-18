@@ -18,7 +18,8 @@ data class WebPageSnapshot(
     val siteName: String,
     val textContent: String,
     val faviconUrls: List<String>,
-    val article: ExtractedArticle
+    val article: ExtractedArticle,
+    val description: String = ""
 )
 
 sealed interface WebReadOutcome {
@@ -144,6 +145,8 @@ class WebReader(
     ): WebPageSnapshot? {
         val doc = Jsoup.parse(html, url)
         val faviconUrls = extractFaviconUrls(doc, url, allowLocalhostForTesting)
+        val metaDescription = doc.selectFirst("meta[name=description], meta[property=og:description]")
+            ?.attr("content")?.trim().orEmpty()
 
         val readability = ArticleHtmlExtractor.extract(html = html, pageUrl = url)
         if (readability != null) {
@@ -162,13 +165,21 @@ class WebReader(
                 }
             }.trim().take(3_400)
 
+            val firstParagraph = readability.blocks
+                .filterIsInstance<ArticleBlock.Paragraph>()
+                .firstOrNull { it.text.isNotBlank() }
+                ?.text
+                .orEmpty()
+            val cleanDesc = metaDescription.ifBlank { firstParagraph }.trim().take(220)
+
             return WebPageSnapshot(
                 url = url,
                 title = readability.title,
                 siteName = readability.siteName,
                 textContent = combinedText,
                 faviconUrls = faviconUrls,
-                article = readability
+                article = readability,
+                description = cleanDesc
             )
         }
 
@@ -177,8 +188,6 @@ class WebReader(
         val pageTitle = doc.title().trim()
             .ifBlank { doc.selectFirst("h1")?.text()?.trim().orEmpty() }
             .ifBlank { extractHost(url) }
-        val metaDescription = doc.selectFirst("meta[name=description], meta[property=og:description]")
-            ?.attr("content")?.trim().orEmpty()
         val mainElement = doc.selectFirst("main, article") ?: doc.body()
         val bodyParagraphs = mainElement?.select("h1, h2, h3, p, li")
             ?.mapNotNull { el -> el.text().trim().takeIf { it.length >= 2 } }
@@ -205,8 +214,11 @@ class WebReader(
             .take(30)
             .map { ArticleBlock.Paragraph(it) }
             .ifEmpty { listOf(ArticleBlock.Paragraph(pageTitle)) }
-        val siteName = doc.selectFirst("meta[property=og:site_name]")?.attr("content")?.trim()
-            ?.takeIf { it.isNotBlank() } ?: extractHost(url)
+        val siteName = (
+            doc.selectFirst("meta[property=og:site_name]")?.attr("content")?.trim()
+                ?: doc.selectFirst("meta[name=application-name]")?.attr("content")?.trim()
+                ?: doc.selectFirst("meta[name=publisher]")?.attr("content")?.trim()
+            )?.takeIf { it.isNotBlank() } ?: extractHost(url)
 
         val fallbackArticle = ExtractedArticle(
             url = url,
@@ -218,13 +230,18 @@ class WebReader(
             wordCount = effectiveText.split(Regex("\\s+")).count { it.isNotBlank() },
             blocks = blocks
         )
+        val cleanDesc = metaDescription
+            .ifBlank { bodyParagraphs.firstOrNull { !it.equals(pageTitle, ignoreCase = true) }.orEmpty() }
+            .trim()
+            .take(220)
         return WebPageSnapshot(
             url = url,
             title = pageTitle,
             siteName = siteName,
             textContent = effectiveText,
             faviconUrls = faviconUrls,
-            article = fallbackArticle
+            article = fallbackArticle,
+            description = cleanDesc
         )
     }
 
@@ -234,17 +251,14 @@ class WebReader(
         allowLocalhostForTesting: Boolean
     ): List<String> {
         val found = LinkedHashSet<String>()
-        val iconElements = doc.select(
-            "link[rel~=(?i)^(shortcut\\s+)?icon$], link[rel~=(?i)^apple-touch-icon], meta[property=og:image]"
+        val headHtml = doc.head()?.html().orEmpty().ifBlank { doc.html() }
+        val prioritized = com.example.favicons.FaviconDomainKey.extractFaviconCandidatesFromHtml(
+            htmlHead = headHtml,
+            baseUrl = baseUrl
         )
-        for (el in iconElements) {
-            val raw = if (el.tagName().equals("meta", ignoreCase = true)) {
-                el.attr("content").trim()
-            } else {
-                el.absUrl("href").trim().ifBlank { el.attr("href").trim() }
-            }
-            if (raw.isNotBlank() && UrlSecurityValidator.isSafeUrl(raw, allowLocalhostForTesting)) {
-                found.add(raw)
+        for (candidate in prioritized) {
+            if (UrlSecurityValidator.isSafeUrl(candidate, allowLocalhostForTesting)) {
+                found.add(candidate)
             }
         }
         if (found.isEmpty()) {

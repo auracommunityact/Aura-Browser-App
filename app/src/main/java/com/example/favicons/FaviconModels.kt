@@ -213,7 +213,8 @@ object FaviconDomainKey {
             }
 
             val baseScore = when {
-                isAppleTouch -> 900
+                isStandardIcon && !isAppleTouch && "shortcut" !in relTokens -> 1500
+                isAppleTouch -> 1000
                 "shortcut" in relTokens -> 700
                 else -> 800
             }

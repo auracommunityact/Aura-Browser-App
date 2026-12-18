@@ -29,6 +29,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
@@ -76,7 +77,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.ai.assistant.AiActivityState
+import com.example.ai.browsing.SourceManager
+import com.example.ai.browsing.WebSourceCitation
 import com.example.ai.data.AiActionType
 import com.example.ai.data.AiMessageRole
 import com.example.ai.data.AiModelIdentifiers
@@ -90,6 +94,9 @@ import com.example.ai.runtime.ModelLoadState
 import com.example.ai.runtime.Phase1RuntimeUiState
 import com.example.designsystem.VeyraAIIconBadge
 import com.example.designsystem.VeyraAILoadingIcon
+import com.example.designsystem.VeyraFaviconIcon
+import com.example.favicons.FaviconDomainKey
+import com.example.favicons.FaviconState
 import com.example.search.SearchUrlResolver
 import com.example.ui.theme.VeyraErrorRed
 import com.example.ui.theme.VeyraSuccessGreen
@@ -172,6 +179,7 @@ internal fun AiChatBubbleItem(
     onEditMessage: (MessageEntity) -> Unit,
     onRegenerateResponse: (MessageEntity) -> Unit,
     onOpenSafeUrl: ((String) -> Unit)? = null,
+    faviconStates: Map<String, FaviconState> = emptyMap(),
     modifier: Modifier = Modifier
 ) {
     val isUser = AiMessageRole.fromDb(message.role) == AiMessageRole.USER
@@ -360,7 +368,11 @@ internal fun AiChatBubbleItem(
                 }
             }
 
-            // Markdown Body
+            val citations = remember(message.sourcesJson) {
+                SourceManager.deserializeSourcesFromJson(message.sourcesJson)
+            }
+
+            // Markdown Body (inline [S1]/[S2] mapped cleanly to real clickable website links)
             Box(modifier = Modifier.padding(start = 2.dp)) {
                 AiMarkdownContent(
                     markdown = message.content,
@@ -371,13 +383,15 @@ internal fun AiChatBubbleItem(
                     },
                     onCopyCode = onCopyCode,
                     onOpenSafeUrl = onOpenSafeUrl,
+                    citations = citations,
                     isStreaming = false
                 )
             }
 
             AiSourcesChipRow(
                 sourcesJson = message.sourcesJson,
-                onOpenUrl = { url -> onOpenSafeUrl?.invoke(url) }
+                onOpenUrl = { url -> onOpenSafeUrl?.invoke(url) },
+                faviconStates = faviconStates
             )
 
             // Clean Footer Actions
@@ -395,7 +409,7 @@ internal fun AiChatBubbleItem(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
                         onClick = {
-                            onCopyText(message.content)
+                            onCopyText(AiCitationFormatter.formatPlainTextForCopy(message.content, citations))
                             copiedMessageJustNow = true
                         },
                         modifier = Modifier
@@ -788,10 +802,11 @@ internal fun LocalFileThumbnailImage(
 internal fun AiSourcesChipRow(
     sourcesJson: String?,
     onOpenUrl: (String) -> Unit,
+    faviconStates: Map<String, FaviconState> = emptyMap(),
     modifier: Modifier = Modifier
 ) {
     val citations = remember(sourcesJson) {
-        com.example.ai.browsing.SourceManager.deserializeSourcesFromJson(sourcesJson)
+        SourceManager.deserializeSourcesFromJson(sourcesJson)
     }
     if (citations.isEmpty()) return
 
@@ -800,59 +815,156 @@ internal fun AiSourcesChipRow(
             .fillMaxWidth()
             .padding(top = 4.dp)
             .testTag("ai_sources_chip_row"),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text(
-            text = "Web Sources (${citations.size})",
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Language,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(15.dp)
+            )
+            Text(
+                text = if (citations.size == 1) "Source" else "Sources (${citations.size})",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        val isSingle = citations.size == 1
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             citations.forEach { citation ->
-                Surface(
+                AiWebsiteSourceCard(
+                    citation = citation,
+                    faviconStates = faviconStates,
                     onClick = { onOpenUrl(citation.url) },
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 36.dp)
-                        .testTag("ai_source_chip_${citation.id}")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
-                            modifier = Modifier.size(16.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = citation.id,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                        Text(
-                            text = citation.domain.ifBlank { citation.title },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 120.dp)
-                        )
+                    modifier = if (isSingle) {
+                        Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 360.dp)
+                    } else {
+                        Modifier.width(244.dp)
                     }
-                }
+                )
             }
         }
     }
 }
+
+@Composable
+internal fun AiWebsiteSourceCard(
+    citation: WebSourceCitation,
+    faviconStates: Map<String, FaviconState>,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val domainKey = remember(citation.url) { FaviconDomainKey.normalize(citation.url) }
+    val domainDisplay = remember(citation) { SourceManager.resolveDisplayDomain(citation) }
+    val publisherDisplay = remember(citation) { SourceManager.resolvePublisherName(citation) }
+    val excerptDisplay = remember(citation) { SourceManager.resolveShortExcerpt(citation) }
+    val hasDistinctPublisher = publisherDisplay.isNotBlank() &&
+        !publisherDisplay.equals(domainDisplay, ignoreCase = true)
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 1.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)),
+        modifier = modifier
+            .defaultMinSize(minHeight = 48.dp)
+            .testTag("ai_source_card_${citation.id}")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            // 1. Website Identity Header: Favicon + Publisher / Domain + External Link Icon
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                VeyraFaviconIcon(
+                    siteUrl = citation.url,
+                    siteTitle = publisherDisplay.ifBlank { domainDisplay },
+                    faviconState = domainKey?.let { faviconStates[it] },
+                    fallbackIconUrl = citation.faviconUrl,
+                    size = 28.dp,
+                    iconPadding = 4.dp,
+                    cornerRadius = 8.dp
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    if (hasDistinctPublisher) {
+                        Text(
+                            text = publisherDisplay,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = domainDisplay,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    } else {
+                        Text(
+                            text = domainDisplay.ifBlank { citation.url },
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                    contentDescription = "Open ${domainDisplay.ifBlank { "source" }}",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+
+            // 2. Actual Page Title
+            Text(
+                text = citation.title.ifBlank { domainDisplay.ifBlank { citation.url } },
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontWeight = FontWeight.Medium,
+                    lineHeight = 18.sp
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            // 3. Optional Short Source Description / Relevant Excerpt
+            if (excerptDisplay.isNotBlank()) {
+                Text(
+                    text = excerptDisplay,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
 

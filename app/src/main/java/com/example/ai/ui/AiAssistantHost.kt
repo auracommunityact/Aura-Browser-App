@@ -24,6 +24,7 @@ fun AiAssistantDestinationHost(
     val messages by aiAssistantViewModel.messages.collectAsStateWithLifecycle()
     val hasOlderMessages by aiAssistantViewModel.hasOlderMessages.collectAsStateWithLifecycle()
     val canLoadMoreConversations by aiAssistantViewModel.canLoadMoreConversations.collectAsStateWithLifecycle()
+    val faviconStates by viewModel.faviconStates.collectAsStateWithLifecycle()
 
     val tab = activeTab
     val hasWebTab = tab != null &&
@@ -90,6 +91,14 @@ fun AiAssistantDestinationHost(
         onOpenSafeUrl = { url ->
             viewModel.openUrl(url, inNewTab = true)
             viewModel.returnToMainView()
+        },
+        faviconStates = faviconStates,
+        onRequestFavicons = { citations ->
+            val urls = citations.map { it.url }
+            val preferred = citations.mapNotNull { c ->
+                c.faviconUrl?.let { c.url to it }
+            }.toMap()
+            viewModel.faviconManager.prefetchForUrls(urls = urls, preferredIconUrls = preferred)
         }
     )
 }

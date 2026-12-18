@@ -478,8 +478,11 @@ class VeyraHybridBrowsingTest {
             }
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("ai_sources_chip_row").assertIsDisplayed()
-            composeRule.onNodeWithTag("ai_source_chip_S1").assertIsDisplayed().performClick()
+            composeRule.onNodeWithTag("ai_source_card_S1").assertIsDisplayed().performClick()
             assertEquals("https://github.com/auracommunityact/Aura-Browser-App/releases/tag/v1.0-build-60", clickedCitationUrl)
+            composeRule.onNodeWithText("[S1]", substring = true).assertDoesNotExist()
+            composeRule.onNodeWithText("S1", substring = false).assertDoesNotExist()
+            composeRule.onNodeWithText("github.com", substring = false).assertIsDisplayed()
         }
     }
 

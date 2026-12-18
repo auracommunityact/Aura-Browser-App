@@ -101,6 +101,8 @@ import com.example.R
 import com.example.ai.assistant.AiActivityState
 import com.example.ai.assistant.AiAssistantUiState
 import com.example.ai.assistant.AttachmentProcessingState
+import com.example.ai.browsing.SourceManager
+import com.example.ai.browsing.WebSourceCitation
 import com.example.ai.data.AiModelIdentifiers
 import com.example.ai.data.ConversationEntity
 import com.example.ai.data.MessageEntity
@@ -113,6 +115,7 @@ import com.example.database.AiConversationEntity
 import com.example.database.AiMessageEntity
 import com.example.designsystem.VeyraAIIcon
 import com.example.designsystem.VeyraAIIconBadge
+import com.example.favicons.FaviconState
 import com.example.ui.theme.VeyraSuccessGreen
 import kotlinx.coroutines.launch
 
@@ -163,6 +166,8 @@ fun AiAssistantScreen(
     onRetryPendingAttachment: () -> Unit = {},
     onDismissAttachmentError: () -> Unit = {},
     onOpenSafeUrl: ((String) -> Unit)? = null,
+    faviconStates: Map<String, FaviconState> = emptyMap(),
+    onRequestFavicons: (List<WebSourceCitation>) -> Unit = {},
     runtimeDiagnostics: AIRuntimeDiagnostics? = null
 ) {
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -256,6 +261,15 @@ fun AiAssistantScreen(
                 val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
                 lastVisible >= total - 2
             }
+        }
+    }
+
+    LaunchedEffect(displayedMessages) {
+        val citations = displayedMessages
+            .mapNotNull { it.sourcesJson }
+            .flatMap { SourceManager.deserializeSourcesFromJson(it) }
+        if (citations.isNotEmpty()) {
+            onRequestFavicons(citations)
         }
     }
 
@@ -649,7 +663,8 @@ fun AiAssistantScreen(
                                     },
                                     onEditMessage = onBeginEditMessage,
                                     onRegenerateResponse = onRegenerateResponse,
-                                    onOpenSafeUrl = onOpenSafeUrl
+                                    onOpenSafeUrl = onOpenSafeUrl,
+                                    faviconStates = faviconStates
                                 )
                             }
 
