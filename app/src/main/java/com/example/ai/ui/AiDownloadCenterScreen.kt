@@ -30,7 +30,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -76,6 +75,8 @@ import com.example.ai.download.AiAssetDownloadState
 import com.example.ai.download.AiAssetTransferStatus
 import com.example.ai.download.AiDownloadUiState
 import com.example.ai.download.AiInstallStatus
+import com.example.designsystem.VeyraAIIcon
+import com.example.designsystem.VeyraAIIconBadge
 import com.example.designsystem.VeyraPrimaryButton
 import com.example.downloads.DownloadFormatter
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -316,20 +317,11 @@ private fun AiHeroBrandingCard(uiState: AiDownloadUiState) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.AutoAwesome,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
+                VeyraAIIconBadge(
+                    containerSize = 48.dp,
+                    iconSize = 26.dp,
+                    cornerRadius = 14.dp
+                )
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -552,10 +544,9 @@ private fun AiActionControlsCard(
                         .defaultMinSize(minHeight = 52.dp)
                         .testTag("ai_dc_open_assistant_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.AutoAwesome,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
+                    VeyraAIIcon(
+                        size = 18.dp,
+                        tint = MaterialTheme.colorScheme.onPrimary
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(

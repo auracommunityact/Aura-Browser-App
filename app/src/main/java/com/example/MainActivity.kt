@@ -1094,6 +1094,31 @@ private fun VeyraBrowserApp(
         }
     }
 
+    fun openAiHelperFromBrowser() {
+        val tab = activeTab
+        viewModel.navigateTo(AuraDestination.AiAssistant)
+        if (tab != null &&
+            !tab.isHomePage &&
+            !tab.isIncognito &&
+            tab.errorState == null &&
+            (tab.url.startsWith("http://", ignoreCase = true) ||
+                tab.url.startsWith("https://", ignoreCase = true))
+        ) {
+            val targetTabId = tab.id
+            val targetUrl = tab.url
+            val targetTitle = tab.title
+            coroutineScope.launch {
+                val extracted = viewModel.extractActiveWebpageForAi()
+                val article = extracted?.takeIf { it.first.id == targetTabId }?.second
+                aiAssistantViewModel.attachActiveWebpageContext(
+                    pageUrl = targetUrl,
+                    pageTitle = targetTitle,
+                    article = article
+                )
+            }
+        }
+    }
+
     val isPrivateActive = activeTab?.isIncognito == true
     val incognitoTabCount = remember(tabs) { tabs.count { it.isIncognito } }
     val hostActivity = PcModeActivationManager.findValidHostActivity(context)
@@ -1438,9 +1463,7 @@ private fun VeyraBrowserApp(
                                         onUpdateReadingModeFontFamily = { viewModel.updateReadingModeFontFamily(it) },
                                         onUpdateReadingModeFontSizePercent = { viewModel.updateReadingModeFontSizePercent(it) },
                                         onUpdateReadingModeLineSpacing = { viewModel.updateReadingModeLineSpacing(it) },
-                                        onOpenAiAssistant = {
-                                            viewModel.navigateTo(AuraDestination.AiAssistant)
-                                        },
+                                        onOpenAiAssistant = ::openAiHelperFromBrowser,
                                         onSummarizePageWithAi = ::launchSummarizeActivePage,
                                         onAskAiAboutPage = ::launchAskAboutActivePage,
                                         onExplainSelectedTextWithAi = ::launchExplainActiveSelection,

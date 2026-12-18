@@ -640,7 +640,7 @@ class VeyraMultimodalAndChatCleanupTest {
             composeRule.onNodeWithTag("ai_pending_video_preview_bar").assertIsDisplayed()
             composeRule.onNodeWithText("sample_clip.mp4").assertIsDisplayed()
             composeRule.onNodeWithText("00:14").assertIsDisplayed()
-            composeRule.onNodeWithText("00:14 • 3 frames • Gemma 4 Vision").assertIsDisplayed()
+            composeRule.onNodeWithText("00:14 • 3 frames").assertIsDisplayed()
             composeRule.onNodeWithTag("ai_remove_pending_video_button").performClick()
             assertTrue(clearedVideo)
         } finally {

@@ -7,6 +7,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -201,7 +203,8 @@ class VeyraPersistentAiRuntimeTest {
             }
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("ai_offline_privacy_badge").assertIsDisplayed()
-            composeRule.onNodeWithText("AI Ready", substring = true).assertIsDisplayed()
+            composeRule.onAllNodesWithText("AI Helper").onFirst().assertIsDisplayed()
+            composeRule.onNodeWithText("AI Ready").assertDoesNotExist()
             composeRule.onNodeWithTag("ai_model_status_card").assertDoesNotExist()
             composeRule.onNodeWithTag("ai_model_load_saved_button").assertDoesNotExist()
             composeRule.onNodeWithTag("ai_web_search_switch").assertDoesNotExist()
@@ -215,7 +218,7 @@ class VeyraPersistentAiRuntimeTest {
 
             assertEquals(1, bridge.loadCallCount.get())
             assertEquals(0, bridge.unloadCount.get())
-            composeRule.onNodeWithText("AI Ready", substring = true).assertIsDisplayed()
+            composeRule.onAllNodesWithText("AI Helper").onFirst().assertIsDisplayed()
         } finally {
             aiManager.shutdownIsolatedTestRuntime()
         }

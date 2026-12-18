@@ -1197,6 +1197,7 @@ fun VeyraSettingsItem(
     onCheckedChange: ((Boolean) -> Unit)? = null,
     onClick: (() -> Unit)? = null,
     iconTint: Color = MaterialTheme.colorScheme.primary,
+    leadingContent: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val rowModifier = modifier
@@ -1223,12 +1224,16 @@ fun VeyraSettingsItem(
                 .background(iconTint.copy(alpha = 0.14f)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier.size(19.dp)
-            )
+            if (leadingContent != null) {
+                leadingContent()
+            } else {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(

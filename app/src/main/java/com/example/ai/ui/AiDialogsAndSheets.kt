@@ -17,7 +17,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AttachFile
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Description
@@ -52,6 +51,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.designsystem.VeyraAIIcon
 import com.example.ui.theme.VeyraErrorRed
 import com.example.ui.theme.VeyraSuccessGreen
 
@@ -93,7 +93,7 @@ internal fun AiAttachmentOptionsSheet(
                 )
             }
             Text(
-                text = "Attached webpages, documents, photos, and video frames are processed locally on your device by Gemma 4.",
+                text = "Attached webpages, documents, photos, and video frames are processed privately on your device.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -225,7 +225,7 @@ internal fun AiAttachmentOptionsSheet(
                             text = if (hasVisionProjectorInstalled) {
                                 "Select up to 4 JPEG, PNG, or WEBP photos via Android Photo Picker."
                             } else {
-                                "Attach photos now; install Vision (mmproj) in Download Center to analyze."
+                                "Attach photos now; install visual addon in Download Center to analyze."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -285,9 +285,9 @@ internal fun AiAttachmentOptionsSheet(
                         )
                         Text(
                             text = if (hasVisionProjectorInstalled) {
-                                "Extracts key frames & timestamps locally for Gemma 4 Vision analysis."
+                                "Extracts key frames & timestamps privately for visual analysis."
                             } else {
-                                "Extracts video frames; requires Vision (mmproj) in Download Center."
+                                "Extracts video frames; install visual addon in Download Center."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -403,15 +403,15 @@ fun WebpageTextAiDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = {
-            Icon(
-                imageVector = if (mode == WebpageTextAiMode.TRANSLATE) {
-                    Icons.Default.Translate
-                } else {
-                    Icons.Default.AutoAwesome
-                },
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary
-            )
+            if (mode == WebpageTextAiMode.TRANSLATE) {
+                Icon(
+                    imageVector = Icons.Default.Translate,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            } else {
+                VeyraAIIcon(size = 24.dp, contentDescription = null)
+            }
         },
         title = {
             Text(

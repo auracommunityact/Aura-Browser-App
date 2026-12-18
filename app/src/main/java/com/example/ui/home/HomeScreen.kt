@@ -37,6 +37,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
@@ -64,6 +65,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -82,6 +85,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.database.BookmarkEntity
 import com.example.database.HistoryEntity
+import com.example.designsystem.VeyraAIIconBadge
 import com.example.designsystem.VeyraFaviconIcon
 import com.example.designsystem.VeyraIconButton
 import com.example.designsystem.VeyraLogoMark
@@ -398,8 +402,7 @@ fun HomeScreen(
                         onShare = {},
                         onFindInPage = {},
                         onToggleDesktopSite = {},
-                        onOpenSettings = onOpenSettings,
-                        onOpenAiAssistant = onOpenAiAssistant
+                        onOpenSettings = onOpenSettings
                     )
                 }
             }
@@ -435,6 +438,7 @@ fun HomeScreen(
                                     },
                                     onSubmit = { submitQuery(searchQuery) },
                                     onVoiceSearch = onVoiceSearchClick,
+                                    onOpenAiHelper = onOpenAiAssistant,
                                     onExitIncognito = { onTogglePrivateMode(false) },
                                     onEndIncognitoSession = onEndIncognitoSession
                                 )
@@ -504,6 +508,12 @@ fun HomeScreen(
                                     onSubmit = { submitQuery(searchQuery) },
                                     onVoiceSearch = onVoiceSearchClick
                                 )
+
+                                if (onOpenAiAssistant != null) {
+                                    HomeAiHelperButton(
+                                        onClick = onOpenAiAssistant
+                                    )
+                                }
 
                                 if (!searchError.isNullOrBlank()) {
                                     Text(
@@ -947,6 +957,86 @@ private fun ChromeNtpSearchPill(
 }
 
 @Composable
+private fun HomeAiHelperButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(
+            width = 1.dp,
+            brush = Brush.linearGradient(
+                colors = listOf(
+                    Color(0xFF3B82F6).copy(alpha = 0.36f),
+                    Color(0xFF6366F1).copy(alpha = 0.34f),
+                    Color(0xFF8B5CF6).copy(alpha = 0.36f)
+                )
+            )
+        ),
+        shadowElevation = 1.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 56.dp)
+            .testTag("home_ai_helper_button")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            Color(0xFF2563EB).copy(alpha = 0.06f),
+                            Color(0xFF6366F1).copy(alpha = 0.07f),
+                            Color(0xFF8B5CF6).copy(alpha = 0.06f)
+                        )
+                    )
+                )
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            VeyraAIIconBadge(
+                containerSize = 38.dp,
+                iconSize = 21.dp,
+                cornerRadius = 11.dp
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.ai_assistant_title),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = stringResource(R.string.ai_helper_home_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                modifier = Modifier.size(32.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                        contentDescription = stringResource(R.string.ai_helper_open_desc),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun IncognitoNewTabContent(
     incognitoTabCount: Int,
     searchQuery: String,
@@ -954,6 +1044,7 @@ private fun IncognitoNewTabContent(
     onQueryChange: (String) -> Unit,
     onSubmit: () -> Unit,
     onVoiceSearch: () -> Unit,
+    onOpenAiHelper: (() -> Unit)? = null,
     onExitIncognito: () -> Unit,
     onEndIncognitoSession: () -> Unit
 ) {
@@ -996,6 +1087,12 @@ private fun IncognitoNewTabContent(
             onSubmit = onSubmit,
             onVoiceSearch = onVoiceSearch
         )
+
+        if (onOpenAiHelper != null) {
+            HomeAiHelperButton(
+                onClick = onOpenAiHelper
+            )
+        }
 
         Surface(
             shape = RoundedCornerShape(16.dp),

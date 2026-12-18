@@ -16,7 +16,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.ChromeReaderMode
 import androidx.compose.material.icons.filled.AddBox
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Devices
@@ -52,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.designsystem.VeyraAIIcon
 import com.example.ui.theme.VeyraChromeBlue
 
 /**
@@ -95,7 +95,6 @@ fun ChromeOverflowMenu(
     onOpenSettings: () -> Unit,
     isReadingModeActive: Boolean = false,
     onToggleReadingMode: () -> Unit = {},
-    onOpenAiAssistant: (() -> Unit)? = null,
     onSummarizePageWithAi: (() -> Unit)? = null,
     onAskAiAboutPage: (() -> Unit)? = null,
     onExplainSelectedTextWithAi: (() -> Unit)? = null,
@@ -386,73 +385,64 @@ fun ChromeOverflowMenu(
                 )
             }
 
-            if (onOpenAiAssistant != null ||
-                onSummarizePageWithAi != null ||
-                onAskAiAboutPage != null ||
-                onExplainSelectedTextWithAi != null ||
-                onTranslateSelectedTextWithAi != null
+            if (isOnWebPage &&
+                (onSummarizePageWithAi != null ||
+                    onAskAiAboutPage != null ||
+                    onExplainSelectedTextWithAi != null ||
+                    onTranslateSelectedTextWithAi != null)
             ) {
                 HorizontalDivider(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
                     modifier = Modifier.padding(vertical = 2.dp)
                 )
 
-                onOpenAiAssistant?.let { openAi ->
+                onSummarizePageWithAi?.let { summarize ->
                     ChromeMenuItemRow(
-                        icon = Icons.Default.AutoAwesome,
-                        label = "VEYRA AI Assistant",
-                        testTag = "chrome_menu_ai_assistant",
+                        icon = Icons.Default.Summarize,
+                        label = "Summarize page",
+                        testTag = "chrome_menu_ai_summarize",
+                        leadingContent = { VeyraAIIcon(size = 20.dp) },
                         onClick = {
                             onDismiss()
-                            openAi()
+                            summarize()
                         }
                     )
                 }
-                if (isOnWebPage) {
-                    onSummarizePageWithAi?.let { summarize ->
-                        ChromeMenuItemRow(
-                            icon = Icons.Default.Summarize,
-                            label = "Summarize page",
-                            testTag = "chrome_menu_ai_summarize",
-                            onClick = {
-                                onDismiss()
-                                summarize()
-                            }
-                        )
-                    }
-                    onAskAiAboutPage?.let { askPage ->
-                        ChromeMenuItemRow(
-                            icon = Icons.Default.QuestionAnswer,
-                            label = "Ask AI about this page",
-                            testTag = "chrome_menu_ai_ask_page",
-                            onClick = {
-                                onDismiss()
-                                askPage()
-                            }
-                        )
-                    }
-                    onExplainSelectedTextWithAi?.let { explain ->
-                        ChromeMenuItemRow(
-                            icon = Icons.Default.AutoAwesome,
-                            label = "Explain selected text",
-                            testTag = "chrome_menu_ai_explain",
-                            onClick = {
-                                onDismiss()
-                                explain()
-                            }
-                        )
-                    }
-                    onTranslateSelectedTextWithAi?.let { translate ->
-                        ChromeMenuItemRow(
-                            icon = Icons.Default.Translate,
-                            label = "Translate selected text",
-                            testTag = "chrome_menu_ai_translate",
-                            onClick = {
-                                onDismiss()
-                                translate()
-                            }
-                        )
-                    }
+                onAskAiAboutPage?.let { askPage ->
+                    ChromeMenuItemRow(
+                        icon = Icons.Default.QuestionAnswer,
+                        label = "Ask AI Helper about this page",
+                        testTag = "chrome_menu_ai_ask_page",
+                        leadingContent = { VeyraAIIcon(size = 20.dp) },
+                        onClick = {
+                            onDismiss()
+                            askPage()
+                        }
+                    )
+                }
+                onExplainSelectedTextWithAi?.let { explain ->
+                    ChromeMenuItemRow(
+                        icon = Icons.Default.QuestionAnswer,
+                        label = "Explain selected text",
+                        testTag = "chrome_menu_ai_explain",
+                        leadingContent = { VeyraAIIcon(size = 20.dp) },
+                        onClick = {
+                            onDismiss()
+                            explain()
+                        }
+                    )
+                }
+                onTranslateSelectedTextWithAi?.let { translate ->
+                    ChromeMenuItemRow(
+                        icon = Icons.Default.Translate,
+                        label = "Translate selected text",
+                        testTag = "chrome_menu_ai_translate",
+                        leadingContent = { VeyraAIIcon(size = 20.dp) },
+                        onClick = {
+                            onDismiss()
+                            translate()
+                        }
+                    )
                 }
             }
 
@@ -480,6 +470,7 @@ private fun ChromeMenuItemRow(
     label: String,
     testTag: String,
     enabled: Boolean = true,
+    leadingContent: (@Composable () -> Unit)? = null,
     onClick: () -> Unit
 ) {
     Row(
@@ -492,16 +483,20 @@ private fun ChromeMenuItemRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = if (enabled) {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
-            },
-            modifier = Modifier.size(21.dp)
-        )
+        if (leadingContent != null) {
+            leadingContent()
+        } else {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (enabled) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                },
+                modifier = Modifier.size(21.dp)
+            )
+        }
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium.copy(

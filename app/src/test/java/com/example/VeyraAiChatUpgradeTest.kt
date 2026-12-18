@@ -723,7 +723,7 @@ class VeyraAiChatUpgradeTest {
             composeRule.onNodeWithTag("ai_pending_image_preview_bar").assertIsDisplayed()
             composeRule.onNodeWithText("chart.jpg").assertIsDisplayed()
             composeRule.onNodeWithTag("ai_streaming_status_label").assertIsDisplayed()
-            composeRule.onNodeWithText("Searching the web…").assertIsDisplayed()
+            composeRule.onNodeWithText("Searching the web…", substring = true).assertIsDisplayed()
             composeRule.onNodeWithTag("ai_remove_pending_image_button").performClick()
             assertTrue(removedPendingImage)
         } finally {

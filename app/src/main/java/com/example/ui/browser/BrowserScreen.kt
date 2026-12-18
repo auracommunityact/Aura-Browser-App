@@ -8,6 +8,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -79,6 +81,7 @@ import com.example.R
 import com.example.browser.GeckoViewAuthConfigurator
 import com.example.database.BookmarkEntity
 import com.example.database.HistoryEntity
+import com.example.designsystem.VeyraAIIcon
 import com.example.designsystem.VeyraAddressBar
 import com.example.designsystem.VeyraIconButton
 import com.example.designsystem.VeyraLoadingIndicator
@@ -335,6 +338,32 @@ fun BrowserScreen(
                                     .padding(start = if (showHomeButton) 0.dp else 8.dp)
                             )
 
+                            if (onOpenAiAssistant != null) {
+                                IconButton(
+                                    onClick = onOpenAiAssistant,
+                                    modifier = Modifier
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                        .testTag("browser_ai_helper_button")
+                                ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                        border = BorderStroke(
+                                            width = 0.75.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant
+                                        ),
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            VeyraAIIcon(
+                                                size = 19.dp,
+                                                contentDescription = stringResource(R.string.ai_helper_open_desc)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             if (toolbarShortcut != com.example.settings.ToolbarShortcutAction.HOME) {
                                 val (shortcutIcon, shortcutDesc, shortcutAction) = when (toolbarShortcut) {
                                     com.example.settings.ToolbarShortcutAction.NEW_TAB -> Triple(
@@ -439,7 +468,6 @@ fun BrowserScreen(
                                     onOpenSettings = onOpenSettings,
                                     isReadingModeActive = isReadingModeForThisTab,
                                     onToggleReadingMode = onToggleReadingMode,
-                                    onOpenAiAssistant = onOpenAiAssistant,
                                     onSummarizePageWithAi = onSummarizePageWithAi,
                                     onAskAiAboutPage = onAskAiAboutPage,
                                     onExplainSelectedTextWithAi = onExplainSelectedTextWithAi,

@@ -189,7 +189,7 @@ class AiOrchestrator(
             browsingAttempted = hasDirectUrls || (needsSearch && (isOnline || strictLiveWebAsk))
         )
 
-        onActivityStateChanged(AiActivityState.GENERATING, "Generating response via Gemma 4…")
+        onActivityStateChanged(AiActivityState.GENERATING, "Writing response…")
 
         val generationResult = runtimeManager.runAssistantGeneration(
             userPrompt = groundedUserPrompt,

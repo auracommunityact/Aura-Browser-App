@@ -282,7 +282,7 @@ class ChatViewModel private constructor(
         if (!started) {
             _uiState.update {
                 it.copy(
-                    errorBanner = "No staged Gemma 4 GGUF model found yet. Download via VEYRA AI Download Center or select local .gguf files."
+                    errorBanner = "Offline AI model is not installed yet. Download it via AI Helper Download Center."
                 )
             }
         }
@@ -449,6 +449,60 @@ class ChatViewModel private constructor(
                     attachmentProcessing = AttachmentProcessingState.Idle,
                     errorBanner = null,
                     statusBanner = "All local AI conversations deleted"
+                )
+            }
+        }
+    }
+
+    fun attachActiveWebpageContext(
+        pageUrl: String,
+        pageTitle: String,
+        article: ExtractedArticle?
+    ) {
+        val cleanUrl = pageUrl.trim()
+        if (cleanUrl.isBlank()) return
+        if (!cleanUrl.startsWith("http://", ignoreCase = true) &&
+            !cleanUrl.startsWith("https://", ignoreCase = true)
+        ) {
+            return
+        }
+        viewModelScope.launch {
+            val cleanTitle = pageTitle.trim()
+                .ifBlank { article?.title?.trim().orEmpty() }
+                .ifBlank {
+                    com.example.search.SearchUrlResolver.extractHost(cleanUrl)
+                        .ifBlank { "Current webpage" }
+                }
+            val extractedText = article?.let { LocalAiPromptBuilder.formatArticleForContext(it) }.orEmpty()
+            val contextText = extractedText.ifBlank {
+                "Active browser page: $cleanTitle\nURL: $cleanUrl"
+            }
+
+            val currentId = _activeConversationId.value
+            val current = currentId?.let { repository.getConversation(it) }
+            if (current != null &&
+                (current.messageCount == 0 || current.pageUrl.equals(cleanUrl, ignoreCase = true))
+            ) {
+                repository.attachOrClearPageContext(
+                    conversationId = current.id,
+                    pageUrl = cleanUrl,
+                    pageTitle = cleanTitle,
+                    pageContextText = contextText
+                )
+            } else {
+                val newId = repository.createConversation(
+                    title = "Page: ${cleanTitle.take(46)}",
+                    pageUrl = cleanUrl,
+                    pageTitle = cleanTitle,
+                    pageContextText = contextText
+                )
+                _messageWindowLimit.value = MESSAGE_PAGE_SIZE
+                _activeConversationId.value = newId
+            }
+            _uiState.update {
+                it.copy(
+                    errorBanner = null,
+                    statusBanner = null
                 )
             }
         }
@@ -1096,7 +1150,7 @@ class ChatViewModel private constructor(
                 errorBanner = null,
                 statusBanner = null,
                 activityState = AiActivityState.THINKING,
-                activityDetail = "Preparing Gemma 4 context…"
+                activityDetail = "Preparing context…"
             )
         }
 
@@ -1122,7 +1176,7 @@ class ChatViewModel private constructor(
                 it.copy(
                     activityState = AiActivityState.ERROR,
                     activityDetail = null,
-                    errorBanner = "Gemma 4 vision projector (gemma-4-E2B-it-mmproj.gguf) is not installed yet. Download it in AI Download Center to analyze images or videos.",
+                    errorBanner = "Visual analysis addon is not installed yet. Download it in AI Helper Download Center to analyze images or videos.",
                     lastDraftOnError = restoreDraftIfUnready
                 )
             }
@@ -1189,10 +1243,10 @@ class ChatViewModel private constructor(
                     AiActivityState.THINKING
                 },
                 activityDetail = when {
-                    videoAttachment != null -> "Analyzing ${videoAttachment.frames.size} video frames with Gemma 4 Vision…"
-                    resolvedImages.size > 1 -> "Analyzing ${resolvedImages.size} images with Gemma 4 Vision…"
-                    resolvedImages.size == 1 -> "Encoding photo with Gemma 4 Vision…"
-                    else -> "Preparing Gemma 4 E2B context on your device…"
+                    videoAttachment != null -> "Analyzing ${videoAttachment.frames.size} video frames…"
+                    resolvedImages.size > 1 -> "Analyzing ${resolvedImages.size} photos…"
+                    resolvedImages.size == 1 -> "Analyzing photo…"
+                    else -> "Thinking…"
                 },
                 activeGenerationConversationId = conversationId,
                 activeStreamingMessageId = placeholderId,
@@ -1418,7 +1472,7 @@ class ChatViewModel private constructor(
             _uiState.update {
                 it.copy(
                     activityState = AiActivityState.PROCESSING_IMAGE,
-                    activityDetail = "Analyzing photo ${index + 1}/${images.size} with Gemma 4 Vision…"
+                    activityDetail = "Analyzing photo ${index + 1}/${images.size}…"
                 )
             }
             val perImageResult = runtimeManager.runAssistantGeneration(
@@ -1553,7 +1607,7 @@ class ChatViewModel private constructor(
     private fun modelNotReadyErrorMessage(): String {
         return when (val latestState = runtimeManager.uiState.value.modelState) {
             is ModelLoadState.Error -> "${latestState.kind.uiTitle}: ${latestState.message}"
-            else -> "Local Gemma 4 model is not loaded. Download via AI Download Center or select local GGUF files to chat offline."
+            else -> "Offline AI Helper is not ready yet. Install it in AI Helper Download Center."
         }
     }
 

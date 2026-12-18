@@ -45,13 +45,11 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.AttachFile
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
@@ -113,7 +111,8 @@ import com.example.ai.runtime.ModelLoadState
 import com.example.ai.runtime.Phase1RuntimeUiState
 import com.example.database.AiConversationEntity
 import com.example.database.AiMessageEntity
-import com.example.designsystem.VeyraLogoMark
+import com.example.designsystem.VeyraAIIcon
+import com.example.designsystem.VeyraAIIconBadge
 import com.example.ui.theme.VeyraSuccessGreen
 import kotlinx.coroutines.launch
 
@@ -186,14 +185,6 @@ fun AiAssistantScreen(
     var showRenameActiveDialog by remember { mutableStateOf(false) }
     var showAttachmentSheet by remember { mutableStateOf(false) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
-
-    val modelPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        if (uris.isNotEmpty()) {
-            onStageAndLoadModelUris(uris)
-        }
-    }
 
     val documentAttachmentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -371,7 +362,11 @@ fun AiAssistantScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                VeyraLogoMark(size = 28.dp, cornerRadius = 8.dp)
+                                VeyraAIIconBadge(
+                                    containerSize = 32.dp,
+                                    iconSize = 18.dp,
+                                    cornerRadius = 10.dp
+                                )
                                 Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -381,19 +376,10 @@ fun AiAssistantScreen(
                                             text = stringResource(R.string.ai_assistant_title),
                                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                             maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.testTag("ai_top_bar_title")
                                         )
-                                        val statusBadgeLabel = when {
-                                            uiState.isGenerating -> "Generating…"
-                                            runtimeState.modelState is ModelLoadState.Loading ||
-                                                runtimeState.modelState is ModelLoadState.Staging -> "Initializing…"
-                                            runtimeState.modelState is ModelLoadState.Ready -> "AI Ready"
-                                            else -> "Hybrid"
-                                        }
-                                        val isStatusAccent = uiState.isGenerating ||
-                                            runtimeState.modelState is ModelLoadState.Loading ||
-                                            runtimeState.modelState is ModelLoadState.Staging
-                                        val badgeTint = if (isStatusAccent) {
+                                        val badgeTint = if (uiState.isGenerating) {
                                             MaterialTheme.colorScheme.primary
                                         } else {
                                             VeyraSuccessGreen
@@ -415,7 +401,7 @@ fun AiAssistantScreen(
                                                     modifier = Modifier.size(10.dp)
                                                 )
                                                 Text(
-                                                    text = statusBadgeLabel,
+                                                    text = stringResource(R.string.ai_assistant_offline_badge),
                                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                                     color = badgeTint
                                                 )
@@ -423,7 +409,7 @@ fun AiAssistantScreen(
                                         }
                                     }
                                     Text(
-                                        text = uiState.activeModelDisplayName,
+                                        text = "On-Device & Web Helper",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -485,15 +471,15 @@ fun AiAssistantScreen(
                                     if (hasActiveWebTab) {
                                         DropdownMenuItem(
                                             text = { Text("Summarize active webpage") },
-                                            leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
+                                            leadingIcon = { VeyraAIIcon(size = 20.dp) },
                                             onClick = {
                                                 isMoreMenuOpen = false
                                                 onSummarizeActivePage()
                                             }
                                         )
                                         DropdownMenuItem(
-                                            text = { Text("Ask AI about active webpage") },
-                                            leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
+                                            text = { Text("Ask AI Helper about active webpage") },
+                                            leadingIcon = { VeyraAIIcon(size = 20.dp) },
                                             onClick = {
                                                 isMoreMenuOpen = false
                                                 onAskAboutActivePage()
@@ -501,22 +487,13 @@ fun AiAssistantScreen(
                                         )
                                     }
                                     DropdownMenuItem(
-                                        text = { Text("AI Download Center") },
+                                        text = { Text("AI Helper Download Center") },
                                         leadingIcon = { Icon(Icons.Default.CloudDownload, contentDescription = null) },
                                         onClick = {
                                             isMoreMenuOpen = false
                                             onOpenDownloadCenter()
                                         },
                                         modifier = Modifier.testTag("ai_download_center_menu_item")
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Select local GGUF / parts") },
-                                        leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
-                                        onClick = {
-                                            isMoreMenuOpen = false
-                                            modelPickerLauncher.launch(arrayOf("*/*"))
-                                        },
-                                        modifier = Modifier.testTag("ai_select_gguf_menu_item")
                                     )
                                     DropdownMenuItem(
                                         text = { Text("AI Chat Privacy & Storage") },
@@ -888,7 +865,7 @@ fun AiAssistantScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = "${pendingImage.width}×${pendingImage.height} • Gemma 4 Vision",
+                                            text = "${pendingImage.width}×${pendingImage.height} • Ready",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1
@@ -928,7 +905,7 @@ fun AiAssistantScreen(
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
                                         Text(
-                                            text = "${effectivePendingImages.size} photos attached • Gemma 4 Vision",
+                                            text = "${effectivePendingImages.size} photos attached",
                                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
@@ -1045,7 +1022,7 @@ fun AiAssistantScreen(
                                             )
                                         }
                                         Text(
-                                            text = "${pendingVideo.durationLabel} • ${pendingVideo.frames.size} frames • Gemma 4 Vision",
+                                            text = "${pendingVideo.durationLabel} • ${pendingVideo.frames.size} frames",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1
@@ -1135,7 +1112,7 @@ fun AiAssistantScreen(
                                             !activeConversation?.pageContextText.isNullOrBlank() -> "Ask about this webpage…"
                                             pendingVideo != null -> "Ask about this video…"
                                             effectivePendingImages.isNotEmpty() -> "Ask about attached photo(s)…"
-                                            else -> "Message VEYRA AI or paste a URL…"
+                                            else -> "Message AI Helper or paste a URL…"
                                         },
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis

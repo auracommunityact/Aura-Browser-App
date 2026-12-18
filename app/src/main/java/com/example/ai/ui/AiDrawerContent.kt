@@ -63,7 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.ai.assistant.ChatViewModel
 import com.example.ai.data.ConversationEntity
-import com.example.designsystem.VeyraLogoMark
+import com.example.designsystem.VeyraAIIconBadge
 import com.example.ui.theme.VeyraErrorRed
 import com.example.ui.theme.VeyraSuccessGreen
 
@@ -114,15 +114,15 @@ internal fun AiNavigationDrawerSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    VeyraLogoMark(size = 34.dp, cornerRadius = 10.dp)
+                    VeyraAIIconBadge(containerSize = 36.dp, iconSize = 20.dp, cornerRadius = 11.dp)
                     Column {
                         Text(
-                            text = "VEYRA AI",
+                            text = "AI Helper",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Private Local Chats",
+                            text = "Private Chat History",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

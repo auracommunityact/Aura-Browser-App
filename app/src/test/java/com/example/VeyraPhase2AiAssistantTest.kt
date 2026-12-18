@@ -421,7 +421,6 @@ class VeyraPhase2AiAssistantTest {
                     onFindInPage = {},
                     onToggleDesktopSite = {},
                     onOpenSettings = {},
-                    onOpenAiAssistant = {},
                     onSummarizePageWithAi = { summarizeClicked = true },
                     onAskAiAboutPage = {},
                     onExplainSelectedTextWithAi = {},
@@ -430,7 +429,7 @@ class VeyraPhase2AiAssistantTest {
             }
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("chrome_menu_ai_assistant").assertIsDisplayed()
+        composeRule.onNodeWithTag("chrome_menu_ai_assistant").assertDoesNotExist()
         composeRule.onNodeWithTag("chrome_menu_ai_summarize").assertIsDisplayed().performClick()
         assertTrue(summarizeClicked)
     }

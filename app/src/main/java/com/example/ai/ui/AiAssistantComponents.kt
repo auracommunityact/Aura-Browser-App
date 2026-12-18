@@ -88,16 +88,15 @@ import com.example.ai.runtime.DeviceCapabilityChecker
 import com.example.ai.runtime.GenerationState
 import com.example.ai.runtime.ModelLoadState
 import com.example.ai.runtime.Phase1RuntimeUiState
-import com.example.designsystem.VeyraLogoMark
+import com.example.designsystem.VeyraAIIconBadge
+import com.example.designsystem.VeyraAILoadingIcon
 import com.example.search.SearchUrlResolver
-import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.VeyraErrorRed
 import com.example.ui.theme.VeyraSuccessGreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.Locale
 
 @Composable
 internal fun WebpageContextAttachmentCard(
@@ -259,7 +258,7 @@ internal fun AiChatBubbleItem(
                     if (!message.attachmentImageUri.isNullOrBlank()) {
                         LocalFileThumbnailImage(
                             filePath = message.attachmentImageUri,
-                            contentDescription = "Attached photo for VEYRA AI Vision",
+                            contentDescription = "Attached photo for AI Helper",
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 96.dp, max = 210.dp)
@@ -342,29 +341,18 @@ internal fun AiChatBubbleItem(
                 .testTag("ai_assistant_message_bubble"),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Assistant Header (Avatar + VEYRA AI + Model + Status)
+            // Assistant Header (Unified V-AI Icon + AI Helper + Status)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                VeyraLogoMark(size = 24.dp, cornerRadius = 7.dp)
+                VeyraAIIconBadge(containerSize = 26.dp, iconSize = 15.dp, cornerRadius = 8.dp)
                 Text(
-                    text = "VEYRA AI",
+                    text = "AI Helper",
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh
-                ) {
-                    Text(
-                        text = formatShortModelBadge(message.modelId),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                    )
-                }
                 if (status == MessageGenerationStatus.STOPPED || message.isCancelled) {
                     StatusChip(label = "Stopped", isError = false)
                 } else if (status == MessageGenerationStatus.ERROR) {
@@ -392,26 +380,16 @@ internal fun AiChatBubbleItem(
                 onOpenUrl = { url -> onOpenSafeUrl?.invoke(url) }
             )
 
-            // Footer Actions & Telemetry
+            // Clean Footer Actions
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                val metricsLabel = if (message.decodeMs > 0L && message.generatedTokens > 0) {
-                    String.format(
-                        Locale.US,
-                        "%.1f tok/s • %d tok",
-                        (message.generatedTokens * 1000.0) / message.decodeMs.toDouble(),
-                        message.generatedTokens
-                    )
-                } else {
-                    "Local on-device inference"
-                }
                 Text(
-                    text = metricsLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                    text = "Private",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
                 )
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -472,12 +450,6 @@ internal fun AiActivityStatusPill(
     activityDetail: String?,
     modifier: Modifier = Modifier
 ) {
-    val icon = when (activityState) {
-        AiActivityState.SEARCHING -> Icons.Default.Search
-        AiActivityState.READING_PAGE -> Icons.Default.Language
-        AiActivityState.PROCESSING_IMAGE -> Icons.Default.Image
-        else -> Icons.Default.Memory
-    }
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
@@ -493,17 +465,23 @@ internal fun AiActivityStatusPill(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(16.dp),
-                strokeWidth = 2.dp,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(16.dp)
-            )
+            VeyraAILoadingIcon(size = 20.dp)
+            if (activityState == AiActivityState.SEARCHING ||
+                activityState == AiActivityState.READING_PAGE ||
+                activityState == AiActivityState.PROCESSING_IMAGE
+            ) {
+                val icon = when (activityState) {
+                    AiActivityState.SEARCHING -> Icons.Default.Search
+                    AiActivityState.READING_PAGE -> Icons.Default.Language
+                    else -> Icons.Default.Image
+                }
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
             Text(
                 text = activityDetail?.takeIf { it.isNotBlank() } ?: activityState.label,
                 style = MaterialTheme.typography.labelMedium,
@@ -525,23 +503,11 @@ internal fun AiStreamingBubble(
     onOpenSafeUrl: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val pulseTransition = rememberInfiniteTransition(label = "streaming_pulse")
-    val pulseAlpha by pulseTransition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 700),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse_alpha"
-    )
-
     val statusText = when {
-        tokenCount > 0 && activityState == AiActivityState.GENERATING ->
-            "Generating locally • $tokenCount tok"
+        tokenCount > 0 && activityState == AiActivityState.GENERATING -> "AI Helper • Responding…"
         activityState != AiActivityState.IDLE && activityState != AiActivityState.COMPLETED ->
-            activityState.label
-        else -> "Thinking locally…"
+            "AI Helper • ${activityState.label}"
+        else -> "AI Helper • Thinking…"
     }
 
     Column(
@@ -555,14 +521,7 @@ internal fun AiStreamingBubble(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            VeyraLogoMark(size = 24.dp, cornerRadius = 7.dp)
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .alpha(pulseAlpha)
-                    .background(MaterialTheme.colorScheme.primary)
-            )
+            VeyraAILoadingIcon(size = 24.dp)
             Text(
                 text = statusText,
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
@@ -581,7 +540,7 @@ internal fun AiStreamingBubble(
         } else {
             Text(
                 text = activityDetail?.takeIf { it.isNotBlank() }
-                    ?: "Preparing Gemma 4 E2B context on your device…",
+                    ?: "Preparing response…",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -608,20 +567,20 @@ internal fun AiEmptyWelcomeView(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        VeyraLogoMark(size = 56.dp, cornerRadius = 16.dp)
+        VeyraAIIconBadge(containerSize = 60.dp, iconSize = 34.dp, cornerRadius = 18.dp)
 
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
-                text = "What can I help with privately?",
+                text = "How can AI Helper assist you?",
                 style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center
             )
             Text(
-                text = "Runs 100% locally on Google Gemma 4 E2B + llama.cpp ARM64. Encrypted chats stay on your phone.",
+                text = "Private answers on your device with live web search when needed. Encrypted chats stay on your phone.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -646,7 +605,7 @@ internal fun AiEmptyWelcomeView(
                     modifier = Modifier.size(14.dp)
                 )
                 Text(
-                    text = "Local-First Vault • Zero Cloud Transmission",
+                    text = "Local-First Vault • Private Storage",
                     style = MaterialTheme.typography.labelMedium,
                     color = VeyraSuccessGreen
                 )
@@ -674,11 +633,11 @@ internal fun AiEmptyWelcomeView(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Install Gemma 4 E2B on Device",
+                            text = "Install On-Device AI",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
                         )
                         Text(
-                            text = "Download & verify offline weights inside VEYRA Browser.",
+                            text = "Download & verify the offline AI package inside VEYRA Browser.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -823,14 +782,7 @@ internal fun LocalFileThumbnailImage(
     }
 }
 
-private fun formatShortModelBadge(modelId: String): String {
-    val clean = modelId.trim()
-    return when {
-        clean.isBlank() || clean == AiModelIdentifiers.GEMMA_4_E2B_Q4_0 -> AiModelIdentifiers.GEMMA_4_E2B_DISPLAY
-        clean.length > 26 -> clean.removeSuffix(".gguf").take(26)
-        else -> clean.removeSuffix(".gguf")
-    }
-}
+// Removed internal model badge formatter from main chat bubbles to keep UI clean.
 
 @Composable
 internal fun AiSourcesChipRow(
