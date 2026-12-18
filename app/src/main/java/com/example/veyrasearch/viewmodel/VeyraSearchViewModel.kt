@@ -1,0 +1,1006 @@
+package com.example.veyrasearch.viewmodel
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.veyrasearch.data.CloudWebmasterDataSource
+import com.example.veyrasearch.data.Phase1LocalWebmasterRepository
+import com.example.veyrasearch.data.UnconfiguredVeyraSearchApiClient
+import com.example.veyrasearch.data.VeyraSearchApiClient
+import com.example.veyrasearch.data.VeyraSearchApiResponse
+import com.example.veyrasearch.data.VeyraWebmasterRepository
+import com.example.veyrasearch.data.WebmasterActionOutcome
+import com.example.veyrasearch.data.WebmasterBackendResult
+import com.example.veyrasearch.data.WebmasterDomainNormalizer
+import com.example.veyrasearch.model.SavedSearchEntry
+import com.example.veyrasearch.model.SubmittedWebsiteRecord
+import com.example.veyrasearch.model.VeyraSafeSearchLevel
+import com.example.veyrasearch.model.VeyraSearchCategory
+import com.example.veyrasearch.model.VeyraSearchFilters
+import com.example.veyrasearch.model.VeyraSearchResultState
+import com.example.veyrasearch.model.VeyraSearchTab
+import com.example.veyrasearch.model.VeyraSearchUiState
+import com.example.veyrasearch.model.VeyraSortOrder
+import com.example.veyrasearch.model.VeyraTimeRange
+import com.example.veyrasearch.model.WebmasterVerificationMethod
+import com.example.veyrasearch.model.WebmasterVerificationStatus
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+class VeyraSearchViewModel(
+    private val searchApiClient: VeyraSearchApiClient = UnconfiguredVeyraSearchApiClient(),
+    private val webmasterRepository: VeyraWebmasterRepository = Phase1LocalWebmasterRepository(),
+    private val cloudWebmasterRepository: CloudWebmasterDataSource? = null,
+    private val onRecordRecentSearch: (String) -> Unit = {},
+    private val onRemoveRecentSearch: (String) -> Unit = {},
+    private val onClearRecentSearches: () -> Unit = {}
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(
+        VeyraSearchUiState(
+            isSearchBackendConnected = searchApiClient.isConfigured,
+            isWebmasterCloudConnected = false,
+            isWebmasterBackendWorkerConfigured = cloudWebmasterRepository?.isBackendWorkerConfigured == true
+        )
+    )
+    val uiState: StateFlow<VeyraSearchUiState> = _uiState.asStateFlow()
+
+    private var activeSearchJob: Job? = null
+    private var activeWebmasterSyncJob: Job? = null
+    private var boundUid: String? = null
+
+    fun syncExternalRecentSearches(searches: List<String>) {
+        _uiState.update { current ->
+            if (current.recentSearches == searches) current
+            else current.copy(recentSearches = searches)
+        }
+    }
+
+    fun bindAuthenticatedUser(uid: String?, forceRestart: Boolean = false) {
+        val cleanUid = uid?.takeIf { it.isNotBlank() }
+        if (!forceRestart && cleanUid == boundUid && (cleanUid == null || activeWebmasterSyncJob?.isActive == true)) {
+            return
+        }
+        boundUid = cleanUid
+        activeWebmasterSyncJob?.cancel()
+        activeWebmasterSyncJob = null
+
+        if (cloudWebmasterRepository == null) {
+            _uiState.update { it.copy(webmasterAuthenticatedUid = cleanUid) }
+            return
+        }
+
+        if (cleanUid == null) {
+            _uiState.update {
+                it.copy(
+                    isWebmasterCloudConnected = false,
+                    webmasterAuthenticatedUid = null,
+                    isWebmasterLoading = false,
+                    webmasterError = null,
+                    webmasterActionBanner = null,
+                    submittedSites = emptyList(),
+                    selectedSiteId = null,
+                    webmasterVerifications = emptyList(),
+                    webmasterSitemaps = emptyList(),
+                    webmasterIndexedPages = emptyList(),
+                    webmasterCrawlJobs = emptyList(),
+                    webmasterCrawlLogs = emptyList(),
+                    webmasterRemovalRequests = emptyList()
+                )
+            }
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                isWebmasterCloudConnected = true,
+                webmasterAuthenticatedUid = cleanUid,
+                isWebmasterLoading = true,
+                webmasterError = null
+            )
+        }
+
+        activeWebmasterSyncJob = viewModelScope.launch {
+            launch {
+                cloudWebmasterRepository.observeWebsites(cleanUid)
+                    .catch { err ->
+                        if (err is CancellationException) throw err
+                        _uiState.update {
+                            it.copy(
+                                isWebmasterLoading = false,
+                                webmasterError = err.message ?: "Failed to sync websites from Cloud Firestore."
+                            )
+                        }
+                    }
+                    .collect { sites ->
+                        _uiState.update { current ->
+                            val activeId = current.selectedSiteId?.takeIf { id -> sites.any { it.id == id } }
+                                ?: sites.firstOrNull()?.id
+                            val activeSite = sites.firstOrNull { it.id == activeId }
+                            val updatedSitemap = if (current.sitemapInput.isBlank() && activeSite != null) {
+                                activeSite.sitemapUrl ?: "https://${activeSite.domain}/sitemap.xml"
+                            } else current.sitemapInput
+                            current.copy(
+                                isWebmasterLoading = false,
+                                webmasterError = null,
+                                submittedSites = sites,
+                                selectedSiteId = activeId,
+                                sitemapInput = updatedSitemap
+                            )
+                        }
+                    }
+            }
+            launch {
+                cloudWebmasterRepository.observeVerifications(cleanUid)
+                    .catch { err -> if (err is CancellationException) throw err }
+                    .collect { list ->
+                        _uiState.update { it.copy(webmasterVerifications = list) }
+                    }
+            }
+            launch {
+                cloudWebmasterRepository.observeSitemaps(cleanUid)
+                    .catch { err -> if (err is CancellationException) throw err }
+                    .collect { list ->
+                        _uiState.update { it.copy(webmasterSitemaps = list) }
+                    }
+            }
+            launch {
+                cloudWebmasterRepository.observeIndexedPages(cleanUid)
+                    .catch { err -> if (err is CancellationException) throw err }
+                    .collect { list ->
+                        _uiState.update { it.copy(webmasterIndexedPages = list) }
+                    }
+            }
+            launch {
+                cloudWebmasterRepository.observeCrawlJobs(cleanUid)
+                    .catch { err -> if (err is CancellationException) throw err }
+                    .collect { list ->
+                        _uiState.update { it.copy(webmasterCrawlJobs = list) }
+                    }
+            }
+            launch {
+                cloudWebmasterRepository.observeCrawlLogs(cleanUid)
+                    .catch { err -> if (err is CancellationException) throw err }
+                    .collect { list ->
+                        _uiState.update { it.copy(webmasterCrawlLogs = list) }
+                    }
+            }
+            launch {
+                cloudWebmasterRepository.observeRemovalRequests(cleanUid)
+                    .catch { err -> if (err is CancellationException) throw err }
+                    .collect { list ->
+                        _uiState.update { it.copy(webmasterRemovalRequests = list) }
+                    }
+            }
+        }
+    }
+
+    fun retryWebmasterSync() {
+        bindAuthenticatedUser(boundUid, forceRestart = true)
+    }
+
+    fun applyInitialRoute(tab: VeyraSearchTab, initialQuery: String) {
+        val clean = initialQuery.trim()
+        if (clean.isNotEmpty()) {
+            _uiState.update {
+                it.copy(
+                    homeDraftQuery = clean,
+                    searchQuery = clean
+                )
+            }
+            submitSearch(clean, category = _uiState.value.activeCategory, page = 1)
+        } else {
+            _uiState.update { it.copy(activeTab = tab) }
+        }
+    }
+
+    fun selectTab(tab: VeyraSearchTab) {
+        _uiState.update { it.copy(activeTab = tab) }
+    }
+
+    fun handleBackPress(): Boolean {
+        val current = _uiState.value.activeTab
+        return if (current != VeyraSearchTab.HOME) {
+            _uiState.update { it.copy(activeTab = VeyraSearchTab.HOME) }
+            true
+        } else {
+            false
+        }
+    }
+
+    fun updateHomeDraftQuery(value: String) {
+        _uiState.update { it.copy(homeDraftQuery = value) }
+    }
+
+    fun updateSearchQuery(value: String) {
+        _uiState.update { it.copy(searchQuery = value) }
+    }
+
+    fun submitSearch(
+        rawQuery: String,
+        category: VeyraSearchCategory = _uiState.value.activeCategory,
+        page: Int = 1
+    ) {
+        val cleanQuery = rawQuery.trim()
+        if (cleanQuery.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    activeTab = VeyraSearchTab.SEARCH,
+                    activeCategory = category,
+                    resultsState = VeyraSearchResultState.Idle
+                )
+            }
+            return
+        }
+
+        val stateSnapshot = _uiState.value
+        val updatedRecent = if (stateSnapshot.saveSearchHistoryEnabled) {
+            onRecordRecentSearch(cleanQuery)
+            (listOf(cleanQuery) + stateSnapshot.recentSearches.filterNot {
+                it.equals(cleanQuery, ignoreCase = true)
+            }).take(15)
+        } else {
+            stateSnapshot.recentSearches
+        }
+
+        _uiState.update {
+            it.copy(
+                activeTab = VeyraSearchTab.SEARCH,
+                homeDraftQuery = cleanQuery,
+                searchQuery = cleanQuery,
+                activeCategory = category,
+                currentPage = page.coerceAtLeast(1),
+                recentSearches = updatedRecent,
+                resultsState = VeyraSearchResultState.Loading(cleanQuery, category)
+            )
+        }
+
+        activeSearchJob?.cancel()
+        val filters = _uiState.value.filters
+        activeSearchJob = viewModelScope.launch {
+            when (val res = searchApiClient.search(cleanQuery, category, filters, page.coerceAtLeast(1))) {
+                is VeyraSearchApiResponse.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            currentPage = res.page,
+                            resultsState = VeyraSearchResultState.Success(
+                                query = cleanQuery,
+                                category = category,
+                                webResults = res.webResults,
+                                imageResults = res.imageResults,
+                                newsResults = res.newsResults,
+                                page = res.page,
+                                totalPages = res.totalPages,
+                                hasNextPage = res.hasNextPage
+                            )
+                        )
+                    }
+                }
+
+                VeyraSearchApiResponse.Empty -> {
+                    _uiState.update {
+                        it.copy(resultsState = VeyraSearchResultState.Empty(cleanQuery, category))
+                    }
+                }
+
+                is VeyraSearchApiResponse.NotConfigured -> {
+                    _uiState.update {
+                        it.copy(
+                            resultsState = VeyraSearchResultState.BackendNotConfigured(
+                                query = cleanQuery,
+                                category = category,
+                                detail = res.reason
+                            )
+                        )
+                    }
+                }
+
+                is VeyraSearchApiResponse.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            resultsState = VeyraSearchResultState.Error(
+                                query = cleanQuery,
+                                category = category,
+                                message = res.message
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun selectSearchCategory(category: VeyraSearchCategory) {
+        val q = _uiState.value.searchQuery.trim()
+        _uiState.update { it.copy(activeCategory = category, currentPage = 1) }
+        if (q.isNotEmpty()) {
+            submitSearch(q, category = category, page = 1)
+        }
+    }
+
+    fun toggleFiltersPanel() {
+        _uiState.update { it.copy(showFiltersPanel = !it.showFiltersPanel) }
+    }
+
+    fun updateSafeSearch(level: VeyraSafeSearchLevel) {
+        updateFilters(_uiState.value.filters.copy(safeSearch = level))
+    }
+
+    fun updateTimeRange(range: VeyraTimeRange) {
+        updateFilters(_uiState.value.filters.copy(timeRange = range))
+    }
+
+    fun updateSortOrder(sort: VeyraSortOrder) {
+        updateFilters(_uiState.value.filters.copy(sortOrder = sort))
+    }
+
+    fun updateRegionCode(region: String) {
+        updateFilters(_uiState.value.filters.copy(regionCode = region))
+    }
+
+    private fun updateFilters(newFilters: VeyraSearchFilters) {
+        _uiState.update { it.copy(filters = newFilters, currentPage = 1) }
+        val q = _uiState.value.searchQuery.trim()
+        if (q.isNotEmpty()) {
+            submitSearch(q, category = _uiState.value.activeCategory, page = 1)
+        }
+    }
+
+    fun selectPage(page: Int) {
+        val targetPage = page.coerceAtLeast(1)
+        val q = _uiState.value.searchQuery.trim()
+        _uiState.update { it.copy(currentPage = targetPage) }
+        if (q.isNotEmpty()) {
+            submitSearch(q, category = _uiState.value.activeCategory, page = targetPage)
+        }
+    }
+
+    fun toggleSaveSearch(query: String, category: VeyraSearchCategory) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return
+        _uiState.update { state ->
+            val exists = state.savedSearches.any {
+                it.query.equals(clean, ignoreCase = true) && it.category == category
+            }
+            val updated = if (exists) {
+                state.savedSearches.filterNot {
+                    it.query.equals(clean, ignoreCase = true) && it.category == category
+                }
+            } else {
+                listOf(
+                    SavedSearchEntry(
+                        id = UUID.randomUUID().toString(),
+                        query = clean,
+                        category = category,
+                        savedAtMs = System.currentTimeMillis()
+                    )
+                ) + state.savedSearches
+            }
+            state.copy(savedSearches = updated)
+        }
+    }
+
+    fun removeSavedSearch(id: String) {
+        _uiState.update { state ->
+            state.copy(savedSearches = state.savedSearches.filterNot { it.id == id })
+        }
+    }
+
+    fun setSaveSearchHistoryEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(saveSearchHistoryEnabled = enabled) }
+    }
+
+    fun removeRecentSearchItem(query: String) {
+        onRemoveRecentSearch(query)
+        _uiState.update { state ->
+            state.copy(recentSearches = state.recentSearches.filterNot { it == query })
+        }
+    }
+
+    fun clearAllRecentSearches() {
+        onClearRecentSearches()
+        _uiState.update { it.copy(recentSearches = emptyList()) }
+    }
+
+    // ==================== Webmaster Console Actions ====================
+
+    fun setWebmasterAddFormVisible(visible: Boolean) {
+        _uiState.update {
+            it.copy(
+                webmasterAddFormVisible = visible,
+                webmasterDomainError = null
+            )
+        }
+    }
+
+    fun updateWebmasterDomainInput(domain: String) {
+        _uiState.update { it.copy(webmasterDomainInput = domain, webmasterDomainError = null) }
+    }
+
+    fun dismissWebmasterBanner() {
+        _uiState.update { it.copy(webmasterActionBanner = null, webmasterError = null) }
+    }
+
+    fun submitWebsiteDraft(method: WebmasterVerificationMethod = WebmasterVerificationMethod.HTML_META_TAG) {
+        val raw = _uiState.value.webmasterDomainInput
+        val cloudRepo = cloudWebmasterRepository
+        if (cloudRepo == null) {
+            when (val outcome = webmasterRepository.createDraftWebsite(raw, method)) {
+                is WebmasterActionOutcome.ValidationError -> {
+                    _uiState.update { it.copy(webmasterDomainError = outcome.message) }
+                }
+
+                is WebmasterActionOutcome.DraftSaved -> {
+                    _uiState.update { state ->
+                        val deduplicated = listOf(outcome.site) +
+                            state.submittedSites.filterNot { it.domain == outcome.site.domain }
+                        state.copy(
+                            webmasterAddFormVisible = false,
+                            webmasterDomainInput = "",
+                            webmasterDomainError = null,
+                            submittedSites = deduplicated,
+                            selectedSiteId = outcome.site.id,
+                            sitemapInput = "https://${outcome.site.domain}/sitemap.xml",
+                            sitemapFeedback = outcome.note
+                        )
+                    }
+                }
+
+                is WebmasterActionOutcome.BackendPending -> {
+                    _uiState.update { it.copy(sitemapFeedback = outcome.message) }
+                }
+            }
+            return
+        }
+
+        if (_uiState.value.webmasterAuthenticatedUid.isNullOrBlank()) {
+            _uiState.update {
+                it.copy(webmasterDomainError = "Sign in on the Profile tab first to submit a website to Cloud Firestore.")
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isWebmasterSubmitting = true, webmasterDomainError = null, webmasterError = null) }
+            val result = cloudRepo.submitWebsite(raw, method)
+            result.fold(
+                onSuccess = { site ->
+                    _uiState.update { current ->
+                        val merged = listOf(site) + current.submittedSites.filterNot { it.id == site.id }
+                        current.copy(
+                            isWebmasterSubmitting = false,
+                            webmasterAddFormVisible = false,
+                            webmasterDomainInput = "",
+                            webmasterDomainError = null,
+                            submittedSites = merged,
+                            selectedSiteId = site.id,
+                            sitemapInput = "https://${site.domain}/sitemap.xml",
+                            webmasterActionBanner = "Website ${site.domain} saved (Pending verification). Place the token below and tap Verify."
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isWebmasterSubmitting = false,
+                            webmasterDomainError = err.message ?: "Unable to submit website."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun selectSubmittedSite(siteId: String) {
+        val selected = _uiState.value.submittedSites.firstOrNull { it.id == siteId }
+        _uiState.update {
+            it.copy(
+                selectedSiteId = siteId,
+                sitemapInput = selected?.sitemapUrl ?: selected?.let { s -> "https://${s.domain}/sitemap.xml" }.orEmpty(),
+                webmasterError = null,
+                webmasterActionBanner = null,
+                sitemapFeedback = null
+            )
+        }
+    }
+
+    fun selectVerificationMethod(siteId: String, method: WebmasterVerificationMethod) {
+        _uiState.update { state ->
+            state.copy(
+                submittedSites = state.submittedSites.map { site ->
+                    if (site.id == siteId) site.copy(selectedMethod = method) else site
+                }
+            )
+        }
+        val site = _uiState.value.submittedSites.firstOrNull { it.id == siteId }
+        val cloudRepo = cloudWebmasterRepository
+        if (cloudRepo != null && site != null && !site.isVerified) {
+            viewModelScope.launch {
+                cloudRepo.updateVerificationMethod(siteId, method)
+                    .onFailure { err ->
+                        _uiState.update {
+                            it.copy(webmasterError = err.message ?: "Unable to save verification method.")
+                        }
+                    }
+            }
+        }
+    }
+
+    fun regenerateTokenForSelectedSite() {
+        val cloudRepo = cloudWebmasterRepository ?: return
+        val site = currentSelectedSite() ?: return
+        if (site.isVerified) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isWebmasterVerifying = true, webmasterError = null) }
+            cloudRepo.regenerateVerificationToken(site.id).fold(
+                onSuccess = { newToken ->
+                    _uiState.update { current ->
+                        current.copy(
+                            isWebmasterVerifying = false,
+                            submittedSites = current.submittedSites.map { s ->
+                                if (s.id == site.id) {
+                                    s.copy(
+                                        verificationToken = newToken,
+                                        hasLocalRawToken = true
+                                    )
+                                } else s
+                            },
+                            webmasterActionBanner = "Generated a fresh verification token hash in Cloud Firestore for ${site.domain}."
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isWebmasterVerifying = false,
+                            webmasterError = err.message ?: "Failed to regenerate token."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun verifySelectedWebsite() {
+        val cloudRepo = cloudWebmasterRepository ?: return
+        val site = currentSelectedSite()
+        if (site == null) {
+            _uiState.update { it.copy(webmasterError = "Add a website property before verifying ownership.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isWebmasterVerifying = true,
+                    webmasterError = null,
+                    webmasterActionBanner = null
+                )
+            }
+            when (val res = cloudRepo.verifyWebsiteLive(site.id, site.selectedMethod)) {
+                is WebmasterBackendResult.Success -> {
+                    val data = res.data
+                    _uiState.update { current ->
+                        current.copy(
+                            isWebmasterVerifying = false,
+                            submittedSites = current.submittedSites.map { s ->
+                                if (s.id == site.id) {
+                                    s.copy(
+                                        isVerified = data.verified,
+                                        verificationStatus = if (data.verified) {
+                                            WebmasterVerificationStatus.VERIFIED
+                                        } else {
+                                            WebmasterVerificationStatus.VERIFICATION_FAILED
+                                        },
+                                        backendStatus = if (data.verified) "Verified" else data.message,
+                                        robotsStatus = data.robotsStatus ?: s.robotsStatus,
+                                        sitemapUrl = data.discoveredSitemaps.firstOrNull() ?: s.sitemapUrl
+                                    )
+                                } else s
+                            },
+                            webmasterActionBanner = if (data.verified) {
+                                "Ownership verified for ${site.domain}. ${data.robotsStatus.orEmpty()}"
+                            } else data.message,
+                            webmasterError = if (data.verified) null else data.message
+                        )
+                    }
+                }
+
+                is WebmasterBackendResult.WorkerNotConfigured -> {
+                    _uiState.update {
+                        it.copy(
+                            isWebmasterVerifying = false,
+                            webmasterActionBanner = res.message
+                        )
+                    }
+                }
+
+                is WebmasterBackendResult.Failure -> {
+                    _uiState.update { current ->
+                        current.copy(
+                            isWebmasterVerifying = false,
+                            submittedSites = current.submittedSites.map { s ->
+                                if (s.id == site.id && !s.isVerified) {
+                                    s.copy(
+                                        verificationStatus = WebmasterVerificationStatus.VERIFICATION_FAILED,
+                                        backendStatus = "Verification failed",
+                                        verificationFailureReason = res.message
+                                    )
+                                } else s
+                            },
+                            webmasterError = res.message
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun updateSitemapInput(value: String) {
+        _uiState.update { it.copy(sitemapInput = value, sitemapFeedback = null) }
+    }
+
+    fun submitSitemapDraft() {
+        val state = _uiState.value
+        val activeSite = currentSelectedSite()
+        val cloudRepo = cloudWebmasterRepository
+
+        if (cloudRepo == null) {
+            val domain = activeSite?.domain ?: webmasterRepository.normalizeWebsiteDomain(state.sitemapInput).orEmpty()
+            if (domain.isBlank()) {
+                _uiState.update {
+                    it.copy(sitemapFeedback = "Add a website domain first or enter a full sitemap URL (https://example.org/sitemap.xml).")
+                }
+                return
+            }
+            when (val outcome = webmasterRepository.validateSitemapUrl(domain, state.sitemapInput)) {
+                is WebmasterActionOutcome.ValidationError -> {
+                    _uiState.update { it.copy(sitemapFeedback = outcome.message) }
+                }
+
+                is WebmasterActionOutcome.BackendPending -> {
+                    val resolvedUrl = state.sitemapInput.trim().let { raw ->
+                        if (raw.contains("://")) raw else "https://$domain/${raw.trimStart('/')}"
+                    }
+                    _uiState.update { current ->
+                        current.copy(
+                            sitemapFeedback = outcome.message,
+                            submittedSites = current.submittedSites.map { site ->
+                                if (activeSite != null && site.id == activeSite.id) {
+                                    site.copy(sitemapUrl = resolvedUrl)
+                                } else site
+                            }
+                        )
+                    }
+                }
+
+                is WebmasterActionOutcome.DraftSaved -> Unit
+            }
+            return
+        }
+
+        if (activeSite == null) {
+            _uiState.update { it.copy(sitemapFeedback = "Add and select a website property first.") }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSitemapDiscovering = true, sitemapFeedback = null) }
+            val saveRes = cloudRepo.saveSitemapDraftUrl(activeSite.id, activeSite.domain, state.sitemapInput)
+            val savedUrl = saveRes.getOrElse { err ->
+                _uiState.update {
+                    it.copy(
+                        isSitemapDiscovering = false,
+                        sitemapFeedback = err.message ?: "Invalid sitemap URL."
+                    )
+                }
+                return@launch
+            }
+
+            if (!activeSite.isVerified) {
+                _uiState.update { current ->
+                    current.copy(
+                        isSitemapDiscovering = false,
+                        submittedSites = current.submittedSites.map { s ->
+                            if (s.id == activeSite.id) s.copy(sitemapUrl = savedUrl) else s
+                        },
+                        sitemapFeedback = "Sitemap URL saved ($savedUrl). Verify domain ownership first to run live sitemap discovery and queue crawl jobs."
+                    )
+                }
+                return@launch
+            }
+
+            when (val discovery = cloudRepo.discoverSitemapsLive(activeSite.id, savedUrl)) {
+                is WebmasterBackendResult.Success -> {
+                    val d = discovery.data
+                    _uiState.update { current ->
+                        current.copy(
+                            isSitemapDiscovering = false,
+                            submittedSites = current.submittedSites.map { s ->
+                                if (s.id == activeSite.id) {
+                                    s.copy(
+                                        sitemapUrl = savedUrl,
+                                        robotsStatus = d.robotsStatus,
+                                        crawlDelaySeconds = d.crawlDelaySeconds,
+                                        sitemapDiscoveryStatus = "Sitemap discovered (${d.queuedCrawlJobs} URLs queued)"
+                                    )
+                                } else s
+                            },
+                            sitemapFeedback = "Discovered ${d.discoveredSitemapCount} sitemap(s). Queued ${d.queuedCrawlJobs} crawl job(s) " +
+                                "(${d.blockedByRobotsCount} blocked by robots.txt)."
+                        )
+                    }
+                }
+
+                is WebmasterBackendResult.WorkerNotConfigured -> {
+                    _uiState.update {
+                        it.copy(
+                            isSitemapDiscovering = false,
+                            sitemapFeedback = "Sitemap URL saved in Firestore ($savedUrl). ${discovery.message}"
+                        )
+                    }
+                }
+
+                is WebmasterBackendResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            isSitemapDiscovering = false,
+                            sitemapFeedback = "Sitemap URL saved, but discovery failed: ${discovery.message}"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun updateInspectionUrl(value: String) {
+        _uiState.update {
+            it.copy(
+                urlInspection = it.urlInspection.copy(
+                    targetUrl = value,
+                    error = null
+                )
+            )
+        }
+    }
+
+    fun submitUrlInspection() {
+        val state = _uiState.value
+        val raw = state.urlInspection.targetUrl
+        val cloudRepo = cloudWebmasterRepository
+
+        if (cloudRepo == null) {
+            when (val outcome = webmasterRepository.validateInspectionUrl(raw)) {
+                is WebmasterActionOutcome.ValidationError -> {
+                    _uiState.update {
+                        it.copy(urlInspection = it.urlInspection.copy(error = outcome.message, statusNote = null))
+                    }
+                }
+
+                is WebmasterActionOutcome.BackendPending -> {
+                    _uiState.update {
+                        it.copy(
+                            urlInspection = it.urlInspection.copy(
+                                lastCheckedAt = System.currentTimeMillis(),
+                                statusNote = outcome.message,
+                                error = null
+                            )
+                        )
+                    }
+                }
+
+                is WebmasterActionOutcome.DraftSaved -> Unit
+            }
+            return
+        }
+
+        val activeSite = currentSelectedSite()
+        if (activeSite == null) {
+            _uiState.update {
+                it.copy(urlInspection = it.urlInspection.copy(error = "Add and select a website property first."))
+            }
+            return
+        }
+        val resolved = WebmasterDomainNormalizer.resolveCandidateUrl(raw, activeSite.domain)
+        if (resolved == null || !WebmasterDomainNormalizer.isUrlWithinVerifiedDomain(resolved, activeSite.domain)) {
+            _uiState.update {
+                it.copy(
+                    urlInspection = it.urlInspection.copy(
+                        error = "Enter a valid public URL inside ${activeSite.domain}.",
+                        statusNote = null
+                    )
+                )
+            }
+            return
+        }
+        if (!activeSite.isVerified) {
+            _uiState.update {
+                it.copy(
+                    urlInspection = it.urlInspection.copy(
+                        error = "Verify ownership of ${activeSite.domain} before running live URL inspection."
+                    )
+                )
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isUrlInspecting = true, urlInspection = it.urlInspection.copy(error = null)) }
+            when (val res = cloudRepo.inspectUrlLive(activeSite.id, resolved)) {
+                is WebmasterBackendResult.Success -> {
+                    val d = res.data
+                    _uiState.update {
+                        it.copy(
+                            isUrlInspecting = false,
+                            urlInspection = it.urlInspection.copy(
+                                targetUrl = d.targetUrl,
+                                canonicalUrl = d.canonicalUrl,
+                                robotsAllowed = d.robotsAllowed,
+                                httpStatus = d.httpStatus,
+                                indexStatusLabel = d.indexStatus,
+                                lastCheckedAt = System.currentTimeMillis(),
+                                statusNote = d.note,
+                                error = null
+                            )
+                        )
+                    }
+                }
+
+                is WebmasterBackendResult.WorkerNotConfigured -> {
+                    _uiState.update {
+                        it.copy(
+                            isUrlInspecting = false,
+                            urlInspection = it.urlInspection.copy(
+                                lastCheckedAt = System.currentTimeMillis(),
+                                statusNote = res.message,
+                                error = null
+                            )
+                        )
+                    }
+                }
+
+                is WebmasterBackendResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            isUrlInspecting = false,
+                            urlInspection = it.urlInspection.copy(error = res.message)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun requestCrawlForSelectedSite() {
+        val state = _uiState.value
+        val activeSite = currentSelectedSite()
+        val cloudRepo = cloudWebmasterRepository
+        val target = activeSite?.let { "https://${it.domain}/" }
+            ?: state.urlInspection.targetUrl.trim().takeIf { it.isNotBlank() }
+
+        if (cloudRepo == null) {
+            if (target == null) {
+                _uiState.update {
+                    it.copy(sitemapFeedback = "Select or add a website before requesting a crawl.")
+                }
+                return
+            }
+            _uiState.update { current ->
+                val updated = (listOf("$target (Pending Cloud Firestore Queue)") + current.pendingCrawlRequests).distinct().take(10)
+                current.copy(
+                    pendingCrawlRequests = updated,
+                    sitemapFeedback = "Crawl request staged locally for $target. Live crawling requires Cloud Firestore & VEYRA Crawler backend."
+                )
+            }
+            return
+        }
+
+        if (activeSite == null) {
+            _uiState.update { it.copy(sitemapFeedback = "Select or add a website before requesting a crawl.") }
+            return
+        }
+        if (!activeSite.isVerified) {
+            _uiState.update {
+                it.copy(sitemapFeedback = "Verify ${activeSite.domain} ownership before queuing a crawl job.")
+            }
+            return
+        }
+
+        val crawlUrl = state.urlInspection.targetUrl.trim().takeIf {
+            it.isNotBlank() && WebmasterDomainNormalizer.isUrlWithinVerifiedDomain(it, activeSite.domain)
+        } ?: "https://${activeSite.domain}/"
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSitemapDiscovering = true, sitemapFeedback = null) }
+            when (val res = cloudRepo.requestCrawlLive(activeSite.id, crawlUrl)) {
+                is WebmasterBackendResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            isSitemapDiscovering = false,
+                            sitemapFeedback = res.data.note.ifBlank { "Queued crawl job for $crawlUrl (${res.data.crawlStatus})." }
+                        )
+                    }
+                }
+
+                is WebmasterBackendResult.WorkerNotConfigured -> {
+                    _uiState.update { it.copy(isSitemapDiscovering = false, sitemapFeedback = res.message) }
+                }
+
+                is WebmasterBackendResult.Failure -> {
+                    _uiState.update { it.copy(isSitemapDiscovering = false, sitemapFeedback = res.message) }
+                }
+            }
+        }
+    }
+
+    fun updateRemovalTargetUrl(value: String) {
+        _uiState.update { it.copy(removalTargetUrlInput = value, removalFormError = null) }
+    }
+
+    fun updateRemovalReason(value: String) {
+        _uiState.update { it.copy(removalReasonInput = value, removalFormError = null) }
+    }
+
+    fun submitRemovalRequest() {
+        val cloudRepo = cloudWebmasterRepository ?: return
+        val activeSite = currentSelectedSite()
+        if (activeSite == null) {
+            _uiState.update { it.copy(removalFormError = "Select a website property first.") }
+            return
+        }
+        val state = _uiState.value
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmittingRemoval = true, removalFormError = null) }
+            cloudRepo.submitRemovalRequest(
+                websiteId = activeSite.id,
+                domain = activeSite.domain,
+                rawTargetUrl = state.removalTargetUrlInput,
+                reason = state.removalReasonInput
+            ).fold(
+                onSuccess = {
+                    _uiState.update {
+                        it.copy(
+                            isSubmittingRemoval = false,
+                            removalTargetUrlInput = "",
+                            removalReasonInput = "",
+                            removalFormError = null,
+                            webmasterActionBanner = "Removal request submitted for ${state.removalTargetUrlInput.trim().ifBlank { activeSite.domain }}."
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isSubmittingRemoval = false,
+                            removalFormError = err.message ?: "Unable to submit removal request."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun requestDeveloperApiKey(label: String) {
+        val clean = label.trim().ifBlank { "Unnamed Key" }
+        _uiState.update {
+            it.copy(
+                developerPortalNotice = "Cannot provision key '$clean': VEYRA Developer Gateway & Key Management API is not deployed in Phase 1 yet."
+            )
+        }
+    }
+
+    fun dismissDeveloperPortalNotice() {
+        _uiState.update { it.copy(developerPortalNotice = null) }
+    }
+
+    private fun currentSelectedSite(): SubmittedWebsiteRecord? {
+        val state = _uiState.value
+        return state.submittedSites.firstOrNull { it.id == state.selectedSiteId }
+            ?: state.submittedSites.firstOrNull()
+    }
+}

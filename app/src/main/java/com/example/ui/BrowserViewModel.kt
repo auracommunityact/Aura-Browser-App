@@ -1458,6 +1458,13 @@ class BrowserViewModel(
         }
     }
 
+    fun recordRecentSearch(query: String) {
+        val activeIsIncognito = tabManager.getActiveTab()?.isIncognito == true
+        if (!activeIsIncognito) {
+            recentSearchesStore.recordSearch(query)
+        }
+    }
+
     fun removeRecentSearch(query: String) {
         recentSearchesStore.removeSearch(query)
     }

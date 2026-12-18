@@ -20,6 +20,13 @@ android {
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
+    val webmasterWorkerUrl = (project.findProperty("VEYRA_WEBMASTER_API_URL") as? String)
+      ?.trim()
+      ?.trim('"')
+      ?: System.getenv("VEYRA_WEBMASTER_API_URL")?.trim()?.trim('"')
+      ?: ""
+    buildConfigField("String", "VEYRA_WEBMASTER_API_URL", "\"${webmasterWorkerUrl.replace("\"", "")}\"")
+
     ndk {
       abiFilters += listOf("arm64-v8a")
     }
@@ -100,6 +107,7 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("VEYRA_WEBMASTER_API_URL")
 }
 
 // googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
@@ -134,7 +142,7 @@ dependencies {
   implementation(libs.coil.compose)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
-  // implementation(libs.firebase.firestore)
+  implementation(libs.firebase.firestore)
   implementation(libs.firebase.auth)
   implementation(libs.androidx.credentials)
   implementation(libs.androidx.credentials.play.services)

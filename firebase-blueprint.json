@@ -134,6 +134,301 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "WebmasterWebsite": {
+      "title": "WebmasterWebsite",
+      "description": "A website property submitted by an authenticated owner in VEYRA Webmaster Console.",
+      "type": "object",
+      "properties": {
+        "websiteId": {
+          "type": "string",
+          "description": "Deterministic property ID derived from normalizedDomain."
+        },
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the property owner."
+        },
+        "domain": {
+          "type": "string",
+          "description": "Submitted website domain label."
+        },
+        "normalizedDomain": {
+          "type": "string",
+          "description": "Canonical lowercase root domain without scheme, port, or www."
+        },
+        "verificationStatus": {
+          "type": "string",
+          "enum": ["PENDING_VERIFICATION", "VERIFIED", "VERIFICATION_FAILED"],
+          "description": "Server-controlled verification status."
+        },
+        "verificationMethod": {
+          "type": "string",
+          "enum": ["HTML_FILE", "HTML_META_TAG", "DNS_TXT"],
+          "description": "Selected domain ownership verification method."
+        },
+        "verificationTokenHash": {
+          "type": "string",
+          "description": "Lowercase SHA-256 hex digest of the cryptographically random verification token (never plaintext)."
+        },
+        "sitemapUrl": {
+          "type": "string",
+          "description": "Optional sitemap URL submitted or discovered for this property."
+        },
+        "robotsUrl": {
+          "type": "string",
+          "description": "Canonical robots.txt URL for the normalized domain."
+        },
+        "robotsStatus": {
+          "type": "string",
+          "description": "Server-populated summary of robots.txt fetch and VEYRABot directives."
+        },
+        "crawlDelaySeconds": {
+          "type": "integer",
+          "description": "Server-parsed Crawl-delay directive in seconds if present."
+        },
+        "sitemapDiscoveryStatus": {
+          "type": "string",
+          "description": "Server-populated sitemap discovery state."
+        },
+        "verificationFailureReason": {
+          "type": "string",
+          "description": "Server-populated explanation if ownership verification failed."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "verifiedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written strictly by backend verification service."
+        },
+        "lastCrawledAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written strictly by backend crawler."
+        }
+      },
+      "required": [
+        "websiteId",
+        "ownerUid",
+        "domain",
+        "normalizedDomain",
+        "verificationStatus",
+        "verificationMethod",
+        "verificationTokenHash",
+        "robotsUrl",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WebsiteVerificationRecord": {
+      "title": "WebsiteVerificationRecord",
+      "description": "Server-written audit log of a website ownership verification attempt.",
+      "type": "object",
+      "properties": {
+        "verificationId": { "type": "string" },
+        "websiteId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "normalizedDomain": { "type": "string" },
+        "method": {
+          "type": "string",
+          "enum": ["HTML_FILE", "HTML_META_TAG", "DNS_TXT"]
+        },
+        "tokenHash": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["VERIFIED", "FAILED", "BLOCKED"]
+        },
+        "checkedUrl": { "type": "string" },
+        "httpStatus": { "type": "integer" },
+        "reason": { "type": "string" },
+        "checkedAt": { "type": "string", "format": "date-time" },
+        "verifiedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "verificationId",
+        "websiteId",
+        "ownerUid",
+        "normalizedDomain",
+        "method",
+        "tokenHash",
+        "status",
+        "checkedAt"
+      ]
+    },
+    "WebmasterSitemapRecord": {
+      "title": "WebmasterSitemapRecord",
+      "description": "Server-parsed XML sitemap or sitemapindex record associated with a verified website.",
+      "type": "object",
+      "properties": {
+        "sitemapId": { "type": "string" },
+        "websiteId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "normalizedDomain": { "type": "string" },
+        "sitemapUrl": { "type": "string" },
+        "kind": {
+          "type": "string",
+          "enum": ["URLSET", "SITEMAP_INDEX"]
+        },
+        "discoveryStatus": {
+          "type": "string",
+          "enum": ["DISCOVERED", "QUEUED", "FAILED", "REJECTED"]
+        },
+        "discoveredUrlCount": { "type": "integer" },
+        "childSitemapCount": { "type": "integer" },
+        "errorMessage": { "type": "string" },
+        "lastFetchedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "sitemapId",
+        "websiteId",
+        "ownerUid",
+        "normalizedDomain",
+        "sitemapUrl",
+        "kind",
+        "discoveryStatus",
+        "discoveredUrlCount",
+        "childSitemapCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "IndexedPageRecord": {
+      "title": "IndexedPageRecord",
+      "description": "Server-only index metadata for an inspected or crawled page (stored outside websites document).",
+      "type": "object",
+      "properties": {
+        "pageId": { "type": "string" },
+        "websiteId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "normalizedDomain": { "type": "string" },
+        "url": { "type": "string" },
+        "canonicalUrl": { "type": "string" },
+        "title": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["INDEXED", "NOT_INDEXED", "BLOCKED_ROBOTS", "ERROR"]
+        },
+        "httpStatus": { "type": "integer" },
+        "robotsAllowed": { "type": "boolean" },
+        "reason": { "type": "string" },
+        "lastCrawledAt": { "type": "string", "format": "date-time" },
+        "indexedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "pageId",
+        "websiteId",
+        "ownerUid",
+        "normalizedDomain",
+        "url",
+        "status"
+      ]
+    },
+    "CrawlJobRecord": {
+      "title": "CrawlJobRecord",
+      "description": "Server-queued crawl job for a verified domain URL.",
+      "type": "object",
+      "properties": {
+        "jobId": { "type": "string" },
+        "websiteId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "normalizedDomain": { "type": "string" },
+        "targetUrl": { "type": "string" },
+        "source": {
+          "type": "string",
+          "enum": ["SITEMAP", "MANUAL_CRAWL_REQUEST", "URL_INSPECTION"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["CRAWL_PENDING", "CRAWLING", "COMPLETED", "FAILED", "BLOCKED_ROBOTS"]
+        },
+        "robotsAllowed": { "type": "boolean" },
+        "crawlDelaySeconds": { "type": "integer" },
+        "note": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "jobId",
+        "websiteId",
+        "ownerUid",
+        "normalizedDomain",
+        "targetUrl",
+        "source",
+        "status",
+        "robotsAllowed",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CrawlLogRecord": {
+      "title": "CrawlLogRecord",
+      "description": "Immutable backend log entry for verification, robots, sitemap, or crawl activity.",
+      "type": "object",
+      "properties": {
+        "logId": { "type": "string" },
+        "websiteId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "normalizedDomain": { "type": "string" },
+        "eventType": {
+          "type": "string",
+          "enum": ["VERIFICATION", "ROBOTS_FETCH", "SITEMAP_DISCOVERY", "CRAWL_ENQUEUE", "URL_INSPECTION", "REMOVAL"]
+        },
+        "targetUrl": { "type": "string" },
+        "status": { "type": "string" },
+        "httpStatus": { "type": "integer" },
+        "message": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "logId",
+        "websiteId",
+        "ownerUid",
+        "normalizedDomain",
+        "eventType",
+        "status",
+        "message",
+        "createdAt"
+      ]
+    },
+    "RemovalRequestRecord": {
+      "title": "RemovalRequestRecord",
+      "description": "Owner-submitted request to remove a URL or property from the VEYRA Search index.",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string" },
+        "websiteId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "normalizedDomain": { "type": "string" },
+        "targetUrl": { "type": "string" },
+        "reason": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["PENDING_REVIEW", "PROCESSED", "REJECTED"]
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "requestId",
+        "websiteId",
+        "ownerUid",
+        "normalizedDomain",
+        "targetUrl",
+        "reason",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -148,6 +443,34 @@
     "/users/{userId}/preferences/{prefId}": {
       "schema": { "$ref": "#/entities/CloudPreferences" },
       "description": "Per-user synced Aura Browser preferences document."
+    },
+    "/websites/{websiteId}": {
+      "schema": { "$ref": "#/entities/WebmasterWebsite" },
+      "description": "Authenticated Webmaster submitted website properties."
+    },
+    "/website_verifications/{verificationId}": {
+      "schema": { "$ref": "#/entities/WebsiteVerificationRecord" },
+      "description": "Server-written ownership verification attempt records."
+    },
+    "/sitemaps/{sitemapId}": {
+      "schema": { "$ref": "#/entities/WebmasterSitemapRecord" },
+      "description": "Server-discovered XML sitemap and sitemapindex records."
+    },
+    "/indexed_pages/{pageId}": {
+      "schema": { "$ref": "#/entities/IndexedPageRecord" },
+      "description": "Server-controlled indexed page telemetry separated from websites documents."
+    },
+    "/crawl_jobs/{jobId}": {
+      "schema": { "$ref": "#/entities/CrawlJobRecord" },
+      "description": "Server-queued crawl jobs for verified domains."
+    },
+    "/crawl_logs/{logId}": {
+      "schema": { "$ref": "#/entities/CrawlLogRecord" },
+      "description": "Server-written crawler, robots, sitemap, and verification logs."
+    },
+    "/removal_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/RemovalRequestRecord" },
+      "description": "Owner-submitted URL removal requests validated against owned websites."
     }
   }
 }

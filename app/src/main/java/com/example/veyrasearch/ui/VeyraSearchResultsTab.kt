@@ -1,0 +1,738 @@
+package com.example.veyrasearch.ui
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.example.veyrasearch.model.VeyraImageResult
+import com.example.veyrasearch.model.VeyraNewsResult
+import com.example.veyrasearch.model.VeyraSafeSearchLevel
+import com.example.veyrasearch.model.VeyraSearchCategory
+import com.example.veyrasearch.model.VeyraSearchResultState
+import com.example.veyrasearch.model.VeyraSearchUiState
+import com.example.veyrasearch.model.VeyraSortOrder
+import com.example.veyrasearch.model.VeyraTimeRange
+import com.example.veyrasearch.model.VeyraWebResult
+
+@Composable
+fun VeyraSearchResultsTab(
+    uiState: VeyraSearchUiState,
+    isDesktopLayout: Boolean,
+    onQueryChange: (String) -> Unit,
+    onSubmitSearch: (String) -> Unit,
+    onSelectCategory: (VeyraSearchCategory) -> Unit,
+    onToggleFiltersPanel: () -> Unit,
+    onUpdateSafeSearch: (VeyraSafeSearchLevel) -> Unit,
+    onUpdateTimeRange: (VeyraTimeRange) -> Unit,
+    onUpdateSortOrder: (VeyraSortOrder) -> Unit,
+    onUpdateRegionCode: (String) -> Unit,
+    onSelectPage: (Int) -> Unit,
+    onToggleSaveSearch: () -> Unit,
+    onOpenUrlInBrowser: (String) -> Unit,
+    onOpenWebmaster: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val cleanQuery = uiState.searchQuery.trim()
+    val isCurrentSaved = cleanQuery.isNotEmpty() && uiState.savedSearches.any {
+        it.query.equals(cleanQuery, ignoreCase = true) && it.category == uiState.activeCategory
+    }
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("veyra_search_results_tab"),
+        contentPadding = PaddingValues(
+            horizontal = if (isDesktopLayout) 32.dp else 16.dp,
+            vertical = 16.dp
+        ),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // 1. Search Input + Save + Filters Toggle
+        item(key = "search_header_bar") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 820.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 52.dp)
+                            .padding(start = 14.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (uiState.searchQuery.isEmpty()) {
+                                Text(
+                                    text = "Search VEYRA independent index…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = uiState.searchQuery,
+                                onValueChange = onQueryChange,
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    color = MaterialTheme.colorScheme.onSurface
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = { onSubmitSearch(uiState.searchQuery) }),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("veyra_search_tab_input")
+                            )
+                        }
+                        if (uiState.searchQuery.isNotEmpty()) {
+                            IconButton(
+                                onClick = { onQueryChange("") },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Clear search input"
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = onToggleSaveSearch,
+                            enabled = cleanQuery.isNotEmpty(),
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("veyra_search_save_query_btn")
+                        ) {
+                            Icon(
+                                imageVector = if (isCurrentSaved) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                contentDescription = if (isCurrentSaved) "Remove saved search" else "Save search",
+                                tint = if (isCurrentSaved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(
+                            onClick = onToggleFiltersPanel,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("veyra_search_filters_toggle")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = "Toggle search filters",
+                                tint = if (uiState.showFiltersPanel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                // 2. Web / Images / News Result Categories
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    VeyraSearchCategory.entries.forEach { category ->
+                        FilterChip(
+                            selected = uiState.activeCategory == category,
+                            onClick = { onSelectCategory(category) },
+                            label = { Text(category.label) },
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("veyra_search_category_${category.name.lowercase()}")
+                        )
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    Button(
+                        onClick = { onSubmitSearch(uiState.searchQuery) },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("veyra_search_tab_submit")
+                    ) {
+                        Text("Search")
+                    }
+                }
+
+                // 3. Search Filters Panel
+                AnimatedVisibility(visible = uiState.showFiltersPanel) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("veyra_search_filters_panel")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "Search Filters",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "SafeSearch",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            VeyraWrapRow(horizontalSpacing = 8.dp, verticalSpacing = 8.dp) {
+                                VeyraSafeSearchLevel.entries.forEach { level ->
+                                    FilterChip(
+                                        selected = uiState.filters.safeSearch == level,
+                                        onClick = { onUpdateSafeSearch(level) },
+                                        label = { Text(level.label) },
+                                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Time Range",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            VeyraWrapRow(horizontalSpacing = 8.dp, verticalSpacing = 8.dp) {
+                                VeyraTimeRange.entries.forEach { range ->
+                                    FilterChip(
+                                        selected = uiState.filters.timeRange == range,
+                                        onClick = { onUpdateTimeRange(range) },
+                                        label = { Text(range.label) },
+                                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Sort & Region",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            VeyraWrapRow(horizontalSpacing = 8.dp, verticalSpacing = 8.dp) {
+                                VeyraSortOrder.entries.forEach { sort ->
+                                    FilterChip(
+                                        selected = uiState.filters.sortOrder == sort,
+                                        onClick = { onUpdateSortOrder(sort) },
+                                        label = { Text(sort.label) },
+                                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                    )
+                                }
+                                listOf("Global", "IN", "US", "EU").forEach { region ->
+                                    FilterChip(
+                                        selected = uiState.filters.regionCode == region,
+                                        onClick = { onUpdateRegionCode(region) },
+                                        label = { Text(region) },
+                                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Search Results / Loading / Empty / Unconfigured / Error States
+        when (val state = uiState.resultsState) {
+            VeyraSearchResultState.Idle -> {
+                item(key = "search_idle") {
+                    SearchStatusCard(
+                        icon = Icons.Default.Search,
+                        title = "Search the VEYRA Independent Index",
+                        body = "Enter keywords above to query VEYRA Search across Web, Images, and News. " +
+                            "Results load directly from the VEYRA Search API without third-party engine proxying.",
+                        primaryActionLabel = null,
+                        onPrimaryAction = null,
+                        modifier = Modifier
+                            .widthIn(max = 820.dp)
+                            .testTag("veyra_search_idle_state")
+                    )
+                }
+            }
+
+            is VeyraSearchResultState.Loading -> {
+                item(key = "search_loading") {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 820.dp)
+                            .testTag("veyra_search_loading_state")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(20.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.4.dp)
+                            Text(
+                                text = "Searching VEYRA ${state.category.label} for \"${state.query}\"…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+
+            is VeyraSearchResultState.BackendNotConfigured -> {
+                item(key = "search_not_configured") {
+                    SearchStatusCard(
+                        icon = Icons.Default.Public,
+                        title = "VEYRA Search API Ready (Not Connected Yet)",
+                        body = "${state.detail}\n\nQuery: \"${state.query}\" • Category: ${state.category.label} • " +
+                            "SafeSearch: ${uiState.filters.safeSearch.label} • Page ${uiState.currentPage}",
+                        primaryActionLabel = "Open Webmaster Console",
+                        onPrimaryAction = onOpenWebmaster,
+                        secondaryActionLabel = "Retry",
+                        onSecondaryAction = { onSubmitSearch(state.query) },
+                        modifier = Modifier
+                            .widthIn(max = 820.dp)
+                            .testTag("veyra_search_unconfigured_state")
+                    )
+                }
+            }
+
+            is VeyraSearchResultState.Empty -> {
+                item(key = "search_empty") {
+                    SearchStatusCard(
+                        icon = Icons.Default.Search,
+                        title = "No ${state.category.label} results found",
+                        body = "No indexed entries matched \"${state.query}\". Try broadening your keywords or adjusting search filters.",
+                        primaryActionLabel = "Submit Website",
+                        onPrimaryAction = onOpenWebmaster,
+                        modifier = Modifier
+                            .widthIn(max = 820.dp)
+                            .testTag("veyra_search_empty_state")
+                    )
+                }
+            }
+
+            is VeyraSearchResultState.Error -> {
+                item(key = "search_error") {
+                    SearchStatusCard(
+                        icon = Icons.Default.ErrorOutline,
+                        title = "Search Request Failed",
+                        body = state.message,
+                        primaryActionLabel = "Retry",
+                        onPrimaryAction = { onSubmitSearch(state.query) },
+                        isError = true,
+                        modifier = Modifier
+                            .widthIn(max = 820.dp)
+                            .testTag("veyra_search_error_state")
+                    )
+                }
+            }
+
+            is VeyraSearchResultState.Success -> {
+                when (state.category) {
+                    VeyraSearchCategory.WEB -> {
+                        items(state.webResults, key = { it.id }) { item ->
+                            WebResultCard(
+                                result = item,
+                                onClick = { onOpenUrlInBrowser(item.url) },
+                                modifier = Modifier.widthIn(max = 820.dp)
+                            )
+                        }
+                    }
+
+                    VeyraSearchCategory.IMAGES -> {
+                        items(state.imageResults.chunked(if (isDesktopLayout) 3 else 2)) { rowItems ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .widthIn(max = 820.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                rowItems.forEach { img ->
+                                    ImageResultCard(
+                                        result = img,
+                                        onClick = { onOpenUrlInBrowser(img.sourcePageUrl) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                val missing = (if (isDesktopLayout) 3 else 2) - rowItems.size
+                                repeat(missing) { Spacer(modifier = Modifier.weight(1f)) }
+                            }
+                        }
+                    }
+
+                    VeyraSearchCategory.NEWS -> {
+                        items(state.newsResults, key = { it.id }) { news ->
+                            NewsResultCard(
+                                result = news,
+                                onClick = { onOpenUrlInBrowser(news.url) },
+                                modifier = Modifier.widthIn(max = 820.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. Pagination Interface
+        if (cleanQuery.isNotEmpty()) {
+            item(key = "search_pagination") {
+                val successState = uiState.resultsState as? VeyraSearchResultState.Success
+                val totalPages = successState?.totalPages ?: 1
+                val hasNext = successState?.hasNextPage ?: false
+                SearchPaginationBar(
+                    currentPage = uiState.currentPage,
+                    totalPages = totalPages,
+                    hasNextPage = hasNext,
+                    onSelectPage = onSelectPage,
+                    modifier = Modifier.widthIn(max = 820.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WebResultCard(
+    result: VeyraWebResult,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Language,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = result.displayDomain,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                text = result.title,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = result.url,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (result.snippet.isNotBlank()) {
+                Text(
+                    text = result.snippet,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImageResultCard(
+    result: VeyraImageResult,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier.defaultMinSize(minHeight = 48.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            AsyncImage(
+                model = result.imageUrl,
+                contentDescription = result.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(4f / 3f)
+                    .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
+            )
+            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                Text(
+                    text = result.title,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = result.sourceDomain,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NewsResultCard(
+    result: VeyraNewsResult,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = result.publisherName,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary
+                )
+                if (result.publishedAt.isNotBlank()) {
+                    Text(
+                        text = result.publishedAt,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Text(
+                text = result.headline,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (result.summary.isNotBlank()) {
+                Text(
+                    text = result.summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchPaginationBar(
+    currentPage: Int,
+    totalPages: Int,
+    hasNextPage: Boolean,
+    onSelectPage: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("veyra_search_pagination_bar")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(
+                onClick = { onSelectPage((currentPage - 1).coerceAtLeast(1)) },
+                enabled = currentPage > 1,
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+            ) {
+                Text("Previous")
+            }
+            Text(
+                text = "Page $currentPage of ${totalPages.coerceAtLeast(currentPage)}",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            OutlinedButton(
+                onClick = { onSelectPage(currentPage + 1) },
+                enabled = hasNextPage,
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+            ) {
+                Text("Next")
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchStatusCard(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    body: String,
+    primaryActionLabel: String?,
+    onPrimaryAction: (() -> Unit)?,
+    secondaryActionLabel: String? = null,
+    onSecondaryAction: (() -> Unit)? = null,
+    isError: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = if (isError) {
+            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        border = BorderStroke(
+            1.dp,
+            if (isError) MaterialTheme.colorScheme.error.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant
+        ),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (primaryActionLabel != null || secondaryActionLabel != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (primaryActionLabel != null && onPrimaryAction != null) {
+                        Button(
+                            onClick = onPrimaryAction,
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Text(primaryActionLabel)
+                        }
+                    }
+                    if (secondaryActionLabel != null && onSecondaryAction != null) {
+                        OutlinedButton(
+                            onClick = onSecondaryAction,
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Text(secondaryActionLabel)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

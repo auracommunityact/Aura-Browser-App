@@ -207,4 +207,11 @@
     <string name="ai_activity_cancelled">Stopped</string>
     <string name="ai_attach_photo_title">Attach Photo</string>
     <string name="ai_attach_photo_desc">Select a photo privately via Android Photo Picker for on-device analysis.</string>
+    <string name="veyra_search_brand_title">VEYRA Search</string>
+    <string name="veyra_search_org_badge">Independent Search Engine • AURA COMMUNITY ACT</string>
+    <string name="veyra_search_input_placeholder">Search the open web independently…</string>
+    <string name="veyra_search_intro_body">VEYRA Search is built by AURA COMMUNITY ACT as an independent global search platform with its own crawling, indexing, and ranking infrastructure.</string>
+    <string name="veyra_search_home_entry_title">VEYRA Search</string>
+    <string name="veyra_search_home_entry_subtitle">Independent search, Webmaster &amp; Profile</string>
+    <string name="veyra_search_open_desc">Open VEYRA Search</string>
 </resources>

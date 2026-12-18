@@ -188,7 +188,8 @@ fun HomeScreen(
     onToggleDiscoverInterest: (DiscoverCategory, Boolean) -> Unit = { _, _ -> },
     onToggleDiscoverLanguage: (DiscoverLanguage, Boolean) -> Unit = { _, _ -> },
     onResetDiscoverPersonalization: () -> Unit = {},
-    onOpenAiAssistant: (() -> Unit)? = null
+    onOpenAiAssistant: (() -> Unit)? = null,
+    onOpenVeyraSearch: (() -> Unit)? = null
 ) {
     val focusManager = LocalFocusManager.current
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -512,6 +513,12 @@ fun HomeScreen(
                                 if (onOpenAiAssistant != null) {
                                     HomeAiHelperButton(
                                         onClick = onOpenAiAssistant
+                                    )
+                                }
+
+                                if (onOpenVeyraSearch != null) {
+                                    HomeVeyraSearchButton(
+                                        onClick = onOpenVeyraSearch
                                     )
                                 }
 
@@ -1029,6 +1036,67 @@ private fun HomeAiHelperButton(
                         contentDescription = stringResource(R.string.ai_helper_open_desc),
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(17.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeVeyraSearchButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 52.dp)
+            .testTag("home_veyra_search_button")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            VeyraLogoMark(
+                size = 34.dp,
+                cornerRadius = 10.dp,
+                showBorder = false
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.veyra_search_home_entry_title),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = stringResource(R.string.veyra_search_home_entry_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                modifier = Modifier.size(30.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                        contentDescription = stringResource(R.string.veyra_search_open_desc),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }

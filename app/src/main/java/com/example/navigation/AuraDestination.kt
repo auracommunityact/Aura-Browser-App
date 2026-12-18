@@ -25,6 +25,11 @@ sealed interface AuraDestination {
     data object GhostControlCenter : AuraDestination
     data object AiAssistant : AuraDestination
     data object AiDownloadCenter : AuraDestination
+    data class VeyraSearch(
+        val initialTab: com.example.veyrasearch.model.VeyraSearchTab =
+            com.example.veyrasearch.model.VeyraSearchTab.HOME,
+        val initialQuery: String = ""
+    ) : AuraDestination
     data class Premium(val highlightedFeature: com.example.premium.PremiumFeature? = null) : AuraDestination
 }
 
@@ -46,5 +51,6 @@ object AuraRoutes {
     const val ROUTE_GHOST_CONTROL_CENTER = "ghost_control_center"
     const val ROUTE_AI_ASSISTANT = "ai_assistant"
     const val ROUTE_AI_DOWNLOAD_CENTER = "ai_download_center"
+    const val ROUTE_VEYRA_SEARCH = "veyra_search"
     const val ROUTE_PREMIUM = "premium"
 }

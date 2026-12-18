@@ -1,0 +1,1705 @@
+/**
+ * VEYRA Search — Webmaster Verification, Robots.txt & Sitemap Discovery Cloudflare Worker
+ * Organization: AURA COMMUNITY ACT
+ * Firebase Project ID: gen-lang-client-0843144820
+ * Firestore Database ID: ai-studio-android-aurabrow-b7d83bda-7e73-4aac-9987-647730580bf6
+ *
+ * Security Guarantees:
+ * - Zero Firebase Blaze plan dependency: runs on Cloudflare Workers + Cloud Firestore REST API.
+ * - Cryptographically verifies Firebase Auth ID tokens (RS256 via Google JWKS).
+ * - Never trusts client-asserted verification results; verifies live HTML file, <meta>, or DNS TXT
+ *   against the SHA-256 `verificationTokenHash` stored in Firestore `/websites/{websiteId}`.
+ * - Strict SSRF protection: blocks private/loopback/link-local/CGNAT/ULA IPs, validates DoH DNS
+ *   A/AAAA resolution before fetching, rejects cross-domain redirects, and disallows XXE/ENTITY XML.
+ * - Writes server-only audit trails (`website_verifications`, `sitemaps`, `crawl_jobs`, `crawl_logs`)
+ *   using a server-side Google Service Account OAuth2 token (`FIREBASE_SERVICE_ACCOUNT_JSON`).
+ * - Never marks pages `INDEXED` solely from sitemap discovery; sitemaps queue `CRAWL_PENDING` jobs.
+ */
+
+const FIREBASE_JWKS_URL =
+  "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
+const DEFAULT_PROJECT_ID = "gen-lang-client-0843144820";
+const DEFAULT_DATABASE_ID = "ai-studio-android-aurabrow-b7d83bda-7e73-4aac-9987-647730580bf6";
+const DEFAULT_DOH_ENDPOINT = "https://cloudflare-dns.com/dns-query";
+const MAX_REDIRECT_HOPS = 3;
+const MAX_BODY_BYTES = 512 * 1024;
+const MAX_SITEMAP_INDEX_CHILDREN = 10;
+const MAX_ENQUEUED_URLS_PER_RUN = 250;
+
+export const VEYRA_CRAWLER_USER_AGENT = "VEYRABot/1.0 (+https://veyra.search/bot)";
+export const VEYRA_CRAWLER_AGENT_TOKEN = "veyrabot";
+
+function jsonResponse(body, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
+
+function toHex(arrayBuffer) {
+  return [...new Uint8Array(arrayBuffer)]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+export async function sha256Hex(value) {
+  const bytes = new TextEncoder().encode(String(value));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return toHex(digest);
+}
+
+export function timingSafeEqualHex(aHex, bHex) {
+  if (typeof aHex !== "string" || typeof bHex !== "string") return false;
+  const a = aHex.trim().toLowerCase();
+  const b = bHex.trim().toLowerCase();
+  if (a.length === 0 || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function base64UrlToUint8Array(base64Url) {
+  const normalized = base64Url.replace(/-/g, "+").replace(/_/g, "/");
+  const padding = normalized.length % 4 === 0 ? "" : "=".repeat(4 - (normalized.length % 4));
+  const binary = atob(normalized + padding);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function uint8ArrayToBase64Url(bytes) {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+// ==================== Domain Normalization & SSRF Guard ====================
+
+export function normalizeDomain(rawInput) {
+  if (typeof rawInput !== "string") return null;
+  const trimmed = rawInput.trim();
+  if (!trimmed || /\s/.test(trimmed)) return null;
+  let parsed;
+  try {
+    parsed = new URL(trimmed.includes("://") ? trimmed : `https://${trimmed}`);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  if (parsed.username || parsed.password) return null;
+  let host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+  if (host.startsWith("www.")) host = host.slice(4);
+  if (!host || host.length < 3 || host.length > 253) return null;
+  if (host === "localhost" || host.endsWith(".local") || host.endsWith(".internal")) return null;
+  if (isIpAddressLiteral(host)) return null;
+  if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(host)) {
+    return null;
+  }
+  const tld = host.split(".").pop() || "";
+  if (tld.length < 2 || /^\d+$/.test(tld)) return null;
+  return host;
+}
+
+export async function deterministicWebsiteId(normalizedDomain) {
+  const hash = await sha256Hex(`veyra-site:${normalizedDomain}`);
+  return `site_${hash.slice(0, 32)}`;
+}
+
+export function isHostWithinDomainScope(candidateHost, rootDomain) {
+  const cleanHost = String(candidateHost || "").toLowerCase().replace(/\.$/, "");
+  const cleanRoot = String(rootDomain || "").toLowerCase().replace(/\.$/, "");
+  if (!cleanHost || !cleanRoot) return false;
+  return cleanHost === cleanRoot || cleanHost.endsWith(`.${cleanRoot}`);
+}
+
+export function isIpAddressLiteral(host) {
+  const h = String(host || "").trim().replace(/^\[|\]$/g, "");
+  if (!h) return false;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(h)) return true;
+  if (/^\d+$/.test(h) || /^0x[0-9a-f]+$/i.test(h)) return true;
+  if (h.includes(":")) return true;
+  return false;
+}
+
+export function isBlockedIpAddress(ipRaw) {
+  const ip = String(ipRaw || "").trim().replace(/^\[|\]$/g, "").toLowerCase();
+  if (!ip) return true;
+
+  // Handle IPv4-mapped IPv6 e.g. ::ffff:127.0.0.1 or ::ffff:7f00:1
+  if (ip.startsWith("::ffff:")) {
+    const tail = ip.slice(7);
+    if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(tail)) {
+      return isBlockedIpAddress(tail);
+    }
+    const hexMatch = tail.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (hexMatch) {
+      const hi = parseInt(hexMatch[1], 16);
+      const lo = parseInt(hexMatch[2], 16);
+      const mapped = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+      return isBlockedIpAddress(mapped);
+    }
+    return true;
+  }
+
+  // IPv4 dotted quad
+  const ipv4Match = ip.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const octets = ipv4Match.slice(1).map((n) => Number.parseInt(n, 10));
+    if (octets.some((o) => Number.isNaN(o) || o < 0 || o > 255)) return true;
+    const [b0, b1] = octets;
+    if (b0 === 0) return true; // 0.0.0.0/8
+    if (b0 === 10) return true; // RFC1918
+    if (b0 === 100 && b1 >= 64 && b1 <= 127) return true; // CGNAT 100.64.0.0/10
+    if (b0 === 127) return true; // Loopback 127.0.0.0/8
+    if (b0 === 169 && b1 === 254) return true; // Link-local / Cloud Metadata
+    if (b0 === 172 && b1 >= 16 && b1 <= 31) return true; // RFC1918
+    if (b0 === 192 && b1 === 168) return true; // RFC1918
+    if (b0 === 192 && b1 === 0 && octets[2] === 2) return true; // TEST-NET-1
+    if (b0 === 198 && (b1 === 18 || b1 === 19)) return true; // Benchmarking
+    if (b0 >= 224) return true; // Multicast & Reserved
+    return false;
+  }
+
+  // IPv6
+  if (ip === "::" || ip === "::1" || ip === "0:0:0:0:0:0:0:1" || ip === "0:0:0:0:0:0:0:0") {
+    return true;
+  }
+  const firstSegment = ip.split(":")[0] || "";
+  if (firstSegment) {
+    const v = parseInt(firstSegment, 16);
+    if (!Number.isNaN(v)) {
+      if ((v & 0xfe00) === 0xfc00) return true; // fc00::/7 Unique Local
+      if ((v & 0xffc0) === 0xfe80) return true; // fe80::/10 Link-local
+      if ((v & 0xff00) === 0xff00) return true; // ff00::/8 Multicast
+    }
+  }
+  if (ip.includes(":")) return false;
+  return true;
+}
+
+export async function queryDnsOverHttps(hostname, recordType, fetchImpl = fetch, dohEndpoint = DEFAULT_DOH_ENDPOINT) {
+  const url = `${dohEndpoint}?name=${encodeURIComponent(hostname)}&type=${encodeURIComponent(recordType)}`;
+  const res = await fetchImpl(url, {
+    method: "GET",
+    headers: { Accept: "application/dns-json" },
+  });
+  if (!res.ok) {
+    throw new Error(`DNS-over-HTTPS query failed with HTTP ${res.status}`);
+  }
+  const data = await res.json();
+  return Array.isArray(data?.Answer) ? data.Answer : [];
+}
+
+export async function validatePublicHttpUrl(
+  rawUrl,
+  {
+    allowedRootDomain = null,
+    fetchImpl = fetch,
+    dohEndpoint = DEFAULT_DOH_ENDPOINT,
+    skipDnsCheck = false,
+  } = {}
+) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl || "").trim());
+  } catch {
+    throw new Error("Malformed URL.");
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new Error("Only http and https URLs are permitted.");
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("Embedded URL credentials are not allowed.");
+  }
+  if (parsed.port && parsed.port !== "80" && parsed.port !== "443") {
+    throw new Error("Non-standard ports are blocked.");
+  }
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+  if (
+    !host ||
+    host === "localhost" ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host === "metadata.google.internal" ||
+    isIpAddressLiteral(host)
+  ) {
+    throw new Error(`Blocked unsafe host '${host}'.`);
+  }
+  if (allowedRootDomain && !isHostWithinDomainScope(host, allowedRootDomain)) {
+    throw new Error(`Host '${host}' escapes verified domain scope '${allowedRootDomain}'.`);
+  }
+
+  if (!skipDnsCheck) {
+    const [aRecords, aaaaRecords] = await Promise.all([
+      queryDnsOverHttps(host, "A", fetchImpl, dohEndpoint).catch(() => []),
+      queryDnsOverHttps(host, "AAAA", fetchImpl, dohEndpoint).catch(() => []),
+    ]);
+    const ips = [...aRecords, ...aaaaRecords]
+      .filter((r) => r && (r.type === 1 || r.type === 28) && typeof r.data === "string")
+      .map((r) => r.data.trim());
+
+    if (ips.length === 0) {
+      throw new Error(`DNS resolution failed for '${host}'.`);
+    }
+    for (const ip of ips) {
+      if (isBlockedIpAddress(ip)) {
+        throw new Error(`Blocked private or reserved DNS resolution (${ip}) for '${host}'.`);
+      }
+    }
+  }
+
+  return parsed.toString();
+}
+
+export async function safeFetchText(
+  initialUrl,
+  {
+    allowedRootDomain = null,
+    fetchImpl = fetch,
+    dohEndpoint = DEFAULT_DOH_ENDPOINT,
+    skipDnsCheck = false,
+    maxRedirects = MAX_REDIRECT_HOPS,
+    maxBytes = MAX_BODY_BYTES,
+    headers = {},
+  } = {}
+) {
+  let currentUrl = await validatePublicHttpUrl(initialUrl, {
+    allowedRootDomain,
+    fetchImpl,
+    dohEndpoint,
+    skipDnsCheck,
+  });
+
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const res = await fetchImpl(currentUrl, {
+      method: "GET",
+      redirect: "manual",
+      headers: {
+        "User-Agent": VEYRA_CRAWLER_USER_AGENT,
+        ...headers,
+      },
+    });
+
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get("location");
+      if (!location) {
+        throw new Error(`Redirect response (${res.status}) missing Location header.`);
+      }
+      if (hop === maxRedirects) {
+        throw new Error(`Exceeded maximum redirect hops (${maxRedirects}).`);
+      }
+      const nextUrl = new URL(location, currentUrl).toString();
+      currentUrl = await validatePublicHttpUrl(nextUrl, {
+        allowedRootDomain,
+        fetchImpl,
+        dohEndpoint,
+        skipDnsCheck,
+      });
+      continue;
+    }
+
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength > maxBytes) {
+      const sliced = new Uint8Array(buf, 0, maxBytes);
+      return {
+        ok: res.ok,
+        status: res.status,
+        finalUrl: currentUrl,
+        body: new TextDecoder().decode(sliced),
+        truncated: true,
+      };
+    }
+
+    return {
+      ok: res.ok,
+      status: res.status,
+      finalUrl: currentUrl,
+      body: new TextDecoder().decode(buf),
+      truncated: false,
+    };
+  }
+
+  throw new Error("Redirect loop detected.");
+}
+
+// ==================== Verification Matchers ====================
+
+export function verifyHtmlFileContent(htmlText, rawToken) {
+  if (typeof htmlText !== "string" || typeof rawToken !== "string" || !rawToken.trim()) {
+    return false;
+  }
+  const clean = htmlText.trim();
+  if (!clean) return false;
+  const expectedLine = `veyra-site-verification: ${rawToken.trim()}`;
+  if (clean === expectedLine || clean === rawToken.trim()) return true;
+  const lines = clean.split(/\r?\n/).map((l) => l.trim());
+  return lines.includes(expectedLine) || lines.includes(rawToken.trim());
+}
+
+export function verifyHtmlMetaTag(htmlText, rawToken) {
+  if (typeof htmlText !== "string" || typeof rawToken !== "string" || !rawToken.trim()) {
+    return false;
+  }
+  const token = rawToken.trim();
+  const metaTags = htmlText.match(/<meta\b[^>]*>/gi) || [];
+  for (const tag of metaTags) {
+    const attrs = {};
+    const attrRegex = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
+    let m;
+    while ((m = attrRegex.exec(tag)) !== null) {
+      const key = m[1].toLowerCase();
+      const val = (m[2] ?? m[3] ?? m[4] ?? "").trim();
+      attrs[key] = val;
+    }
+    if (
+      attrs.name &&
+      attrs.name.toLowerCase() === "veyra-site-verification" &&
+      attrs.content === token
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function parseDnsTxtRecordValue(rawData) {
+  const s = String(rawData || "").trim();
+  if (!s) return "";
+  if (s.includes('"')) {
+    const segments = [];
+    const regex = /"((?:[^"\\]|\\.)*)"/g;
+    let m;
+    while ((m = regex.exec(s)) !== null) {
+      segments.push(m[1].replace(/\\"/g, '"'));
+    }
+    if (segments.length > 0) return segments.join("").trim();
+  }
+  return s;
+}
+
+export function verifyDnsTxtAnswers(answers, rawToken) {
+  const token = String(rawToken || "").trim();
+  if (!token || !Array.isArray(answers)) return false;
+  const expectedPrefix = `veyra-verification=${token}`;
+  for (const ans of answers) {
+    if (!ans || (ans.type !== undefined && ans.type !== 16)) continue;
+    const decoded = parseDnsTxtRecordValue(ans.data);
+    if (decoded === expectedPrefix || decoded === token) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// ==================== Robots.txt & Sitemap XML Parsers ====================
+
+function compileRobotsPattern(pattern) {
+  const escaped = pattern
+    .replace(/[.+?^${}()|[\]\\]/g, "\\$&")
+    .replace(/\*/g, ".*");
+  const endsWithAnchor = pattern.endsWith("$");
+  const core = endsWithAnchor ? `${escaped.slice(0, -2)}$` : escaped;
+  return new RegExp(`^${core}`);
+}
+
+export function parseRobotsTxt(rawText, rootDomain = null) {
+  const lines = String(rawText || "").split(/\r?\n/);
+  const groups = [];
+  const sitemaps = [];
+  let currentGroup = null;
+  let lastWasUserAgent = false;
+
+  for (const rawLine of lines) {
+    const withoutComment = rawLine.replace(/#.*$/, "").trim();
+    if (!withoutComment) {
+      lastWasUserAgent = false;
+      continue;
+    }
+    const colonIdx = withoutComment.indexOf(":");
+    if (colonIdx <= 0) continue;
+    const field = withoutComment.slice(0, colonIdx).trim().toLowerCase();
+    const value = withoutComment.slice(colonIdx + 1).trim();
+
+    if (field === "sitemap") {
+      if (value) {
+        if (!rootDomain) {
+          sitemaps.push(value);
+        } else {
+          try {
+            const u = new URL(value);
+            if (
+              (u.protocol === "https:" || u.protocol === "http:") &&
+              isHostWithinDomainScope(u.hostname, rootDomain)
+            ) {
+              sitemaps.push(u.toString());
+            }
+          } catch {
+            // Ignore malformed Sitemap directive
+          }
+        }
+      }
+      lastWasUserAgent = false;
+      continue;
+    }
+
+    if (field === "user-agent") {
+      if (!currentGroup || !lastWasUserAgent) {
+        currentGroup = {
+          agents: [],
+          allow: [],
+          disallow: [],
+          crawlDelaySeconds: null,
+        };
+        groups.push(currentGroup);
+      }
+      if (value) currentGroup.agents.push(value.toLowerCase());
+      lastWasUserAgent = true;
+      continue;
+    }
+
+    lastWasUserAgent = false;
+    if (!currentGroup) continue;
+
+    if (field === "allow" && value) {
+      currentGroup.allow.push(value);
+    } else if (field === "disallow" && value) {
+      currentGroup.disallow.push(value);
+    } else if (field === "crawl-delay") {
+      const parsedDelay = Number.parseFloat(value);
+      if (Number.isFinite(parsedDelay) && parsedDelay >= 0) {
+        currentGroup.crawlDelaySeconds = Math.min(86400, Math.round(parsedDelay));
+      }
+    }
+  }
+
+  // RFC 9309: Prefer specific VEYRABot rules if present; otherwise combine wildcard `*` groups.
+  const specificGroups = groups.filter((g) =>
+    g.agents.some((a) => a === VEYRA_CRAWLER_AGENT_TOKEN || a === "veyrabot/1.0")
+  );
+  const effectiveGroups =
+    specificGroups.length > 0
+      ? specificGroups
+      : groups.filter((g) => g.agents.includes("*"));
+
+  const allowRules = [];
+  const disallowRules = [];
+  let crawlDelaySeconds = null;
+
+  for (const grp of effectiveGroups) {
+    allowRules.push(...grp.allow);
+    disallowRules.push(...grp.disallow);
+    if (grp.crawlDelaySeconds !== null) {
+      crawlDelaySeconds =
+        crawlDelaySeconds === null
+          ? grp.crawlDelaySeconds
+          : Math.max(crawlDelaySeconds, grp.crawlDelaySeconds);
+    }
+  }
+
+  return {
+    sitemaps: [...new Set(sitemaps)],
+    allowRules: [...new Set(allowRules)],
+    disallowRules: [...new Set(disallowRules)],
+    crawlDelaySeconds,
+    matchedAgent: specificGroups.length > 0 ? "VEYRABot" : effectiveGroups.length > 0 ? "*" : "default-allow",
+  };
+}
+
+export function isUrlAllowedByRobots(policy, targetUrl) {
+  let pathWithQuery = "/";
+  try {
+    const parsed = new URL(targetUrl);
+    pathWithQuery = `${parsed.pathname || "/"}${parsed.search || ""}`;
+  } catch {
+    return false;
+  }
+
+  let bestMatchLen = -1;
+  let bestIsAllow = true;
+
+  for (const pattern of policy.disallowRules || []) {
+    if (!pattern) continue;
+    const regex = compileRobotsPattern(pattern);
+    if (regex.test(pathWithQuery)) {
+      const score = pattern.length;
+      if (score > bestMatchLen) {
+        bestMatchLen = score;
+        bestIsAllow = false;
+      }
+    }
+  }
+
+  for (const pattern of policy.allowRules || []) {
+    if (!pattern) continue;
+    const regex = compileRobotsPattern(pattern);
+    if (regex.test(pathWithQuery)) {
+      const score = pattern.length;
+      // Per RFC 9309, Allow wins ties with equal-length Disallow rules
+      if (score >= bestMatchLen) {
+        bestMatchLen = score;
+        bestIsAllow = true;
+      }
+    }
+  }
+
+  return bestIsAllow;
+}
+
+function decodeXmlEntities(value) {
+  return String(value || "")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'");
+}
+
+function extractXmlTagText(block, tagName) {
+  const regex = new RegExp(`<(?:[a-zA-Z0-9_-]+:)?${tagName}\\b[^>]*>([\\s\\S]*?)<\\/(?:[a-zA-Z0-9_-]+:)?${tagName}>`, "i");
+  const match = block.match(regex);
+  if (!match) return null;
+  return decodeXmlEntities(match[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1").trim());
+}
+
+export function parseSitemapXml(xmlText, rootDomain) {
+  const text = String(xmlText || "").trim();
+  if (!text) {
+    throw new Error("Empty sitemap XML document.");
+  }
+  // Strict XXE / DOCTYPE guard
+  if (/<!DOCTYPE\b|<!ENTITY\b/i.test(text)) {
+    throw new Error("XML DOCTYPE and ENTITY declarations are forbidden for security.");
+  }
+
+  const isIndex = /<(?:[a-zA-Z0-9_-]+:)?sitemapindex\b/i.test(text);
+  const isUrlSet = /<(?:[a-zA-Z0-9_-]+:)?urlset\b/i.test(text);
+
+  if (!isIndex && !isUrlSet) {
+    throw new Error("Document is neither a valid XML <urlset> nor <sitemapindex>.");
+  }
+
+  const seenLocs = new Set();
+  if (isIndex) {
+    const childSitemaps = [];
+    const blockRegex = /<(?:[a-zA-Z0-9_-]+:)?sitemap\b[^>]*>([\s\S]*?)<\/(?:[a-zA-Z0-9_-]+:)?sitemap>/gi;
+    let m;
+    while ((m = blockRegex.exec(text)) !== null) {
+      const locRaw = extractXmlTagText(m[1], "loc");
+      const lastmod = extractXmlTagText(m[1], "lastmod");
+      if (!locRaw) continue;
+      try {
+        const parsed = new URL(locRaw);
+        if (
+          (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+          isHostWithinDomainScope(parsed.hostname, rootDomain) &&
+          !seenLocs.has(parsed.toString())
+        ) {
+          seenLocs.add(parsed.toString());
+          childSitemaps.push({ loc: parsed.toString(), lastmod: lastmod || null });
+        }
+      } catch {
+        // Skip invalid URL
+      }
+    }
+    return { kind: "SITEMAP_INDEX", childSitemaps, urls: [] };
+  }
+
+  const urls = [];
+  const urlRegex = /<(?:[a-zA-Z0-9_-]+:)?url\b[^>]*>([\s\S]*?)<\/(?:[a-zA-Z0-9_-]+:)?url>/gi;
+  let m;
+  while ((m = urlRegex.exec(text)) !== null) {
+    const locRaw = extractXmlTagText(m[1], "loc");
+    const lastmod = extractXmlTagText(m[1], "lastmod");
+    if (!locRaw) continue;
+    try {
+      const parsed = new URL(locRaw);
+      if (
+        (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+        !isIpAddressLiteral(parsed.hostname) &&
+        isHostWithinDomainScope(parsed.hostname, rootDomain) &&
+        !seenLocs.has(parsed.toString())
+      ) {
+        seenLocs.add(parsed.toString());
+        urls.push({
+          loc: parsed.toString(),
+          canonicalUrl: parsed.toString(),
+          lastmod: lastmod || null,
+        });
+      }
+    } catch {
+      // Skip out-of-scope or malformed URL
+    }
+  }
+  return { kind: "URLSET", childSitemaps: [], urls };
+}
+
+// ==================== Firebase Auth ID Token Verification ====================
+
+export async function verifyFirebaseIdToken(request, env) {
+  const authHeader = request.headers.get("Authorization") || "";
+  if (!authHeader.startsWith("Bearer ")) return null;
+  const token = authHeader.slice(7).trim();
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+
+  try {
+    const header = JSON.parse(new TextDecoder().decode(base64UrlToUint8Array(parts[0])));
+    const payload = JSON.parse(new TextDecoder().decode(base64UrlToUint8Array(parts[1])));
+    const signatureBytes = base64UrlToUint8Array(parts[2]);
+
+    const projectId = (env.FIREBASE_PROJECT_ID || DEFAULT_PROJECT_ID).trim();
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (header.alg !== "RS256" || !header.kid) return null;
+    if (payload.aud !== projectId) return null;
+    if (payload.iss !== `https://securetoken.google.com/${projectId}`) return null;
+    if (typeof payload.sub !== "string" || payload.sub.length === 0) return null;
+    if (typeof payload.exp !== "number" || payload.exp <= nowSec) return null;
+    if (typeof payload.iat !== "number" || payload.iat > nowSec + 300) return null;
+
+    let jwks = env.SUBSCRIPTIONS_KV
+      ? await env.SUBSCRIPTIONS_KV.get("cache:firebase_jwks_v1", "json")
+      : null;
+    let jwk = jwks?.keys?.find((k) => k.kid === header.kid);
+    if (!jwk) {
+      const res = await fetch(FIREBASE_JWKS_URL);
+      if (!res.ok) return null;
+      jwks = await res.json();
+      if (env.SUBSCRIPTIONS_KV) {
+        await env.SUBSCRIPTIONS_KV.put("cache:firebase_jwks_v1", JSON.stringify(jwks), {
+          expirationTtl: 3600,
+        });
+      }
+      jwk = jwks?.keys?.find((k) => k.kid === header.kid);
+    }
+    if (!jwk) return null;
+
+    const cryptoKey = await crypto.subtle.importKey(
+      "jwk",
+      jwk,
+      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+      false,
+      ["verify"]
+    );
+    const signedData = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
+    const valid = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", cryptoKey, signatureBytes, signedData);
+    if (!valid) return null;
+
+    return {
+      uid: payload.sub,
+      email: typeof payload.email === "string" ? payload.email : null,
+      emailVerified: Boolean(payload.email_verified),
+    };
+  } catch {
+    return null;
+  }
+}
+
+// ==================== Server-Side Firestore REST Admin Client ====================
+
+function pemToArrayBuffer(pem) {
+  const clean = pem
+    .replace(/-----BEGIN PRIVATE KEY-----/g, "")
+    .replace(/-----END PRIVATE KEY-----/g, "")
+    .replace(/\s+/g, "");
+  const binary = atob(clean);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+export function encodeFirestoreValue(val) {
+  if (val === null || val === undefined) return { nullValue: null };
+  if (val instanceof Date) return { timestampValue: val.toISOString() };
+  if (typeof val === "object" && val.__timestampIso) return { timestampValue: val.__timestampIso };
+  if (typeof val === "boolean") return { booleanValue: val };
+  if (typeof val === "number") {
+    return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+  }
+  if (typeof val === "string") return { stringValue: val };
+  if (Array.isArray(val)) {
+    return { arrayValue: { values: val.map((item) => encodeFirestoreValue(item)) } };
+  }
+  if (typeof val === "object") {
+    const fields = {};
+    for (const [k, v] of Object.entries(val)) {
+      fields[k] = encodeFirestoreValue(v);
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+}
+
+export function decodeFirestoreValue(fv) {
+  if (!fv || typeof fv !== "object") return null;
+  if ("nullValue" in fv) return null;
+  if ("stringValue" in fv) return fv.stringValue;
+  if ("booleanValue" in fv) return Boolean(fv.booleanValue);
+  if ("integerValue" in fv) return Number.parseInt(fv.integerValue, 10);
+  if ("doubleValue" in fv) return Number(fv.doubleValue);
+  if ("timestampValue" in fv) return fv.timestampValue;
+  if ("arrayValue" in fv) {
+    return (fv.arrayValue?.values || []).map((item) => decodeFirestoreValue(item));
+  }
+  if ("mapValue" in fv) {
+    const out = {};
+    for (const [k, v] of Object.entries(fv.mapValue?.fields || {})) {
+      out[k] = decodeFirestoreValue(v);
+    }
+    return out;
+  }
+  return null;
+}
+
+function decodeFirestoreDocument(doc) {
+  const out = {};
+  for (const [k, v] of Object.entries(doc?.fields || {})) {
+    out[k] = decodeFirestoreValue(v);
+  }
+  return out;
+}
+
+let cachedServiceToken = { token: null, expMs: 0 };
+
+async function getGoogleAccessToken(env, fetchImpl = fetch) {
+  if (cachedServiceToken.token && cachedServiceToken.expMs - Date.now() > 60_000) {
+    return cachedServiceToken.token;
+  }
+  const saRaw = env.FIREBASE_SERVICE_ACCOUNT_JSON;
+  if (!saRaw) {
+    throw new Error("FIREBASE_SERVICE_ACCOUNT_JSON secret is not configured on Worker.");
+  }
+  const sa = typeof saRaw === "string" ? JSON.parse(saRaw) : saRaw;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const headerB64 = uint8ArrayToBase64Url(
+    new TextEncoder().encode(JSON.stringify({ alg: "RS256", typ: "JWT" }))
+  );
+  const claimB64 = uint8ArrayToBase64Url(
+    new TextEncoder().encode(
+      JSON.stringify({
+        iss: sa.client_email,
+        scope: "https://www.googleapis.com/auth/datastore",
+        aud: "https://oauth2.googleapis.com/token",
+        iat: nowSec,
+        exp: nowSec + 3600,
+      })
+    )
+  );
+  const signingInput = `${headerB64}.${claimB64}`;
+  const privateKey = await crypto.subtle.importKey(
+    "pkcs8",
+    pemToArrayBuffer(sa.private_key),
+    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const signature = await crypto.subtle.sign(
+    "RSASSA-PKCS1-v1_5",
+    privateKey,
+    new TextEncoder().encode(signingInput)
+  );
+  const jwt = `${signingInput}.${uint8ArrayToBase64Url(new Uint8Array(signature))}`;
+
+  const tokenRes = await fetchImpl("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: `grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=${encodeURIComponent(jwt)}`,
+  });
+  const tokenJson = await tokenRes.json();
+  if (!tokenRes.ok || !tokenJson.access_token) {
+    throw new Error(`Failed to obtain Google OAuth token (${tokenRes.status}).`);
+  }
+  cachedServiceToken = {
+    token: tokenJson.access_token,
+    expMs: Date.now() + (tokenJson.expires_in || 3600) * 1000,
+  };
+  return cachedServiceToken.token;
+}
+
+export function createFirestoreRestClient(env, fetchImpl = fetch) {
+  const projectId = (env.FIREBASE_PROJECT_ID || DEFAULT_PROJECT_ID).trim();
+  const databaseId = (env.FIRESTORE_DATABASE_ID || DEFAULT_DATABASE_ID).trim();
+  const baseDocUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${databaseId}/documents`;
+
+  return {
+    async getDoc(collection, docId) {
+      const token = await getGoogleAccessToken(env, fetchImpl);
+      const res = await fetchImpl(`${baseDocUrl}/${collection}/${encodeURIComponent(docId)}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.status === 404) return null;
+      if (!res.ok) {
+        throw new Error(`Firestore GET ${collection}/${docId} failed (${res.status}).`);
+      }
+      return decodeFirestoreDocument(await res.json());
+    },
+
+    async setDoc(collection, docId, data) {
+      const token = await getGoogleAccessToken(env, fetchImpl);
+      const fields = {};
+      for (const [k, v] of Object.entries(data)) {
+        fields[k] = encodeFirestoreValue(v);
+      }
+      const res = await fetchImpl(`${baseDocUrl}/${collection}/${encodeURIComponent(docId)}`, {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ fields }),
+      });
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error(`Firestore SET ${collection}/${docId} failed (${res.status}): ${text.slice(0, 200)}`);
+      }
+      return decodeFirestoreDocument(await res.json());
+    },
+
+    async patchDoc(collection, docId, updates) {
+      const token = await getGoogleAccessToken(env, fetchImpl);
+      const fields = {};
+      const params = [];
+      for (const [k, v] of Object.entries(updates)) {
+        fields[k] = encodeFirestoreValue(v);
+        params.push(`updateMask.fieldPaths=${encodeURIComponent(k)}`);
+      }
+      const res = await fetchImpl(
+        `${baseDocUrl}/${collection}/${encodeURIComponent(docId)}?${params.join("&")}`,
+        {
+          method: "PATCH",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ fields }),
+        }
+      );
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error(`Firestore PATCH ${collection}/${docId} failed (${res.status}): ${text.slice(0, 200)}`);
+      }
+      return decodeFirestoreDocument(await res.json());
+    },
+  };
+}
+
+// ==================== Handler Implementations ====================
+
+async function fetchRobotsAndExtractPolicy(
+  normalizedDomain,
+  { fetchImpl = fetch, dohEndpoint = DEFAULT_DOH_ENDPOINT, skipDnsCheck = false } = {}
+) {
+  const robotsUrl = `https://${normalizedDomain}/robots.txt`;
+  try {
+    const res = await safeFetchText(robotsUrl, {
+      allowedRootDomain: normalizedDomain,
+      fetchImpl,
+      dohEndpoint,
+      skipDnsCheck,
+      maxBytes: 128 * 1024,
+    });
+    if (res.status >= 200 && res.status < 300) {
+      const policy = parseRobotsTxt(res.body, normalizedDomain);
+      return {
+        ok: true,
+        httpStatus: res.status,
+        robotsUrl: res.finalUrl,
+        policy,
+        statusSummary: `Fetched (${policy.matchedAgent}, ${policy.disallowRules.length} disallow, ${policy.sitemaps.length} sitemap(s))`,
+      };
+    }
+    return {
+      ok: false,
+      httpStatus: res.status,
+      robotsUrl,
+      policy: parseRobotsTxt("", normalizedDomain),
+      statusSummary: `HTTP ${res.status} (default crawl allowed for public URLs)`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      httpStatus: 0,
+      robotsUrl,
+      policy: parseRobotsTxt("", normalizedDomain),
+      statusSummary: `Robots check error: ${err.message}`,
+    };
+  }
+}
+
+export async function handleVerifyWebsite(
+  request,
+  env,
+  {
+    authVerifier = verifyFirebaseIdToken,
+    firestore = null,
+    fetchImpl = fetch,
+    dohEndpoint = DEFAULT_DOH_ENDPOINT,
+    skipDnsCheck = false,
+  } = {}
+) {
+  const user = await authVerifier(request, env);
+  if (!user?.uid) {
+    return jsonResponse({ error: "Unauthorized. Sign in with Firebase Auth first." }, 401);
+  }
+
+  const body = await request.json().catch(() => null);
+  const websiteId = String(body?.websiteId || "").trim();
+  const method = String(body?.method || "").trim().toUpperCase();
+  const rawToken = String(body?.verificationToken || "").trim();
+
+  if (!websiteId || !/^[a-zA-Z0-9_-]{3,128}$/.test(websiteId)) {
+    return jsonResponse({ error: "Invalid websiteId." }, 400);
+  }
+  if (!["HTML_FILE", "HTML_META_TAG", "DNS_TXT"].includes(method)) {
+    return jsonResponse({ error: "Invalid verification method." }, 400);
+  }
+  if (!rawToken || rawToken.length < 16 || rawToken.length > 256) {
+    return jsonResponse({ error: "Verification token missing or invalid." }, 400);
+  }
+
+  const db = firestore || createFirestoreRestClient(env, fetchImpl);
+  const siteDoc = await db.getDoc("websites", websiteId);
+  if (!siteDoc) {
+    return jsonResponse({ error: "Website property not found in Firestore." }, 404);
+  }
+  if (siteDoc.ownerUid !== user.uid) {
+    return jsonResponse({ error: "Forbidden: you do not own this website property." }, 403);
+  }
+
+  const normalizedDomain = normalizeDomain(siteDoc.normalizedDomain || siteDoc.domain);
+  if (!normalizedDomain) {
+    return jsonResponse({ error: "Stored website domain failed validation." }, 400);
+  }
+
+  // Server-side verification check: raw token MUST hash to the SHA-256 verificationTokenHash stored in Firestore
+  const computedTokenHash = await sha256Hex(rawToken);
+  if (!timingSafeEqualHex(computedTokenHash, siteDoc.verificationTokenHash)) {
+    return jsonResponse(
+      {
+        error: "Verification token does not match stored token hash. Regenerate token or use matching verification token.",
+        verified: false,
+      },
+      403
+    );
+  }
+
+  let verified = false;
+  let checkedUrl = "";
+  let httpStatus = 0;
+  let failureReason = null;
+
+  try {
+    if (method === "HTML_FILE") {
+      const candidates = [
+        `https://${normalizedDomain}/veyra-site-verification.html`,
+        `https://${normalizedDomain}/.well-known/veyra-site-verification.html`,
+      ];
+      for (const candidate of candidates) {
+        checkedUrl = candidate;
+        const res = await safeFetchText(candidate, {
+          allowedRootDomain: normalizedDomain,
+          fetchImpl,
+          dohEndpoint,
+          skipDnsCheck,
+          maxBytes: 32 * 1024,
+        });
+        httpStatus = res.status;
+        if (res.ok && verifyHtmlFileContent(res.body, rawToken)) {
+          verified = true;
+          checkedUrl = res.finalUrl;
+          break;
+        }
+      }
+      if (!verified) {
+        failureReason = `Could not find matching verification token at https://${normalizedDomain}/veyra-site-verification.html (HTTP ${httpStatus || "error"}).`;
+      }
+    } else if (method === "HTML_META_TAG") {
+      checkedUrl = `https://${normalizedDomain}/`;
+      const res = await safeFetchText(checkedUrl, {
+        allowedRootDomain: normalizedDomain,
+        fetchImpl,
+        dohEndpoint,
+        skipDnsCheck,
+        maxBytes: 256 * 1024,
+      });
+      httpStatus = res.status;
+      checkedUrl = res.finalUrl;
+      if (res.ok && verifyHtmlMetaTag(res.body, rawToken)) {
+        verified = true;
+      } else {
+        failureReason = `No matching <meta name="veyra-site-verification" content="..."> tag found in homepage <head> (HTTP ${httpStatus}).`;
+      }
+    } else if (method === "DNS_TXT") {
+      checkedUrl = `dns://${normalizedDomain}`;
+      const [rootTxt, subTxt] = await Promise.all([
+        queryDnsOverHttps(normalizedDomain, "TXT", fetchImpl, dohEndpoint).catch(() => []),
+        queryDnsOverHttps(`_veyra-verification.${normalizedDomain}`, "TXT", fetchImpl, dohEndpoint).catch(() => []),
+      ]);
+      const combined = [...rootTxt, ...subTxt];
+      httpStatus = 200;
+      if (verifyDnsTxtAnswers(combined, rawToken)) {
+        verified = true;
+      } else {
+        failureReason = `No matching TXT record ('veyra-verification=...') found for ${normalizedDomain} or _veyra-verification.${normalizedDomain}.`;
+      }
+    }
+  } catch (err) {
+    failureReason = err.message || "Outbound verification probe failed security or network validation.";
+  }
+
+  const now = new Date();
+  const verificationId = `ver_${websiteId}_${now.getTime()}`;
+  const logId = `log_${websiteId}_${now.getTime()}`;
+
+  if (verified) {
+    const robotsProbe = await fetchRobotsAndExtractPolicy(normalizedDomain, {
+      fetchImpl,
+      dohEndpoint,
+      skipDnsCheck,
+    });
+    const discoveredSitemap = siteDoc.sitemapUrl || robotsProbe.policy.sitemaps[0] || null;
+
+    await db.patchDoc("websites", websiteId, {
+      verificationStatus: "VERIFIED",
+      verificationMethod: method,
+      verifiedAt: now,
+      verificationFailureReason: null,
+      robotsStatus: robotsProbe.statusSummary,
+      crawlDelaySeconds: robotsProbe.policy.crawlDelaySeconds ?? null,
+      sitemapUrl: discoveredSitemap,
+      sitemapDiscoveryStatus: discoveredSitemap ? "DISCOVERED_IN_ROBOTS" : "NOT_SUBMITTED",
+      updatedAt: now,
+    });
+
+    await db.setDoc("website_verifications", verificationId, {
+      verificationId,
+      websiteId,
+      ownerUid: user.uid,
+      normalizedDomain,
+      method,
+      tokenHash: computedTokenHash,
+      status: "VERIFIED",
+      checkedUrl,
+      httpStatus,
+      reason: "Live ownership verification succeeded.",
+      checkedAt: now,
+      verifiedAt: now,
+    });
+
+    await db.setDoc("crawl_logs", logId, {
+      logId,
+      websiteId,
+      ownerUid: user.uid,
+      normalizedDomain,
+      eventType: "VERIFICATION",
+      targetUrl: checkedUrl,
+      status: "VERIFIED",
+      httpStatus,
+      message: `Ownership verified via ${method}. ${robotsProbe.statusSummary}`,
+      createdAt: now,
+    });
+
+    return jsonResponse({
+      verified: true,
+      websiteId,
+      normalizedDomain,
+      verificationStatus: "VERIFIED",
+      verificationMethod: method,
+      verifiedAt: now.toISOString(),
+      robotsStatus: robotsProbe.statusSummary,
+      discoveredSitemaps: robotsProbe.policy.sitemaps,
+    });
+  }
+
+  await db.patchDoc("websites", websiteId, {
+    verificationStatus: "VERIFICATION_FAILED",
+    verificationMethod: method,
+    verifiedAt: null,
+    verificationFailureReason: failureReason || "Verification check did not succeed.",
+    updatedAt: now,
+  });
+
+  await db.setDoc("website_verifications", verificationId, {
+    verificationId,
+    websiteId,
+    ownerUid: user.uid,
+    normalizedDomain,
+    method,
+    tokenHash: computedTokenHash,
+    status: "FAILED",
+    checkedUrl: checkedUrl || `https://${normalizedDomain}/`,
+    httpStatus,
+    reason: failureReason || "Verification failed.",
+    checkedAt: now,
+  });
+
+  await db.setDoc("crawl_logs", logId, {
+    logId,
+    websiteId,
+    ownerUid: user.uid,
+    normalizedDomain,
+    eventType: "VERIFICATION",
+    targetUrl: checkedUrl || `https://${normalizedDomain}/`,
+    status: "VERIFICATION_FAILED",
+    httpStatus,
+    message: failureReason || "Verification failed.",
+    createdAt: now,
+  });
+
+  return jsonResponse(
+    {
+      verified: false,
+      websiteId,
+      normalizedDomain,
+      verificationStatus: "VERIFICATION_FAILED",
+      error: failureReason || "Verification check failed.",
+    },
+    422
+  );
+}
+
+export async function handleDiscoverSitemaps(
+  request,
+  env,
+  {
+    authVerifier = verifyFirebaseIdToken,
+    firestore = null,
+    fetchImpl = fetch,
+    dohEndpoint = DEFAULT_DOH_ENDPOINT,
+    skipDnsCheck = false,
+  } = {}
+) {
+  const user = await authVerifier(request, env);
+  if (!user?.uid) return jsonResponse({ error: "Unauthorized." }, 401);
+
+  const body = await request.json().catch(() => null);
+  const websiteId = String(body?.websiteId || "").trim();
+  const explicitSitemapUrl = String(body?.sitemapUrl || "").trim();
+  if (!websiteId) return jsonResponse({ error: "Missing websiteId." }, 400);
+
+  const db = firestore || createFirestoreRestClient(env, fetchImpl);
+  const siteDoc = await db.getDoc("websites", websiteId);
+  if (!siteDoc) return jsonResponse({ error: "Website not found." }, 404);
+  if (siteDoc.ownerUid !== user.uid) return jsonResponse({ error: "Forbidden." }, 403);
+  if (siteDoc.verificationStatus !== "VERIFIED") {
+    return jsonResponse(
+      { error: "Verify domain ownership before discovering or queuing sitemaps." },
+      403
+    );
+  }
+
+  const normalizedDomain = normalizeDomain(siteDoc.normalizedDomain || siteDoc.domain);
+  const robotsProbe = await fetchRobotsAndExtractPolicy(normalizedDomain, {
+    fetchImpl,
+    dohEndpoint,
+    skipDnsCheck,
+  });
+
+  const seedSitemaps = new Set(robotsProbe.policy.sitemaps);
+  if (explicitSitemapUrl) {
+    try {
+      const validated = await validatePublicHttpUrl(explicitSitemapUrl, {
+        allowedRootDomain: normalizedDomain,
+        fetchImpl,
+        dohEndpoint,
+        skipDnsCheck,
+      });
+      seedSitemaps.add(validated);
+    } catch (err) {
+      return jsonResponse({ error: `Invalid sitemap URL: ${err.message}` }, 400);
+    }
+  }
+  if (seedSitemaps.size === 0) {
+    seedSitemaps.add(`https://${normalizedDomain}/sitemap.xml`);
+  }
+
+  const now = new Date();
+  const discoveredSitemaps = [];
+  const urlsToQueue = new Map();
+  let blockedByRobotsCount = 0;
+
+  const processSingleSitemap = async (smUrl, allowIndexExpansion) => {
+    const smHash = await sha256Hex(smUrl);
+    const sitemapId = `sm_${websiteId}_${smHash.slice(0, 16)}`;
+    try {
+      const res = await safeFetchText(smUrl, {
+        allowedRootDomain: normalizedDomain,
+        fetchImpl,
+        dohEndpoint,
+        skipDnsCheck,
+      });
+      if (!res.ok) {
+        await db.setDoc("sitemaps", sitemapId, {
+          sitemapId,
+          websiteId,
+          ownerUid: user.uid,
+          normalizedDomain,
+          sitemapUrl: smUrl,
+          kind: "URLSET",
+          discoveryStatus: "FAILED",
+          discoveredUrlCount: 0,
+          childSitemapCount: 0,
+          errorMessage: `HTTP ${res.status}`,
+          lastFetchedAt: now,
+          createdAt: now,
+          updatedAt: now,
+        });
+        return;
+      }
+
+      const parsed = parseSitemapXml(res.body, normalizedDomain);
+      for (const item of parsed.urls) {
+        if (urlsToQueue.size >= MAX_ENQUEUED_URLS_PER_RUN) break;
+        if (isUrlAllowedByRobots(robotsProbe.policy, item.loc)) {
+          urlsToQueue.set(item.loc, item);
+        } else {
+          blockedByRobotsCount++;
+        }
+      }
+
+      await db.setDoc("sitemaps", sitemapId, {
+        sitemapId,
+        websiteId,
+        ownerUid: user.uid,
+        normalizedDomain,
+        sitemapUrl: res.finalUrl,
+        kind: parsed.kind,
+        discoveryStatus: "DISCOVERED",
+        discoveredUrlCount: parsed.urls.length,
+        childSitemapCount: parsed.childSitemaps.length,
+        lastFetchedAt: now,
+        createdAt: now,
+        updatedAt: now,
+      });
+      discoveredSitemaps.push({
+        sitemapId,
+        sitemapUrl: res.finalUrl,
+        kind: parsed.kind,
+        discoveredUrlCount: parsed.urls.length,
+        childSitemapCount: parsed.childSitemaps.length,
+      });
+
+      if (allowIndexExpansion && parsed.kind === "SITEMAP_INDEX") {
+        for (const child of parsed.childSitemaps.slice(0, MAX_SITEMAP_INDEX_CHILDREN)) {
+          await processSingleSitemap(child.loc, false);
+        }
+      }
+    } catch (err) {
+      await db.setDoc("sitemaps", sitemapId, {
+        sitemapId,
+        websiteId,
+        ownerUid: user.uid,
+        normalizedDomain,
+        sitemapUrl: smUrl,
+        kind: "URLSET",
+        discoveryStatus: "FAILED",
+        discoveredUrlCount: 0,
+        childSitemapCount: 0,
+        errorMessage: err.message || "Sitemap parse failed",
+        lastFetchedAt: now,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+  };
+
+  for (const seedUrl of seedSitemaps) {
+    await processSingleSitemap(seedUrl, true);
+  }
+
+  let queuedCount = 0;
+  for (const [loc] of urlsToQueue) {
+    const jobHash = await sha256Hex(loc);
+    const jobId = `job_${websiteId}_${jobHash.slice(0, 16)}`;
+    await db.setDoc("crawl_jobs", jobId, {
+      jobId,
+      websiteId,
+      ownerUid: user.uid,
+      normalizedDomain,
+      targetUrl: loc,
+      source: "SITEMAP",
+      status: "CRAWL_PENDING",
+      robotsAllowed: true,
+      crawlDelaySeconds: robotsProbe.policy.crawlDelaySeconds ?? 0,
+      note: "Discovered from XML sitemap; queued for VEYRA Crawler (not indexed until crawled).",
+      createdAt: now,
+      updatedAt: now,
+    });
+    queuedCount++;
+  }
+
+  await db.patchDoc("websites", websiteId, {
+    robotsStatus: robotsProbe.statusSummary,
+    crawlDelaySeconds: robotsProbe.policy.crawlDelaySeconds ?? null,
+    sitemapUrl: explicitSitemapUrl || discoveredSitemaps[0]?.sitemapUrl || siteDoc.sitemapUrl || null,
+    sitemapDiscoveryStatus:
+      discoveredSitemaps.length > 0
+        ? `Sitemap discovered (${queuedCount} URL(s) queued, ${blockedByRobotsCount} blocked by robots)`
+        : "No valid sitemap discovered",
+    updatedAt: now,
+  });
+
+  const logId = `log_${websiteId}_${now.getTime()}`;
+  await db.setDoc("crawl_logs", logId, {
+    logId,
+    websiteId,
+    ownerUid: user.uid,
+    normalizedDomain,
+    eventType: "SITEMAP_DISCOVERY",
+    targetUrl: explicitSitemapUrl || [...seedSitemaps][0],
+    status: discoveredSitemaps.length > 0 ? "DISCOVERED" : "FAILED",
+    httpStatus: discoveredSitemaps.length > 0 ? 200 : 404,
+    message: `Sitemaps parsed: ${discoveredSitemaps.length}. URLs queued (CRAWL_PENDING): ${queuedCount}. Blocked by robots.txt: ${blockedByRobotsCount}.`,
+    createdAt: now,
+  });
+
+  return jsonResponse({
+    websiteId,
+    robotsStatus: robotsProbe.statusSummary,
+    crawlDelaySeconds: robotsProbe.policy.crawlDelaySeconds,
+    discoveredSitemaps,
+    queuedCrawlJobs: queuedCount,
+    blockedByRobotsCount,
+  });
+}
+
+export async function handleRequestCrawlOrInspect(
+  request,
+  env,
+  {
+    authVerifier = verifyFirebaseIdToken,
+    firestore = null,
+    fetchImpl = fetch,
+    dohEndpoint = DEFAULT_DOH_ENDPOINT,
+    skipDnsCheck = false,
+    mode = "crawl",
+  } = {}
+) {
+  const user = await authVerifier(request, env);
+  if (!user?.uid) return jsonResponse({ error: "Unauthorized." }, 401);
+
+  const body = await request.json().catch(() => null);
+  const websiteId = String(body?.websiteId || "").trim();
+  const rawUrl = String(body?.targetUrl || "").trim();
+  if (!websiteId || !rawUrl) {
+    return jsonResponse({ error: "websiteId and targetUrl are required." }, 400);
+  }
+
+  const db = firestore || createFirestoreRestClient(env, fetchImpl);
+  const siteDoc = await db.getDoc("websites", websiteId);
+  if (!siteDoc) return jsonResponse({ error: "Website not found." }, 404);
+  if (siteDoc.ownerUid !== user.uid) return jsonResponse({ error: "Forbidden." }, 403);
+  if (siteDoc.verificationStatus !== "VERIFIED") {
+    return jsonResponse({ error: "Domain ownership must be verified before crawling or inspecting URLs." }, 403);
+  }
+
+  const normalizedDomain = normalizeDomain(siteDoc.normalizedDomain || siteDoc.domain);
+  let targetUrl;
+  try {
+    targetUrl = await validatePublicHttpUrl(rawUrl, {
+      allowedRootDomain: normalizedDomain,
+      fetchImpl,
+      dohEndpoint,
+      skipDnsCheck,
+    });
+  } catch (err) {
+    return jsonResponse({ error: `Invalid target URL: ${err.message}` }, 400);
+  }
+
+  const robotsProbe = await fetchRobotsAndExtractPolicy(normalizedDomain, {
+    fetchImpl,
+    dohEndpoint,
+    skipDnsCheck,
+  });
+  const robotsAllowed = isUrlAllowedByRobots(robotsProbe.policy, targetUrl);
+  const now = new Date();
+  const jobHash = await sha256Hex(targetUrl);
+  const jobId = `job_${websiteId}_${jobHash.slice(0, 16)}`;
+
+  let httpStatus = 0;
+  let canonicalUrl = targetUrl;
+  let pageTitle = "";
+  let indexStatus = "NOT_INDEXED";
+  let note = "";
+
+  if (!robotsAllowed) {
+    indexStatus = "BLOCKED_ROBOTS";
+    note = "Blocked by robots.txt policy for VEYRABot.";
+    await db.setDoc("crawl_jobs", jobId, {
+      jobId,
+      websiteId,
+      ownerUid: user.uid,
+      normalizedDomain,
+      targetUrl,
+      source: mode === "inspect" ? "URL_INSPECTION" : "MANUAL_CRAWL_REQUEST",
+      status: "BLOCKED_ROBOTS",
+      robotsAllowed: false,
+      crawlDelaySeconds: robotsProbe.policy.crawlDelaySeconds ?? 0,
+      note,
+      createdAt: now,
+      updatedAt: now,
+    });
+  } else if (mode === "inspect") {
+    try {
+      const fetchRes = await safeFetchText(targetUrl, {
+        allowedRootDomain: normalizedDomain,
+        fetchImpl,
+        dohEndpoint,
+        skipDnsCheck,
+        maxBytes: 256 * 1024,
+      });
+      httpStatus = fetchRes.status;
+      canonicalUrl = fetchRes.finalUrl;
+      const titleMatch = fetchRes.body.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+      if (titleMatch) pageTitle = decodeXmlEntities(titleMatch[1].trim()).slice(0, 200);
+      const canonicalMatch = fetchRes.body.match(/<link\b[^>]*rel=["']canonical["'][^>]*href=["']([^"']+)["'][^>]*>/i);
+      if (canonicalMatch) {
+        try {
+          canonicalUrl = new URL(canonicalMatch[1].trim(), fetchRes.finalUrl).toString();
+        } catch {
+          // Keep final URL
+        }
+      }
+      const existingIndexed = await db.getDoc("indexed_pages", `pg_${websiteId}_${jobHash.slice(0, 16)}`);
+      indexStatus = existingIndexed?.status || "NOT_INDEXED";
+      note = fetchRes.ok
+        ? `Live probe HTTP ${httpStatus}; robots allowed; ${existingIndexed?.status === "INDEXED" ? "currently indexed." : "not indexed yet."}`
+        : `Live probe returned HTTP ${httpStatus}.`;
+    } catch (err) {
+      indexStatus = "ERROR";
+      note = `Inspection fetch failed: ${err.message}`;
+    }
+  } else {
+    note = "Manual crawl request queued (CRAWL_PENDING).";
+    await db.setDoc("crawl_jobs", jobId, {
+      jobId,
+      websiteId,
+      ownerUid: user.uid,
+      normalizedDomain,
+      targetUrl,
+      source: "MANUAL_CRAWL_REQUEST",
+      status: "CRAWL_PENDING",
+      robotsAllowed: true,
+      crawlDelaySeconds: robotsProbe.policy.crawlDelaySeconds ?? 0,
+      note,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  const logId = `log_${websiteId}_${now.getTime()}`;
+  await db.setDoc("crawl_logs", logId, {
+    logId,
+    websiteId,
+    ownerUid: user.uid,
+    normalizedDomain,
+    eventType: mode === "inspect" ? "URL_INSPECTION" : "CRAWL_ENQUEUE",
+    targetUrl,
+    status: robotsAllowed ? (mode === "inspect" ? indexStatus : "CRAWL_PENDING") : "BLOCKED_ROBOTS",
+    httpStatus,
+    message: note,
+    createdAt: now,
+  });
+
+  return jsonResponse({
+    websiteId,
+    targetUrl,
+    canonicalUrl,
+    robotsAllowed,
+    httpStatus,
+    title: pageTitle || null,
+    indexStatus,
+    crawlStatus: robotsAllowed ? (mode === "inspect" ? "INSPECTED" : "CRAWL_PENDING") : "BLOCKED_ROBOTS",
+    note,
+  });
+}
+
+export function extractHtmlContent(htmlText, finalUrl) {
+  const clean = String(htmlText || "");
+  const titleMatch = clean.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const title = titleMatch ? decodeXmlEntities(titleMatch[1].trim()).slice(0, 300) : "Untitled";
+
+  const descMatch = clean.match(/<meta\b[^>]*name=["']description["'][^>]*content=["']([^"']*)["'][^>]*>/i) ||
+                    clean.match(/<meta\b[^>]*content=["']([^"']*)["'][^>]*name=["']description["'][^>]*>/i);
+  const description = descMatch ? decodeXmlEntities(descMatch[1].trim()).slice(0, 500) : "";
+
+  const canonicalMatch = clean.match(/<link\b[^>]*rel=["']canonical["'][^>]*href=["']([^"']+)["'][^>]*>/i);
+  let canonicalUrl = finalUrl;
+  if (canonicalMatch) {
+    try {
+      canonicalUrl = new URL(canonicalMatch[1].trim(), finalUrl).toString();
+    } catch {}
+  }
+
+  const h1s = [...clean.matchAll(/<h1[^>]*>([\s\S]*?)<\/h1>/gi)].map(m => decodeXmlEntities(m[1].replace(/<[^>]+>/g, "").trim()));
+  const h2s = [...clean.matchAll(/<h2[^>]*>([\s\S]*?)<\/h2>/gi)].map(m => decodeXmlEntities(m[1].replace(/<[^>]+>/g, "").trim()));
+  const h3s = [...clean.matchAll(/<h3[^>]*>([\s\S]*?)<\/h3>/gi)].map(m => decodeXmlEntities(m[1].replace(/<[^>]+>/g, "").trim()));
+
+  const bodyMatch = clean.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+  const rawBody = bodyMatch ? bodyMatch[1] : clean;
+  const strippedBody = rawBody
+    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, " ")
+    .replace(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, " ")
+    .replace(/<nav\b[^<]*(?:(?!<\/nav>)<[^<]*)*<\/nav>/gi, " ")
+    .replace(/<footer\b[^<]*(?:(?!<\/footer>)<[^<]*)*<\/footer>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const noindex = /<meta\b[^>]*name=["']robots["'][^>]*content=["'][^"']*noindex[^"']*["'][^>]*>/i.test(clean);
+
+  return {
+    title,
+    description,
+    canonicalUrl,
+    h1: h1s,
+    h2: h2s,
+    h3: h3s,
+    snippet: description || strippedBody.slice(0, 240),
+    bodyText: strippedBody,
+    wordCount: strippedBody ? strippedBody.split(/\s+/).length : 0,
+    noindex,
+  };
+}
+
+export async function handlePublicSearch(request, env) {
+  const url = new URL(request.url);
+  const q = url.searchParams.get("q")?.trim() || "";
+  const page = Math.max(1, parseInt(url.searchParams.get("page") || "1", 10));
+  const limit = 10;
+
+  const db = createFirestoreRestClient(env);
+  const indexedRes = await db.listCollection("indexed_pages");
+  const pages = indexedRes.documents || [];
+
+  const queryTerms = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const matched = pages.filter(p => {
+    const data = p.fields || {};
+    const status = data.status?.stringValue || "";
+    if (status !== "INDEXED") return false;
+    if (queryTerms.length === 0) return true;
+    const title = (data.title?.stringValue || "").toLowerCase();
+    const snippet = (data.snippet?.stringValue || "").toLowerCase();
+    const body = (data.bodyText?.stringValue || "").toLowerCase();
+    return queryTerms.every(t => title.includes(t) || snippet.includes(t) || body.includes(t));
+  });
+
+  const totalResults = matched.length;
+  const totalPages = Math.ceil(totalResults / limit) || 1;
+  const slice = matched.slice((page - 1) * limit, page * limit);
+
+  const results = slice.map(item => {
+    const f = item.fields || {};
+    const pageUrl = f.url?.stringValue || "";
+    let domain = "";
+    try { domain = new URL(pageUrl).hostname.replace(/^www\./, ""); } catch {}
+    return {
+      id: f.pageId?.stringValue || item.name.split("/").pop(),
+      title: f.title?.stringValue || "Untitled",
+      url: pageUrl,
+      description: f.snippet?.stringValue || f.description?.stringValue || "",
+      domain,
+      canonicalUrl: f.canonicalUrl?.stringValue || pageUrl,
+      lastCrawledAt: f.updatedAt?.timestampValue || new Date().toISOString(),
+    };
+  });
+
+  return jsonResponse({
+    query: q,
+    totalResults,
+    page,
+    totalPages,
+    hasNextPage: page < totalPages,
+    results,
+  });
+}
+
+export async function handleSearchSuggest(request, env) {
+  const url = new URL(request.url);
+  const q = url.searchParams.get("q")?.trim().toLowerCase() || "";
+  if (!q) return jsonResponse({ query: "", suggestions: [] });
+
+  const db = createFirestoreRestClient(env);
+  const indexedRes = await db.listCollection("indexed_pages");
+  const pages = indexedRes.documents || [];
+
+  const suggestions = [];
+  for (const p of pages) {
+    const title = p.fields?.title?.stringValue || "";
+    if (title.toLowerCase().includes(q) && !suggestions.includes(title)) {
+      suggestions.push(title);
+      if (suggestions.length >= 6) break;
+    }
+  }
+
+  return jsonResponse({ query: q, suggestions });
+}
+
+export async function handleIndexStats(request, env) {
+  const db = createFirestoreRestClient(env);
+  const indexedRes = await db.listCollection("indexed_pages");
+  const jobsRes = await db.listCollection("crawl_jobs");
+  const sitemapsRes = await db.listCollection("sitemaps");
+
+  const indexedCount = (indexedRes.documents || []).filter(d => d.fields?.status?.stringValue === "INDEXED").length;
+  const queuedCount = (jobsRes.documents || []).filter(d => d.fields?.status?.stringValue === "CRAWL_PENDING").length;
+  const sitemapsCount = (sitemapsRes.documents || []).length;
+
+  return jsonResponse({
+    indexedPagesCount: indexedCount,
+    queuedCrawlJobs: queuedCount,
+    sitemapsCount,
+    status: "operational",
+    engine: "VEYRA Independent Search Engine v1.0",
+  });
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/\/+$/, "") || "/";
+    const method = request.method.toUpperCase();
+
+    if (method === "GET" && path === "/health") {
+      return jsonResponse({
+        ok: true,
+        service: "veyra-webmaster-api",
+        crawler_ua: VEYRA_CRAWLER_USER_AGENT,
+      });
+    }
+    if (method === "GET" && path === "/v1/search") {
+      return handlePublicSearch(request, env);
+    }
+    if (method === "GET" && path === "/v1/search/suggest") {
+      return handleSearchSuggest(request, env);
+    }
+    if (method === "GET" && path === "/v1/index/stats") {
+      return handleIndexStats(request, env);
+    }
+    if (method === "POST" && path === "/v1/webmaster/verify") {
+      return handleVerifyWebsite(request, env);
+    }
+    if (method === "POST" && path === "/v1/webmaster/discover-sitemaps") {
+      return handleDiscoverSitemaps(request, env);
+    }
+    if (method === "POST" && path === "/v1/webmaster/request-crawl") {
+      return handleRequestCrawlOrInspect(request, env, { mode: "crawl" });
+    }
+    if (method === "POST" && path === "/v1/webmaster/inspect-url") {
+      return handleRequestCrawlOrInspect(request, env, { mode: "inspect" });
+    }
+
+    return jsonResponse({ error: "Not found" }, 404);
+  },
+};

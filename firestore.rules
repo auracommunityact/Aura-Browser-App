@@ -26,6 +26,24 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function isValidSha256Hex(val) {
+      return val is string && val.size() == 64 && val.matches('^[a-f0-9]{64}$');
+    }
+
+    function isValidDomain(val) {
+      return val is string &&
+             val.size() >= 3 &&
+             val.size() <= 253 &&
+             val.matches('^[a-z0-9][a-z0-9.\\-]*\\.[a-z]{2,63}$');
+    }
+
+    function isValidHttpUrl(val) {
+      return val is string &&
+             val.size() >= 10 &&
+             val.size() <= 2048 &&
+             val.matches('^https?://[^\\s/$.?#].[^\\s]*$');
+    }
+
     function isValidBookmark(data, userId) {
       return data.userId is string && data.userId == userId &&
              data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
@@ -54,6 +72,40 @@ service cloud.firestore {
              data.httpsOnly is bool &&
              data.blockThirdPartyCookies is bool &&
              data.desktopModeDefault is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidWebsite(data, ownerUid) {
+      return data.websiteId is string && isValidId(data.websiteId) &&
+             data.ownerUid is string && data.ownerUid == ownerUid &&
+             data.domain is string && data.domain.size() >= 3 && data.domain.size() <= 253 &&
+             isValidDomain(data.normalizedDomain) &&
+             data.verificationStatus is string &&
+             data.verificationStatus in ['PENDING_VERIFICATION', 'VERIFIED', 'VERIFICATION_FAILED'] &&
+             data.verificationMethod is string &&
+             data.verificationMethod in ['HTML_FILE', 'HTML_META_TAG', 'DNS_TXT'] &&
+             isValidSha256Hex(data.verificationTokenHash) &&
+             (!('sitemapUrl' in data) || data.sitemapUrl == null || isValidHttpUrl(data.sitemapUrl)) &&
+             isValidHttpUrl(data.robotsUrl) &&
+             (!('robotsStatus' in data) || data.robotsStatus == null || (data.robotsStatus is string && data.robotsStatus.size() <= 500)) &&
+             (!('crawlDelaySeconds' in data) || data.crawlDelaySeconds == null || (data.crawlDelaySeconds is int && data.crawlDelaySeconds >= 0 && data.crawlDelaySeconds <= 86400)) &&
+             (!('sitemapDiscoveryStatus' in data) || data.sitemapDiscoveryStatus == null || (data.sitemapDiscoveryStatus is string && data.sitemapDiscoveryStatus.size() <= 300)) &&
+             (!('verificationFailureReason' in data) || data.verificationFailureReason == null || (data.verificationFailureReason is string && data.verificationFailureReason.size() <= 500)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time &&
+             (!('verifiedAt' in data) || data.verifiedAt == null || (data.verifiedAt is timestamp && data.verifiedAt <= request.time)) &&
+             (!('lastCrawledAt' in data) || data.lastCrawledAt == null || (data.lastCrawledAt is timestamp && data.lastCrawledAt <= request.time));
+    }
+
+    function isValidRemovalRequest(data, ownerUid) {
+      return data.requestId is string && isValidId(data.requestId) &&
+             data.websiteId is string && isValidId(data.websiteId) &&
+             data.ownerUid is string && data.ownerUid == ownerUid &&
+             isValidDomain(data.normalizedDomain) &&
+             isValidHttpUrl(data.targetUrl) &&
+             data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 500 &&
+             data.status is string && data.status in ['PENDING_REVIEW', 'PROCESSED', 'REJECTED'] &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -121,6 +173,120 @@ service cloud.firestore {
                          ]);
         allow delete: if isOwner(userId) && prefId == 'browser';
       }
+    }
+
+    // VEYRA Webmaster Console — Website Properties
+    match /websites/{websiteId} {
+      allow get: if isSignedIn() && isValidId(websiteId) && existing().ownerUid == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerUid == request.auth.uid;
+
+      // Client may create a strictly unverified website property holding ONLY verificationTokenHash.
+      allow create: if isSignedIn() &&
+                       isValidId(websiteId) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().websiteId == websiteId &&
+                       incoming().verificationStatus == 'PENDING_VERIFICATION' &&
+                       (!('verifiedAt' in incoming()) || incoming().verifiedAt == null) &&
+                       (!('lastCrawledAt' in incoming()) || incoming().lastCrawledAt == null) &&
+                       (!('verificationFailureReason' in incoming()) || incoming().verificationFailureReason == null) &&
+                       (!('crawlDelaySeconds' in incoming()) || incoming().crawlDelaySeconds == null) &&
+                       incoming().keys().hasAll([
+                         'websiteId', 'ownerUid', 'domain', 'normalizedDomain',
+                         'verificationStatus', 'verificationMethod', 'verificationTokenHash',
+                         'robotsUrl', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'websiteId', 'ownerUid', 'domain', 'normalizedDomain',
+                         'verificationStatus', 'verificationMethod', 'verificationTokenHash',
+                         'sitemapUrl', 'robotsUrl', 'robotsStatus', 'crawlDelaySeconds',
+                         'sitemapDiscoveryStatus', 'verificationFailureReason',
+                         'createdAt', 'updatedAt', 'verifiedAt', 'lastCrawledAt'
+                       ]) &&
+                       isValidWebsite(incoming(), request.auth.uid);
+
+      // Owner can ONLY update verification method / regenerate token hash before verification, or update sitemap draft URL.
+      // Clients can NEVER modify verificationStatus, verifiedAt, lastCrawledAt, ownerUid, normalizedDomain, or createdAt.
+      allow update: if isSignedIn() &&
+                       isValidId(websiteId) &&
+                       existing().ownerUid == request.auth.uid &&
+                       isValidWebsite(incoming(), existing().ownerUid) &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().websiteId == existing().websiteId &&
+                       incoming().normalizedDomain == existing().normalizedDomain &&
+                       incoming().verificationStatus == existing().verificationStatus &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         (existing().verificationStatus != 'VERIFIED' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['verificationMethod', 'verificationTokenHash', 'updatedAt'])) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly(['sitemapUrl', 'updatedAt'])
+                       );
+
+      allow delete: if isSignedIn() && isValidId(websiteId) && existing().ownerUid == request.auth.uid;
+    }
+
+    // Server-written ownership verification logs (strictly read-only to verified property owner)
+    match /website_verifications/{verificationId} {
+      allow get: if isSignedIn() && isValidId(verificationId) && existing().ownerUid == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerUid == request.auth.uid;
+      allow create, update, delete: if false;
+    }
+
+    // Server-discovered XML sitemaps and sitemapindex entries
+    match /sitemaps/{sitemapId} {
+      allow get: if isSignedIn() && isValidId(sitemapId) && existing().ownerUid == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerUid == request.auth.uid;
+      allow create, update, delete: if false;
+    }
+
+    // Server-only indexed page telemetry (clients can never forge index records)
+    match /indexed_pages/{pageId} {
+      allow get: if isSignedIn() && isValidId(pageId) && existing().ownerUid == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerUid == request.auth.uid;
+      allow create, update, delete: if false;
+    }
+
+    // Server-managed crawl queue jobs
+    match /crawl_jobs/{jobId} {
+      allow get: if isSignedIn() && isValidId(jobId) && existing().ownerUid == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerUid == request.auth.uid;
+      allow create, update, delete: if false;
+    }
+
+    // Immutable server-written crawl and verification event logs
+    match /crawl_logs/{logId} {
+      allow get: if isSignedIn() && isValidId(logId) && existing().ownerUid == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerUid == request.auth.uid;
+      allow create, update, delete: if false;
+    }
+
+    // Owner-submitted URL removal requests tied strictly to an existing owned website
+    match /removal_requests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId) && existing().ownerUid == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerUid == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+                       isValidId(requestId) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().requestId == requestId &&
+                       incoming().status == 'PENDING_REVIEW' &&
+                       incoming().keys().hasAll([
+                         'requestId', 'websiteId', 'ownerUid', 'normalizedDomain',
+                         'targetUrl', 'reason', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'requestId', 'websiteId', 'ownerUid', 'normalizedDomain',
+                         'targetUrl', 'reason', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidRemovalRequest(incoming(), request.auth.uid) &&
+                       exists(/databases/$(database)/documents/websites/$(incoming().websiteId)) &&
+                       get(/databases/$(database)/documents/websites/$(incoming().websiteId)).data.ownerUid == request.auth.uid &&
+                       get(/databases/$(database)/documents/websites/$(incoming().websiteId)).data.normalizedDomain == incoming().normalizedDomain;
+
+      allow update: if false;
+      allow delete: if isSignedIn() &&
+                       isValidId(requestId) &&
+                       existing().ownerUid == request.auth.uid &&
+                       existing().status == 'PENDING_REVIEW';
     }
   }
 }

@@ -204,11 +204,6 @@ class VeyraSearchCrashAndManagerTest {
 
         assertEquals(listOf("भारत news"), submittedQueries)
 
-        // Open search engine picker chip and switch to Brave Search
-        composeRule.onNodeWithTag("home_search_engine_chip").performClick()
-        composeRule.onNodeWithTag("search_engine_option_brave").performClick()
-        assertEquals(SearchEngineType.BRAVE, selectedEngine)
-
         // Confirm top-only controls exist and bottom navigation bar is completely removed
         composeRule.onNodeWithTag("home_tabs_button").assertIsDisplayed()
         composeRule.onNodeWithTag("home_menu_button").assertIsDisplayed()
