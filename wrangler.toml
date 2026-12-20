@@ -1,0 +1,35 @@
+# Root Wrangler config for Cloudflare Workers Builds running `npx wrangler deploy` from repo root.
+# Keep in sync with backend/wrangler.toml (or set Cloudflare Root directory to `backend`).
+name = "veyra-webmaster-api"
+main = "backend/veyra-webmaster-worker.js"
+compatibility_date = "2025-01-01"
+
+[vars]
+FIREBASE_PROJECT_ID = "gen-lang-client-0843144820"
+FIRESTORE_DATABASE_ID = "ai-studio-android-aurabrow-b7d83bda-7e73-4aac-9987-647730580bf6"
+
+# Automatic background VEYRABot crawl queue processor (every 5 minutes)
+[triggers]
+crons = ["*/5 * * * *"]
+
+# Configure sensitive secrets exclusively via Wrangler CLI (never commit them here):
+#   wrangler secret put FIREBASE_SERVICE_ACCOUNT_JSON
+#
+# Optional KV binding for Firebase JWKS caching:
+# [[kv_namespaces]]
+# binding = "SUBSCRIPTIONS_KV"
+# id = "<your-kv-namespace-id>"
+
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+invocation_logs = true
+persist = true
+
+[observability.traces]
+enabled = false
+head_sampling_rate = 1
+persist = true
+
+[observability.issue_detection]
+enabled = false
