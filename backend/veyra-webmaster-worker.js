@@ -771,17 +771,30 @@ function decodeFirestoreDocument(doc) {
   return out;
 }
 
-let cachedServiceToken = { token: null, expMs: 0 };
+let cachedServiceToken = { clientEmail: null, token: null, expMs: 0 };
 
 async function getGoogleAccessToken(env, fetchImpl = fetch) {
-  if (cachedServiceToken.token && cachedServiceToken.expMs - Date.now() > 60_000) {
-    return cachedServiceToken.token;
-  }
-  const saRaw = env.FIREBASE_SERVICE_ACCOUNT_JSON;
+  const saRaw = env?.FIREBASE_SERVICE_ACCOUNT_JSON;
   if (!saRaw) {
     throw new Error("FIREBASE_SERVICE_ACCOUNT_JSON secret is not configured on Worker.");
   }
-  const sa = typeof saRaw === "string" ? JSON.parse(saRaw) : saRaw;
+  let sa;
+  try {
+    sa = typeof saRaw === "string" ? JSON.parse(saRaw) : saRaw;
+  } catch {
+    throw new Error("FIREBASE_SERVICE_ACCOUNT_JSON secret contains invalid JSON.");
+  }
+  if (!sa?.client_email || !sa?.private_key) {
+    throw new Error("FIREBASE_SERVICE_ACCOUNT_JSON secret is missing required client_email or private_key.");
+  }
+  if (
+    cachedServiceToken.token &&
+    cachedServiceToken.clientEmail === sa.client_email &&
+    cachedServiceToken.expMs - Date.now() > 60_000
+  ) {
+    return cachedServiceToken.token;
+  }
+
   const nowSec = Math.floor(Date.now() / 1000);
   const headerB64 = uint8ArrayToBase64Url(
     new TextEncoder().encode(JSON.stringify({ alg: "RS256", typ: "JWT" }))
@@ -817,11 +830,14 @@ async function getGoogleAccessToken(env, fetchImpl = fetch) {
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: `grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=${encodeURIComponent(jwt)}`,
   });
-  const tokenJson = await tokenRes.json();
-  if (!tokenRes.ok || !tokenJson.access_token) {
-    throw new Error(`Failed to obtain Google OAuth token (${tokenRes.status}).`);
+  const tokenJson = await tokenRes.json().catch(() => null);
+  if (!tokenRes.ok || !tokenJson?.access_token) {
+    const err = new Error(`Failed to obtain Google OAuth token (${tokenRes.status}).`);
+    err.httpStatus = tokenRes.status;
+    throw err;
   }
   cachedServiceToken = {
+    clientEmail: sa.client_email,
     token: tokenJson.access_token,
     expMs: Date.now() + (tokenJson.expires_in || 3600) * 1000,
   };
@@ -829,31 +845,83 @@ async function getGoogleAccessToken(env, fetchImpl = fetch) {
 }
 
 export function createFirestoreRestClient(env, fetchImpl = fetch) {
-  const projectId = (env.FIREBASE_PROJECT_ID || DEFAULT_PROJECT_ID).trim();
-  const databaseId = (env.FIRESTORE_DATABASE_ID || DEFAULT_DATABASE_ID).trim();
+  const projectId = (env?.FIREBASE_PROJECT_ID || DEFAULT_PROJECT_ID).trim();
+  const databaseId = (env?.FIRESTORE_DATABASE_ID || DEFAULT_DATABASE_ID).trim();
   const baseDocUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${databaseId}/documents`;
+
+  const assertCollectionName = (collection) => {
+    const name = String(collection || "").trim();
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(name)) {
+      throw new Error("Invalid Firestore collection name.");
+    }
+    return name;
+  };
 
   return {
     async getDoc(collection, docId) {
+      const col = assertCollectionName(collection);
       const token = await getGoogleAccessToken(env, fetchImpl);
-      const res = await fetchImpl(`${baseDocUrl}/${collection}/${encodeURIComponent(docId)}`, {
+      const res = await fetchImpl(`${baseDocUrl}/${encodeURIComponent(col)}/${encodeURIComponent(docId)}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.status === 404) return null;
       if (!res.ok) {
-        throw new Error(`Firestore GET ${collection}/${docId} failed (${res.status}).`);
+        const err = new Error(`Firestore GET ${col}/${docId} failed (${res.status}).`);
+        err.httpStatus = res.status;
+        throw err;
       }
       return decodeFirestoreDocument(await res.json());
     },
 
+    async listCollection(collection, { pageSize = 300, maxPages = 20 } = {}) {
+      const col = assertCollectionName(collection);
+      const safePageSize = Math.max(1, Math.min(300, Number.isInteger(pageSize) ? pageSize : 300));
+      const safeMaxPages = Math.max(1, Math.min(50, Number.isInteger(maxPages) ? maxPages : 20));
+      const token = await getGoogleAccessToken(env, fetchImpl);
+      const documents = [];
+      let pageToken = "";
+
+      for (let page = 0; page < safeMaxPages; page++) {
+        const params = new URLSearchParams({ pageSize: String(safePageSize) });
+        if (pageToken) {
+          params.set("pageToken", pageToken);
+        }
+        const res = await fetchImpl(`${baseDocUrl}/${encodeURIComponent(col)}?${params.toString()}`, {
+          method: "GET",
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.status === 404) {
+          return { documents: [] };
+        }
+        if (!res.ok) {
+          const text = await res.text();
+          const err = new Error(`Firestore LIST ${col} failed (${res.status}): ${text.slice(0, 200)}`);
+          err.httpStatus = res.status;
+          throw err;
+        }
+        const data = await res.json();
+        if (Array.isArray(data?.documents)) {
+          documents.push(...data.documents);
+        }
+        if (typeof data?.nextPageToken === "string" && data.nextPageToken.length > 0) {
+          pageToken = data.nextPageToken;
+        } else {
+          break;
+        }
+      }
+
+      return { documents };
+    },
+
     async createDocIfAbsent(collection, docId, data) {
+      const col = assertCollectionName(collection);
       const token = await getGoogleAccessToken(env, fetchImpl);
       const fields = {};
       for (const [k, v] of Object.entries(data)) {
         fields[k] = encodeFirestoreValue(v);
       }
       const res = await fetchImpl(
-        `${baseDocUrl}/${collection}/${encodeURIComponent(docId)}?currentDocument.exists=false`,
+        `${baseDocUrl}/${encodeURIComponent(col)}/${encodeURIComponent(docId)}?currentDocument.exists=false`,
         {
           method: "PATCH",
           headers: {
@@ -864,19 +932,19 @@ export function createFirestoreRestClient(env, fetchImpl = fetch) {
         }
       );
       if (res.status === 409) {
-        const err = new Error(`Document ${collection}/${docId} already exists.`);
+        const err = new Error(`Document ${col}/${docId} already exists.`);
         err.code = "ALREADY_EXISTS";
         throw err;
       }
       if (!res.ok) {
         const text = await res.text();
         if (text.includes("ALREADY_EXISTS") || text.includes("FAILED_PRECONDITION")) {
-          const err = new Error(`Document ${collection}/${docId} already exists.`);
+          const err = new Error(`Document ${col}/${docId} already exists.`);
           err.code = "ALREADY_EXISTS";
           throw err;
         }
         const err = new Error(
-          `Firestore CREATE ${collection}/${docId} failed (${res.status}): ${text.slice(0, 200)}`
+          `Firestore CREATE ${col}/${docId} failed (${res.status}): ${text.slice(0, 200)}`
         );
         err.httpStatus = res.status;
         throw err;
@@ -885,12 +953,13 @@ export function createFirestoreRestClient(env, fetchImpl = fetch) {
     },
 
     async setDoc(collection, docId, data) {
+      const col = assertCollectionName(collection);
       const token = await getGoogleAccessToken(env, fetchImpl);
       const fields = {};
       for (const [k, v] of Object.entries(data)) {
         fields[k] = encodeFirestoreValue(v);
       }
-      const res = await fetchImpl(`${baseDocUrl}/${collection}/${encodeURIComponent(docId)}`, {
+      const res = await fetchImpl(`${baseDocUrl}/${encodeURIComponent(col)}/${encodeURIComponent(docId)}`, {
         method: "PATCH",
         headers: {
           Authorization: `Bearer ${token}`,
@@ -900,12 +969,15 @@ export function createFirestoreRestClient(env, fetchImpl = fetch) {
       });
       if (!res.ok) {
         const text = await res.text();
-        throw new Error(`Firestore SET ${collection}/${docId} failed (${res.status}): ${text.slice(0, 200)}`);
+        const err = new Error(`Firestore SET ${col}/${docId} failed (${res.status}): ${text.slice(0, 200)}`);
+        err.httpStatus = res.status;
+        throw err;
       }
       return decodeFirestoreDocument(await res.json());
     },
 
     async patchDoc(collection, docId, updates) {
+      const col = assertCollectionName(collection);
       const token = await getGoogleAccessToken(env, fetchImpl);
       const fields = {};
       const params = [];
@@ -914,7 +986,7 @@ export function createFirestoreRestClient(env, fetchImpl = fetch) {
         params.push(`updateMask.fieldPaths=${encodeURIComponent(k)}`);
       }
       const res = await fetchImpl(
-        `${baseDocUrl}/${collection}/${encodeURIComponent(docId)}?${params.join("&")}`,
+        `${baseDocUrl}/${encodeURIComponent(col)}/${encodeURIComponent(docId)}?${params.join("&")}`,
         {
           method: "PATCH",
           headers: {
@@ -926,7 +998,9 @@ export function createFirestoreRestClient(env, fetchImpl = fetch) {
       );
       if (!res.ok) {
         const text = await res.text();
-        throw new Error(`Firestore PATCH ${collection}/${docId} failed (${res.status}): ${text.slice(0, 200)}`);
+        const err = new Error(`Firestore PATCH ${col}/${docId} failed (${res.status}): ${text.slice(0, 200)}`);
+        err.httpStatus = res.status;
+        throw err;
       }
       return decodeFirestoreDocument(await res.json());
     },
@@ -1239,6 +1313,9 @@ export async function handleDiscoverSitemaps(
   }
 
   const normalizedDomain = normalizeDomain(siteDoc.normalizedDomain || siteDoc.domain);
+  if (!normalizedDomain) {
+    return jsonResponse({ error: "Stored website domain failed validation." }, 400);
+  }
   const robotsProbe = await fetchRobotsAndExtractPolicy(normalizedDomain, {
     fetchImpl,
     dohEndpoint,
@@ -1444,6 +1521,9 @@ export async function handleRequestCrawlOrInspect(
   }
 
   const normalizedDomain = normalizeDomain(siteDoc.normalizedDomain || siteDoc.domain);
+  if (!normalizedDomain) {
+    return jsonResponse({ error: "Stored website domain failed validation." }, 400);
+  }
   let targetUrl;
   try {
     targetUrl = await validatePublicHttpUrl(rawUrl, {
@@ -1612,96 +1692,131 @@ export function extractHtmlContent(htmlText, finalUrl) {
   };
 }
 
-export async function handlePublicSearch(request, env) {
+export async function handlePublicSearch(request, env, { firestore = null, fetchImpl = fetch } = {}) {
   const url = new URL(request.url);
   const q = url.searchParams.get("q")?.trim() || "";
-  const page = Math.max(1, parseInt(url.searchParams.get("page") || "1", 10));
+  const parsedPage = Number.parseInt(url.searchParams.get("page") || "1", 10);
+  const page = Number.isFinite(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
   const limit = 10;
 
-  const db = createFirestoreRestClient(env);
-  const indexedRes = await db.listCollection("indexed_pages");
-  const pages = indexedRes.documents || [];
+  try {
+    const db = firestore || createFirestoreRestClient(env, fetchImpl);
+    const indexedRes = await db.listCollection("indexed_pages");
+    const pages = Array.isArray(indexedRes?.documents) ? indexedRes.documents : [];
 
-  const queryTerms = q.toLowerCase().split(/\s+/).filter(Boolean);
-  const matched = pages.filter(p => {
-    const data = p.fields || {};
-    const status = data.status?.stringValue || "";
-    if (status !== "INDEXED") return false;
-    if (queryTerms.length === 0) return true;
-    const title = (data.title?.stringValue || "").toLowerCase();
-    const snippet = (data.snippet?.stringValue || "").toLowerCase();
-    const body = (data.bodyText?.stringValue || "").toLowerCase();
-    return queryTerms.every(t => title.includes(t) || snippet.includes(t) || body.includes(t));
-  });
+    const queryTerms = q.toLowerCase().split(/\s+/).filter(Boolean);
+    const matched = pages.filter((p) => {
+      const data = p?.fields || {};
+      const status = data.status?.stringValue || "";
+      if (status !== "INDEXED") return false;
+      if (queryTerms.length === 0) return true;
+      const title = (data.title?.stringValue || "").toLowerCase();
+      const snippet = (data.snippet?.stringValue || data.description?.stringValue || "").toLowerCase();
+      const body = (data.bodyText?.stringValue || "").toLowerCase();
+      return queryTerms.every((t) => title.includes(t) || snippet.includes(t) || body.includes(t));
+    });
 
-  const totalResults = matched.length;
-  const totalPages = Math.ceil(totalResults / limit) || 1;
-  const slice = matched.slice((page - 1) * limit, page * limit);
+    const totalResults = matched.length;
+    const totalPages = Math.ceil(totalResults / limit) || 1;
+    const slice = matched.slice((page - 1) * limit, page * limit);
 
-  const results = slice.map(item => {
-    const f = item.fields || {};
-    const pageUrl = f.url?.stringValue || "";
-    let domain = "";
-    try { domain = new URL(pageUrl).hostname.replace(/^www\./, ""); } catch {}
-    return {
-      id: f.pageId?.stringValue || item.name.split("/").pop(),
-      title: f.title?.stringValue || "Untitled",
-      url: pageUrl,
-      description: f.snippet?.stringValue || f.description?.stringValue || "",
-      domain,
-      canonicalUrl: f.canonicalUrl?.stringValue || pageUrl,
-      lastCrawledAt: f.updatedAt?.timestampValue || new Date().toISOString(),
-    };
-  });
+    const results = slice.map((item) => {
+      const f = item?.fields || {};
+      const pageUrl = f.url?.stringValue || "";
+      let domain = "";
+      try {
+        domain = new URL(pageUrl).hostname.replace(/^www\./, "");
+      } catch {}
+      const fallbackId = typeof item?.name === "string" ? item.name.split("/").pop() || "" : "";
+      return {
+        id: f.pageId?.stringValue || fallbackId,
+        title: f.title?.stringValue || "Untitled",
+        url: pageUrl,
+        description: f.snippet?.stringValue || f.description?.stringValue || "",
+        domain,
+        canonicalUrl: f.canonicalUrl?.stringValue || pageUrl,
+        lastCrawledAt: f.updatedAt?.timestampValue || f.lastCrawledAt?.timestampValue || new Date().toISOString(),
+      };
+    });
 
-  return jsonResponse({
-    query: q,
-    totalResults,
-    page,
-    totalPages,
-    hasNextPage: page < totalPages,
-    results,
-  });
+    return jsonResponse({
+      query: q,
+      totalResults,
+      page,
+      totalPages,
+      hasNextPage: page < totalPages,
+      results,
+    });
+  } catch (err) {
+    const status = err?.httpStatus === 403 ? 403 : 500;
+    return jsonResponse(
+      { error: status === 403 ? "Permission denied reading search index." : "Search index query failed." },
+      status
+    );
+  }
 }
 
-export async function handleSearchSuggest(request, env) {
+export async function handleSearchSuggest(request, env, { firestore = null, fetchImpl = fetch } = {}) {
   const url = new URL(request.url);
   const q = url.searchParams.get("q")?.trim().toLowerCase() || "";
   if (!q) return jsonResponse({ query: "", suggestions: [] });
 
-  const db = createFirestoreRestClient(env);
-  const indexedRes = await db.listCollection("indexed_pages");
-  const pages = indexedRes.documents || [];
+  try {
+    const db = firestore || createFirestoreRestClient(env, fetchImpl);
+    const indexedRes = await db.listCollection("indexed_pages");
+    const pages = Array.isArray(indexedRes?.documents) ? indexedRes.documents : [];
 
-  const suggestions = [];
-  for (const p of pages) {
-    const title = p.fields?.title?.stringValue || "";
-    if (title.toLowerCase().includes(q) && !suggestions.includes(title)) {
-      suggestions.push(title);
-      if (suggestions.length >= 6) break;
+    const suggestions = [];
+    for (const p of pages) {
+      if (p?.fields?.status?.stringValue !== "INDEXED") continue;
+      const title = p?.fields?.title?.stringValue || "";
+      if (title && title.toLowerCase().includes(q) && !suggestions.includes(title)) {
+        suggestions.push(title);
+        if (suggestions.length >= 6) break;
+      }
     }
-  }
 
-  return jsonResponse({ query: q, suggestions });
+    return jsonResponse({ query: q, suggestions });
+  } catch (err) {
+    const status = err?.httpStatus === 403 ? 403 : 500;
+    return jsonResponse(
+      { error: status === 403 ? "Permission denied reading search suggestions." : "Search suggestions unavailable." },
+      status
+    );
+  }
 }
 
-export async function handleIndexStats(request, env) {
-  const db = createFirestoreRestClient(env);
-  const indexedRes = await db.listCollection("indexed_pages");
-  const jobsRes = await db.listCollection("crawl_jobs");
-  const sitemapsRes = await db.listCollection("sitemaps");
+export async function handleIndexStats(request, env, { firestore = null, fetchImpl = fetch } = {}) {
+  try {
+    const db = firestore || createFirestoreRestClient(env, fetchImpl);
+    const [indexedRes, jobsRes, sitemapsRes] = await Promise.all([
+      db.listCollection("indexed_pages"),
+      db.listCollection("crawl_jobs"),
+      db.listCollection("sitemaps"),
+    ]);
 
-  const indexedCount = (indexedRes.documents || []).filter(d => d.fields?.status?.stringValue === "INDEXED").length;
-  const queuedCount = (jobsRes.documents || []).filter(d => d.fields?.status?.stringValue === "CRAWL_PENDING").length;
-  const sitemapsCount = (sitemapsRes.documents || []).length;
+    const indexedDocs = Array.isArray(indexedRes?.documents) ? indexedRes.documents : [];
+    const jobDocs = Array.isArray(jobsRes?.documents) ? jobsRes.documents : [];
+    const sitemapDocs = Array.isArray(sitemapsRes?.documents) ? sitemapsRes.documents : [];
 
-  return jsonResponse({
-    indexedPagesCount: indexedCount,
-    queuedCrawlJobs: queuedCount,
-    sitemapsCount,
-    status: "operational",
-    engine: "VEYRA Independent Search Engine v1.0",
-  });
+    const indexedCount = indexedDocs.filter((d) => d?.fields?.status?.stringValue === "INDEXED").length;
+    const queuedCount = jobDocs.filter((d) => d?.fields?.status?.stringValue === "CRAWL_PENDING").length;
+    const sitemapsCount = sitemapDocs.length;
+
+    return jsonResponse({
+      indexedPagesCount: indexedCount,
+      queuedCrawlJobs: queuedCount,
+      sitemapsCount,
+      status: "operational",
+      engine: "VEYRA Independent Search Engine v1.0",
+    });
+  } catch (err) {
+    const status = err?.httpStatus === 403 ? 403 : 500;
+    return jsonResponse(
+      { error: status === 403 ? "Permission denied reading index statistics." : "Index statistics unavailable." },
+      status
+    );
+  }
 }
 
 function generateServerVerificationToken() {
@@ -1992,42 +2107,50 @@ export async function handleRegisterWebsite(
 
 export default {
   async fetch(request, env) {
-    const url = new URL(request.url);
-    const path = url.pathname.replace(/\/+$/, "") || "/";
-    const method = request.method.toUpperCase();
+    try {
+      const url = new URL(request.url);
+      const path = url.pathname.replace(/\/+$/, "") || "/";
+      const method = request.method.toUpperCase();
 
-    if (method === "GET" && path === "/health") {
-      return jsonResponse({
-        ok: true,
-        service: "veyra-webmaster-api",
-        crawler_ua: VEYRA_CRAWLER_USER_AGENT,
-      });
-    }
-    if (method === "GET" && path === "/v1/search") {
-      return handlePublicSearch(request, env);
-    }
-    if (method === "GET" && path === "/v1/search/suggest") {
-      return handleSearchSuggest(request, env);
-    }
-    if (method === "GET" && path === "/v1/index/stats") {
-      return handleIndexStats(request, env);
-    }
-    if (method === "POST" && path === "/v1/webmaster/register") {
-      return handleRegisterWebsite(request, env);
-    }
-    if (method === "POST" && path === "/v1/webmaster/verify") {
-      return handleVerifyWebsite(request, env);
-    }
-    if (method === "POST" && path === "/v1/webmaster/discover-sitemaps") {
-      return handleDiscoverSitemaps(request, env);
-    }
-    if (method === "POST" && path === "/v1/webmaster/request-crawl") {
-      return handleRequestCrawlOrInspect(request, env, { mode: "crawl" });
-    }
-    if (method === "POST" && path === "/v1/webmaster/inspect-url") {
-      return handleRequestCrawlOrInspect(request, env, { mode: "inspect" });
-    }
+      if (method === "GET" && path === "/health") {
+        return jsonResponse({
+          ok: true,
+          service: "veyra-webmaster-api",
+          crawler_ua: VEYRA_CRAWLER_USER_AGENT,
+        });
+      }
+      if (method === "GET" && path === "/v1/search") {
+        return await handlePublicSearch(request, env);
+      }
+      if (method === "GET" && path === "/v1/search/suggest") {
+        return await handleSearchSuggest(request, env);
+      }
+      if (method === "GET" && path === "/v1/index/stats") {
+        return await handleIndexStats(request, env);
+      }
+      if (method === "POST" && path === "/v1/webmaster/register") {
+        return await handleRegisterWebsite(request, env);
+      }
+      if (method === "POST" && path === "/v1/webmaster/verify") {
+        return await handleVerifyWebsite(request, env);
+      }
+      if (method === "POST" && path === "/v1/webmaster/discover-sitemaps") {
+        return await handleDiscoverSitemaps(request, env);
+      }
+      if (method === "POST" && path === "/v1/webmaster/request-crawl") {
+        return await handleRequestCrawlOrInspect(request, env, { mode: "crawl" });
+      }
+      if (method === "POST" && path === "/v1/webmaster/inspect-url") {
+        return await handleRequestCrawlOrInspect(request, env, { mode: "inspect" });
+      }
 
-    return jsonResponse({ error: "Not found" }, 404);
+      return jsonResponse({ error: "Not found" }, 404);
+    } catch (err) {
+      const status = err?.httpStatus === 403 ? 403 : 500;
+      return jsonResponse(
+        { error: status === 403 ? "Forbidden" : "Internal server error." },
+        status
+      );
+    }
   },
 };

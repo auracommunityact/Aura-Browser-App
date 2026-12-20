@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {
+import worker, {
   normalizeDomain,
   sha256Hex,
   isBlockedIpAddress,
@@ -11,11 +11,14 @@ import {
   verifyHtmlFileContent,
   verifyHtmlMetaTag,
   verifyDnsTxtAnswers,
+  createFirestoreRestClient,
   handleVerifyWebsite,
   handleRegisterWebsite,
   handleDiscoverSitemaps,
   handleRequestCrawlOrInspect,
   extractHtmlContent,
+  handlePublicSearch,
+  handleSearchSuggest,
   handleIndexStats,
 } from "./veyra-webmaster-worker.js";
 
@@ -736,3 +739,209 @@ test("registerWebsite: upstream Firestore 403 and 500 map to PERMISSION_DENIED a
   assert.equal(r500.status, 500);
   assert.equal((await r500.json()).code, "REGISTRATION_FAILED");
 });
+
+test("createFirestoreRestClient.listCollection uses named database, paginates nextPageToken, handles 404, and propagates httpStatus", async () => {
+  const keyPair = await crypto.subtle.generateKey(
+    {
+      name: "RSASSA-PKCS1-v1_5",
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-256",
+    },
+    true,
+    ["sign", "verify"]
+  );
+  const pkcs8 = new Uint8Array(await crypto.subtle.exportKey("pkcs8", keyPair.privateKey));
+  const pemBody = btoa(String.fromCharCode(...pkcs8)).match(/.{1,64}/g).join("\n");
+  const ephemeralPem = `-----BEGIN PRIVATE KEY-----\n${pemBody}\n-----END PRIVATE KEY-----`;
+  const env = {
+    FIREBASE_PROJECT_ID: "gen-lang-client-0843144820",
+    FIRESTORE_DATABASE_ID: "ai-studio-android-aurabrow-b7d83bda-7e73-4aac-9987-647730580bf6",
+    FIREBASE_SERVICE_ACCOUNT_JSON: JSON.stringify({
+      client_email: "test-list-collection@gen-lang-client-0843144820.iam.gserviceaccount.com",
+      private_key: ephemeralPem,
+    }),
+  };
+
+  const requestedUrls = [];
+  const mockFetch = async (url) => {
+    const u = String(url);
+    requestedUrls.push(u);
+    if (u === "https://oauth2.googleapis.com/token") {
+      return new Response(JSON.stringify({ access_token: "mock-oauth-token", expires_in: 3600 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (u.includes("/documents/indexed_pages?")) {
+      if (u.includes("pageToken=tok_page_2")) {
+        return new Response(
+          JSON.stringify({
+            documents: [
+              { name: "projects/p/databases/d/documents/indexed_pages/pg_2", fields: { status: { stringValue: "INDEXED" } } },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          documents: [
+            { name: "projects/p/databases/d/documents/indexed_pages/pg_1", fields: { status: { stringValue: "INDEXED" } } },
+          ],
+          nextPageToken: "tok_page_2",
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.includes("/documents/empty_col?")) {
+      return new Response("Not Found", { status: 404 });
+    }
+    if (u.includes("/documents/forbidden_col?")) {
+      return new Response("Permission denied", { status: 403 });
+    }
+    if (u.includes("/documents/websites/site_forbidden")) {
+      return new Response("Permission denied", { status: 403 });
+    }
+    return new Response("Unexpected URL", { status: 500 });
+  };
+
+  const client = createFirestoreRestClient(env, mockFetch);
+  const res = await client.listCollection("indexed_pages");
+  assert.equal(res.documents.length, 2);
+  assert.equal(
+    requestedUrls.some((u) =>
+      u.startsWith(
+        "https://firestore.googleapis.com/v1/projects/gen-lang-client-0843144820/databases/ai-studio-android-aurabrow-b7d83bda-7e73-4aac-9987-647730580bf6/documents/indexed_pages?pageSize=300"
+      )
+    ),
+    true
+  );
+
+  const emptyRes = await client.listCollection("empty_col");
+  assert.deepEqual(emptyRes, { documents: [] });
+
+  await assert.rejects(
+    () => client.listCollection("forbidden_col"),
+    (err) => err.httpStatus === 403
+  );
+
+  await assert.rejects(
+    () => client.getDoc("websites", "site_forbidden"),
+    (err) => err.httpStatus === 403
+  );
+
+  await assert.rejects(
+    () => client.listCollection("../bad"),
+    /Invalid Firestore collection name/
+  );
+});
+
+test("handlePublicSearch, handleSearchSuggest, and handleIndexStats work against raw Firestore listCollection documents", async () => {
+  const rawCollections = {
+    indexed_pages: {
+      documents: [
+        {
+          name: "projects/gen-lang-client-0843144820/databases/db/documents/indexed_pages/pg_1",
+          fields: {
+            pageId: { stringValue: "pg_1" },
+            status: { stringValue: "INDEXED" },
+            title: { stringValue: "VEYRA Independent Search" },
+            url: { stringValue: "https://www.veyra.example/about" },
+            snippet: { stringValue: "Privacy-first independent search engine." },
+            bodyText: { stringValue: "VEYRA crawls and indexes the open web." },
+          },
+        },
+        {
+          name: "projects/gen-lang-client-0843144820/databases/db/documents/indexed_pages/pg_2",
+          fields: {
+            pageId: { stringValue: "pg_2" },
+            status: { stringValue: "NOT_INDEXED" },
+            title: { stringValue: "VEYRA Draft Unindexed" },
+            url: { stringValue: "https://www.veyra.example/draft" },
+          },
+        },
+        {
+          name: "projects/gen-lang-client-0843144820/databases/db/documents/indexed_pages/pg_3",
+          fields: {
+            pageId: { stringValue: "pg_3" },
+            status: { stringValue: "INDEXED" },
+            title: { stringValue: "Aura Community Docs" },
+            url: { stringValue: "https://docs.auracommunity.org/start" },
+            description: { stringValue: "Documentation for VEYRA developers." },
+          },
+        },
+      ],
+    },
+    crawl_jobs: {
+      documents: [
+        { fields: { status: { stringValue: "CRAWL_PENDING" } } },
+        { fields: { status: { stringValue: "CRAWL_PENDING" } } },
+        { fields: { status: { stringValue: "COMPLETED" } } },
+      ],
+    },
+    sitemaps: {
+      documents: [{ fields: { sitemapId: { stringValue: "sm_1" } } }],
+    },
+  };
+  const fakeDb = {
+    async listCollection(col) {
+      return rawCollections[col] || { documents: [] };
+    },
+  };
+
+  // Search with multi-word query and invalid page param falls back to page 1
+  const searchRes = await handlePublicSearch(
+    new Request("https://veyra-webmaster-api.auralearning.workers.dev/v1/search?q=veyra+open&page=abc"),
+    {},
+    { firestore: fakeDb }
+  );
+  assert.equal(searchRes.status, 200);
+  const searchJson = await searchRes.json();
+  assert.equal(searchJson.totalResults, 1);
+  assert.equal(searchJson.page, 1);
+  assert.equal(searchJson.results[0].id, "pg_1");
+  assert.equal(searchJson.results[0].domain, "veyra.example");
+
+  // Suggest only returns INDEXED matches
+  const suggestRes = await handleSearchSuggest(
+    new Request("https://veyra-webmaster-api.auralearning.workers.dev/v1/search/suggest?q=veyra"),
+    {},
+    { firestore: fakeDb }
+  );
+  assert.equal(suggestRes.status, 200);
+  const suggestJson = await suggestRes.json();
+  assert.deepEqual(suggestJson.suggestions, ["VEYRA Independent Search"]);
+
+  // Stats aggregates INDEXED, CRAWL_PENDING, and sitemaps
+  const statsRes = await handleIndexStats(
+    new Request("https://veyra-webmaster-api.auralearning.workers.dev/v1/index/stats"),
+    {},
+    { firestore: fakeDb }
+  );
+  assert.equal(statsRes.status, 200);
+  const statsJson = await statsRes.json();
+  assert.equal(statsJson.indexedPagesCount, 2);
+  assert.equal(statsJson.queuedCrawlJobs, 2);
+  assert.equal(statsJson.sitemapsCount, 1);
+  assert.equal(statsJson.status, "operational");
+});
+
+test("Worker router /health returns ok JSON and unknown routes return 404 JSON", async () => {
+  const healthRes = await worker.fetch(
+    new Request("https://veyra-webmaster-api.auralearning.workers.dev/health"),
+    {}
+  );
+  assert.equal(healthRes.status, 200);
+  const healthJson = await healthRes.json();
+  assert.equal(healthJson.ok, true);
+  assert.equal(healthJson.service, "veyra-webmaster-api");
+
+  const notFoundRes = await worker.fetch(
+    new Request("https://veyra-webmaster-api.auralearning.workers.dev/does-not-exist"),
+    {}
+  );
+  assert.equal(notFoundRes.status, 404);
+  assert.equal((await notFoundRes.json()).error, "Not found");
+});
+
