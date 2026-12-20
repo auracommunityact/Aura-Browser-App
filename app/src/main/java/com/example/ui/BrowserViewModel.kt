@@ -173,6 +173,8 @@ class BrowserViewModel(
 
     val securityAuthManager = VeyraSecurityAuthManager(appContext)
     val privateStorageRepo: PrivateStorageRepository = PrivateStorageRepository.getInstance(appContext)
+    val savedPasswordsRepo: com.example.passwords.SavedPasswordsRepository =
+        com.example.passwords.SavedPasswordsRepository.getInstance(appContext)
     val ghostDownloadVault = GhostDownloadVault(appContext)
 
     private val androidPermissionChecker = AndroidPermissionChecker(appContext)
@@ -410,6 +412,9 @@ class BrowserViewModel(
     val ghostShield: StateFlow<GhostShieldState> = ghostController.shield
     val ghostSecurityConfig: StateFlow<GhostSecurityConfig> = securityAuthManager.config
     val isPrivateStorageUnlocked: StateFlow<Boolean> = securityAuthManager.isPrivateStorageUnlocked
+    val isSavedPasswordsUnlocked: StateFlow<Boolean> = securityAuthManager.isSavedPasswordsUnlocked
+    val savedPasswordEntries: StateFlow<List<com.example.passwords.SavedPasswordEntry>> = savedPasswordsRepo.entries
+    val savedPasswordCount: StateFlow<Int> = savedPasswordsRepo.entryCount
     val privateStorageNodes: StateFlow<Map<String, PrivateVaultNode>> = privateStorageRepo.nodes
     val privateStorageUsage: StateFlow<PrivateStorageUsageSummary> = privateStorageRepo.usageSummary
 
@@ -993,6 +998,64 @@ class BrowserViewModel(
         navigateTo(AuraDestination.PrivateStorage)
     }
 
+    fun openSavedPasswords() {
+        val unlocked = securityAuthManager.checkSavedPasswordsUnlocked()
+        if (unlocked) {
+            savedPasswordsRepo.loadUnlockedEntries()
+        } else {
+            savedPasswordsRepo.clearInMemoryCache()
+        }
+        navigateTo(AuraDestination.SavedPasswords)
+    }
+
+    fun unlockSavedPasswords() {
+        securityAuthManager.markSavedPasswordsUnlocked()
+        savedPasswordsRepo.loadUnlockedEntries()
+            .onFailure { err ->
+                showMessage(err.message ?: "Unable to decrypt saved passwords.")
+            }
+    }
+
+    fun lockSavedPasswords() {
+        securityAuthManager.lockSavedPasswords()
+        savedPasswordsRepo.clearInMemoryCache()
+    }
+
+    fun setSavedPasswordsLockEnabled(enabled: Boolean) {
+        securityAuthManager.updateConfig { it.copy(savedPasswordsLockEnabled = enabled) }
+        if (enabled && !securityAuthManager.checkSavedPasswordsUnlocked()) {
+            savedPasswordsRepo.clearInMemoryCache()
+        } else if (!enabled) {
+            savedPasswordsRepo.loadUnlockedEntries()
+        }
+        showMessage(
+            if (enabled) "Biometric lock enabled for saved passwords"
+            else "Biometric lock disabled for saved passwords"
+        )
+    }
+
+    fun setPrivateBrowsingBiometricLockEnabled(enabled: Boolean) {
+        ghostController.setBiometricLockEnabled(enabled)
+        showMessage(
+            if (enabled) "Biometric lock enabled for private browsing"
+            else "Biometric lock disabled for private browsing"
+        )
+    }
+
+    fun savePasswordEntry(entry: com.example.passwords.SavedPasswordEntry): Result<com.example.passwords.SavedPasswordEntry> {
+        if (!securityAuthManager.checkSavedPasswordsUnlocked()) {
+            return Result.failure(IllegalStateException("Unlock saved passwords first."))
+        }
+        return savedPasswordsRepo.addOrUpdate(entry)
+    }
+
+    fun deletePasswordEntry(entryId: String): Result<Unit> {
+        if (!securityAuthManager.checkSavedPasswordsUnlocked()) {
+            return Result.failure(IllegalStateException("Unlock saved passwords first."))
+        }
+        return savedPasswordsRepo.delete(entryId)
+    }
+
     fun openGhostControlCenter() {
         navigateTo(AuraDestination.GhostControlCenter)
     }
@@ -1000,6 +1063,9 @@ class BrowserViewModel(
     fun onAppEnteredBackground() {
         val hasGhostTabs = tabs.value.any { it.isIncognito }
         ghostController.onAppEnteredBackground(hasOpenGhostTabs = hasGhostTabs)
+        if (!securityAuthManager.isSavedPasswordsUnlocked.value) {
+            savedPasswordsRepo.clearInMemoryCache()
+        }
     }
 
     fun lockGhostModeManually() {

@@ -55,6 +55,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.fragment.app.FragmentActivity
 import com.example.ghost.AuthOutcome
 import com.example.ghost.BiometricAvailability
@@ -86,7 +88,7 @@ fun GhostSecurityLockOverlay(
     onSecondaryAction: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
-    val activity = context as? FragmentActivity
+    val activity = remember(context) { context.findFragmentActivity() }
     val biometricAvailability = remember(authManager, biometricEnabled) {
         authManager.getBiometricAvailability()
     }
@@ -460,3 +462,162 @@ fun GhostPinSetupDialog(
         }
     )
 }
+
+/**
+ * Prompts biometric authentication (with optional VEYRA PIN fallback) before performing
+ * a sensitive security change such as turning off biometric lock.
+ */
+@Composable
+fun SecurityReauthConfirmDialog(
+    title: String,
+    subtitle: String,
+    authManager: VeyraSecurityAuthManager,
+    biometricEnabled: Boolean,
+    pinConfigured: Boolean,
+    onConfirmed: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val activity = remember(context) { context.findFragmentActivity() }
+    val biometricAvailability = remember(authManager, biometricEnabled) {
+        authManager.getBiometricAvailability()
+    }
+    val canLaunchBiometric = biometricEnabled &&
+        activity != null &&
+        (biometricAvailability == BiometricAvailability.AVAILABLE || authManager.canUseDeviceCredential())
+
+    var pinInput by remember { mutableStateOf("") }
+    var statusError by remember { mutableStateOf<String?>(null) }
+
+    fun triggerBiometric() {
+        val host = activity ?: run {
+            statusError = "Biometric prompt unavailable in current context."
+            return
+        }
+        statusError = null
+        authManager.authenticateWithBiometric(
+            activity = host,
+            title = title,
+            subtitle = subtitle
+        ) { outcome ->
+            when (outcome) {
+                AuthOutcome.Success -> onConfirmed()
+                AuthOutcome.Cancelled -> statusError = "Confirmation cancelled."
+                is AuthOutcome.Failed -> statusError = outcome.message
+                is AuthOutcome.HardwareUnavailable -> statusError = outcome.message
+            }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .widthIn(max = 400.dp)
+                .testTag("security_reauth_confirm_dialog"),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (canLaunchBiometric) {
+                    Button(
+                        onClick = { triggerBiometric() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("reauth_confirm_biometric_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Fingerprint,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Verify with Biometrics")
+                    }
+                }
+                if (pinConfigured) {
+                    OutlinedTextField(
+                        value = pinInput,
+                        onValueChange = { raw ->
+                            pinInput = raw.filter(Char::isDigit).take(8)
+                            statusError = null
+                        },
+                        label = { Text("VEYRA PIN") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.NumberPassword,
+                            imeAction = ImeAction.Done
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("reauth_confirm_pin_input")
+                    )
+                }
+                if (!statusError.isNullOrBlank()) {
+                    Text(
+                        text = statusError.orEmpty(),
+                        color = VeyraErrorRed,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.testTag("reauth_confirm_error_text")
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("Cancel")
+                    }
+                    if (pinConfigured) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                when (val outcome = authManager.verifyPin(pinInput)) {
+                                    AuthOutcome.Success -> onConfirmed()
+                                    is AuthOutcome.Failed -> {
+                                        pinInput = ""
+                                        statusError = outcome.message
+                                    }
+                                    is AuthOutcome.HardwareUnavailable -> statusError = outcome.message
+                                    AuthOutcome.Cancelled -> Unit
+                                }
+                            },
+                            enabled = pinInput.length >= 4,
+                            modifier = Modifier.testTag("reauth_confirm_pin_button")
+                        ) {
+                            Text("Verify PIN")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private tailrec fun android.content.Context.findFragmentActivity(): FragmentActivity? = when (this) {
+    is FragmentActivity -> this
+    is android.content.ContextWrapper -> baseContext.findFragmentActivity()
+    else -> null
+}
+

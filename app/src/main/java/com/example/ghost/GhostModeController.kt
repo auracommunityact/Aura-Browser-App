@@ -302,6 +302,7 @@ class GhostModeController(
      * restoration resumes right where the user left off.
      */
     fun onAppEnteredBackground(hasOpenGhostTabs: Boolean) {
+        if (authManager.isBiometricPromptActive()) return
         val cfg = authManager.config.value
         if (cfg.autoLockOnBackground && authManager.hasAnyAuthenticationMethod()) {
             if (hasOpenGhostTabs && _session.value.isActive) {
@@ -313,6 +314,9 @@ class GhostModeController(
                 }
             }
             authManager.lockPrivateStorage()
+        }
+        if (cfg.autoLockOnBackground && authManager.isSavedPasswordsLockRequired()) {
+            authManager.lockSavedPasswords()
         }
     }
 

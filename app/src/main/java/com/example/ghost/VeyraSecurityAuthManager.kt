@@ -1,7 +1,9 @@
 package com.example.ghost
 
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
 import android.util.Base64
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
@@ -28,6 +30,123 @@ sealed interface AuthOutcome {
     data object Cancelled : AuthOutcome
     data class Failed(val message: String, val retryAfterSeconds: Int = 0) : AuthOutcome
     data class HardwareUnavailable(val message: String) : AuthOutcome
+}
+
+/**
+ * Abstraction over AndroidX [BiometricPrompt] so production uses real hardware biometrics /
+ * device credential and JVM/Robolectric tests can inject deterministic auth outcomes.
+ */
+interface BiometricAuthenticator {
+    fun getAvailability(context: Context): BiometricAvailability
+    fun canUseDeviceCredential(context: Context): Boolean
+    fun authenticate(
+        activity: FragmentActivity,
+        title: String,
+        subtitle: String,
+        negativeButtonText: String,
+        allowDeviceCredentialFallback: Boolean,
+        onResult: (AuthOutcome) -> Unit
+    )
+}
+
+object AndroidXBiometricAuthenticator : BiometricAuthenticator {
+    private const val BIOMETRIC_AUTHENTICATORS =
+        BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.BIOMETRIC_WEAK
+
+    override fun getAvailability(context: Context): BiometricAvailability {
+        val manager = BiometricManager.from(context.applicationContext)
+        return when (manager.canAuthenticate(BIOMETRIC_AUTHENTICATORS)) {
+            BiometricManager.BIOMETRIC_SUCCESS -> BiometricAvailability.AVAILABLE
+            BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> BiometricAvailability.NONE_ENROLLED
+            BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE,
+            BiometricManager.BIOMETRIC_ERROR_UNSUPPORTED -> BiometricAvailability.NO_HARDWARE
+            else -> BiometricAvailability.TEMPORARILY_UNAVAILABLE
+        }
+    }
+
+    override fun canUseDeviceCredential(context: Context): Boolean {
+        val appCtx = context.applicationContext
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            BiometricManager.from(appCtx).canAuthenticate(BiometricManager.Authenticators.DEVICE_CREDENTIAL) ==
+                BiometricManager.BIOMETRIC_SUCCESS
+        } else {
+            val km = appCtx.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+            runCatching { km?.isDeviceSecure == true }.getOrDefault(false)
+        }
+    }
+
+    override fun authenticate(
+        activity: FragmentActivity,
+        title: String,
+        subtitle: String,
+        negativeButtonText: String,
+        allowDeviceCredentialFallback: Boolean,
+        onResult: (AuthOutcome) -> Unit
+    ) {
+        val availability = getAvailability(activity)
+        val canDeviceCred = allowDeviceCredentialFallback && canUseDeviceCredential(activity)
+        if (availability != BiometricAvailability.AVAILABLE && !canDeviceCred) {
+            val reason = when (availability) {
+                BiometricAvailability.NONE_ENROLLED ->
+                    "No biometrics enrolled on this device. Set a VEYRA PIN or enroll a fingerprint in Android Settings."
+                BiometricAvailability.NO_HARDWARE ->
+                    "Biometric hardware is unavailable on this device. Use a VEYRA PIN instead."
+                else ->
+                    "Biometric authentication is temporarily unavailable."
+            }
+            onResult(AuthOutcome.HardwareUnavailable(reason))
+            return
+        }
+
+        val executor = ContextCompat.getMainExecutor(activity)
+        val callback = object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                onResult(AuthOutcome.Success)
+            }
+
+            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                when (errorCode) {
+                    BiometricPrompt.ERROR_USER_CANCELED,
+                    BiometricPrompt.ERROR_NEGATIVE_BUTTON,
+                    BiometricPrompt.ERROR_CANCELED -> onResult(AuthOutcome.Cancelled)
+                    BiometricPrompt.ERROR_HW_NOT_PRESENT,
+                    BiometricPrompt.ERROR_HW_UNAVAILABLE,
+                    BiometricPrompt.ERROR_NO_BIOMETRICS,
+                    BiometricPrompt.ERROR_NO_DEVICE_CREDENTIAL ->
+                        onResult(AuthOutcome.HardwareUnavailable(errString.toString()))
+                    else -> onResult(AuthOutcome.Failed(errString.toString()))
+                }
+            }
+
+            override fun onAuthenticationFailed() {
+                // Keep prompt open for retry; OS displays native feedback
+            }
+        }
+
+        runCatching {
+            val prompt = BiometricPrompt(activity, executor, callback)
+            val infoBuilder = BiometricPrompt.PromptInfo.Builder()
+                .setTitle(title)
+                .setSubtitle(subtitle)
+            if (canDeviceCred) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    infoBuilder.setAllowedAuthenticators(
+                        BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    infoBuilder.setDeviceCredentialAllowed(true)
+                }
+            } else {
+                infoBuilder.setAllowedAuthenticators(BIOMETRIC_AUTHENTICATORS)
+                infoBuilder.setNegativeButtonText(negativeButtonText)
+            }
+            prompt.authenticate(infoBuilder.build())
+        }.onFailure { err ->
+            onResult(AuthOutcome.HardwareUnavailable(err.message ?: "Unable to launch BiometricPrompt"))
+        }
+    }
 }
 
 /**
@@ -81,7 +200,8 @@ object VaultAuthGate {
  */
 class VeyraSecurityAuthManager(
     context: Context,
-    private val clock: () -> Long = { System.currentTimeMillis() }
+    private val clock: () -> Long = { System.currentTimeMillis() },
+    private val biometricAuthenticator: BiometricAuthenticator = AndroidXBiometricAuthenticator
 ) {
     private val appContext = context.applicationContext
     private val prefs: SharedPreferences = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -91,6 +211,15 @@ class VeyraSecurityAuthManager(
 
     private val _isPrivateStorageUnlocked = MutableStateFlow(false)
     val isPrivateStorageUnlocked: StateFlow<Boolean> = _isPrivateStorageUnlocked.asStateFlow()
+
+    private val _isSavedPasswordsUnlocked = MutableStateFlow(false)
+    val isSavedPasswordsUnlocked: StateFlow<Boolean> = _isSavedPasswordsUnlocked.asStateFlow()
+
+    @Volatile
+    private var savedPasswordsUnlockedUntilMs: Long = 0L
+
+    @Volatile
+    private var biometricPromptInFlight: Boolean = false
 
     @Volatile
     private var consecutiveFailedPinAttempts: Int = 0
@@ -102,21 +231,14 @@ class VeyraSecurityAuthManager(
         syncVaultAuthGate()
     }
 
+    fun isBiometricPromptActive(): Boolean = biometricPromptInFlight
+
     fun getBiometricAvailability(): BiometricAvailability {
-        val manager = BiometricManager.from(appContext)
-        return when (manager.canAuthenticate(BIOMETRIC_AUTHENTICATORS)) {
-            BiometricManager.BIOMETRIC_SUCCESS -> BiometricAvailability.AVAILABLE
-            BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> BiometricAvailability.NONE_ENROLLED
-            BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE,
-            BiometricManager.BIOMETRIC_ERROR_UNSUPPORTED -> BiometricAvailability.NO_HARDWARE
-            else -> BiometricAvailability.TEMPORARILY_UNAVAILABLE
-        }
+        return biometricAuthenticator.getAvailability(appContext)
     }
 
     fun canUseDeviceCredential(): Boolean {
-        val manager = BiometricManager.from(appContext)
-        return manager.canAuthenticate(BiometricManager.Authenticators.DEVICE_CREDENTIAL) ==
-            BiometricManager.BIOMETRIC_SUCCESS
+        return biometricAuthenticator.canUseDeviceCredential(appContext)
     }
 
     fun hasPinConfigured(): Boolean {
@@ -130,6 +252,13 @@ class VeyraSecurityAuthManager(
         val bioReady = cfg.biometricLockEnabled &&
             (getBiometricAvailability() == BiometricAvailability.AVAILABLE || canUseDeviceCredential())
         return bioReady || hasPinConfigured()
+    }
+
+    fun isSavedPasswordsLockRequired(): Boolean {
+        val cfg = _config.value
+        if (!cfg.savedPasswordsLockEnabled) return false
+        val bioOrCredReady = getBiometricAvailability() == BiometricAvailability.AVAILABLE || canUseDeviceCredential()
+        return bioOrCredReady || hasPinConfigured()
     }
 
     fun setPin(rawPin: String): Result<Unit> {
@@ -212,62 +341,16 @@ class VeyraSecurityAuthManager(
         allowDeviceCredentialFallback: Boolean = !hasPinConfigured(),
         onResult: (AuthOutcome) -> Unit
     ) {
-        val availability = getBiometricAvailability()
-        val canDeviceCred = allowDeviceCredentialFallback && canUseDeviceCredential()
-        if (availability != BiometricAvailability.AVAILABLE && !canDeviceCred) {
-            val reason = when (availability) {
-                BiometricAvailability.NONE_ENROLLED ->
-                    "No biometrics enrolled on this device. Set a VEYRA PIN or enroll a fingerprint in Android Settings."
-                BiometricAvailability.NO_HARDWARE ->
-                    "Biometric hardware is unavailable on this device. Use a VEYRA PIN instead."
-                else ->
-                    "Biometric authentication is temporarily unavailable."
-            }
-            onResult(AuthOutcome.HardwareUnavailable(reason))
-            return
-        }
-
-        val executor = ContextCompat.getMainExecutor(activity)
-        val callback = object : BiometricPrompt.AuthenticationCallback() {
-            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                onResult(AuthOutcome.Success)
-            }
-
-            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                when (errorCode) {
-                    BiometricPrompt.ERROR_USER_CANCELED,
-                    BiometricPrompt.ERROR_NEGATIVE_BUTTON,
-                    BiometricPrompt.ERROR_CANCELED -> onResult(AuthOutcome.Cancelled)
-                    BiometricPrompt.ERROR_HW_NOT_PRESENT,
-                    BiometricPrompt.ERROR_HW_UNAVAILABLE,
-                    BiometricPrompt.ERROR_NO_BIOMETRICS,
-                    BiometricPrompt.ERROR_NO_DEVICE_CREDENTIAL ->
-                        onResult(AuthOutcome.HardwareUnavailable(errString.toString()))
-                    else -> onResult(AuthOutcome.Failed(errString.toString()))
-                }
-            }
-
-            override fun onAuthenticationFailed() {
-                // Keep prompt open for retry; OS displays native feedback
-            }
-        }
-
-        runCatching {
-            val prompt = BiometricPrompt(activity, executor, callback)
-            val infoBuilder = BiometricPrompt.PromptInfo.Builder()
-                .setTitle(title)
-                .setSubtitle(subtitle)
-            if (canDeviceCred) {
-                infoBuilder.setAllowedAuthenticators(
-                    BIOMETRIC_AUTHENTICATORS or BiometricManager.Authenticators.DEVICE_CREDENTIAL
-                )
-            } else {
-                infoBuilder.setAllowedAuthenticators(BIOMETRIC_AUTHENTICATORS)
-                infoBuilder.setNegativeButtonText(negativeButtonText)
-            }
-            prompt.authenticate(infoBuilder.build())
-        }.onFailure { err ->
-            onResult(AuthOutcome.HardwareUnavailable(err.message ?: "Unable to launch BiometricPrompt"))
+        biometricPromptInFlight = true
+        biometricAuthenticator.authenticate(
+            activity = activity,
+            title = title,
+            subtitle = subtitle,
+            negativeButtonText = negativeButtonText,
+            allowDeviceCredentialFallback = allowDeviceCredentialFallback
+        ) { outcome ->
+            biometricPromptInFlight = false
+            onResult(outcome)
         }
     }
 
@@ -289,6 +372,27 @@ class VeyraSecurityAuthManager(
         return unlocked
     }
 
+    fun markSavedPasswordsUnlocked(windowMs: Long = SAVED_PASSWORDS_UNLOCK_WINDOW_MS) {
+        val now = clock()
+        savedPasswordsUnlockedUntilMs = if (windowMs == Long.MAX_VALUE) Long.MAX_VALUE else now + windowMs
+        _isSavedPasswordsUnlocked.value = true
+    }
+
+    fun lockSavedPasswords() {
+        savedPasswordsUnlockedUntilMs = 0L
+        _isSavedPasswordsUnlocked.value = false
+    }
+
+    fun checkSavedPasswordsUnlocked(): Boolean {
+        val unlocked = if (!isSavedPasswordsLockRequired()) {
+            true
+        } else {
+            clock() < savedPasswordsUnlockedUntilMs
+        }
+        _isSavedPasswordsUnlocked.value = unlocked
+        return unlocked
+    }
+
     fun updateConfig(transform: (GhostSecurityConfig) -> GhostSecurityConfig) {
         val updated = transform(_config.value).copy(pinConfigured = hasPinConfigured())
         _config.value = updated
@@ -299,8 +403,10 @@ class VeyraSecurityAuthManager(
             .putBoolean(KEY_HIDE_RECENTS, updated.hideFromRecents)
             .putInt(KEY_SELF_DESTRUCT_MIN, updated.selfDestructDuration.minutes)
             .putBoolean(KEY_GHOST_SHIELD_ENABLED, updated.ghostShieldEnabled)
+            .putBoolean(KEY_SAVED_PASSWORDS_LOCK_ENABLED, updated.savedPasswordsLockEnabled)
             .apply()
         syncVaultAuthGate()
+        checkSavedPasswordsUnlocked()
     }
 
     private fun syncVaultAuthGate() {
@@ -320,7 +426,8 @@ class VeyraSecurityAuthManager(
             selfDestructDuration = GhostSelfDestructDuration.fromMinutes(
                 prefs.getInt(KEY_SELF_DESTRUCT_MIN, GhostSelfDestructDuration.FIFTEEN_MIN.minutes)
             ),
-            ghostShieldEnabled = prefs.getBoolean(KEY_GHOST_SHIELD_ENABLED, true)
+            ghostShieldEnabled = prefs.getBoolean(KEY_GHOST_SHIELD_ENABLED, true),
+            savedPasswordsLockEnabled = prefs.getBoolean(KEY_SAVED_PASSWORDS_LOCK_ENABLED, true)
         )
     }
 
@@ -343,11 +450,13 @@ class VeyraSecurityAuthManager(
         private const val KEY_HIDE_RECENTS = "hide_from_recents"
         private const val KEY_SELF_DESTRUCT_MIN = "self_destruct_minutes"
         private const val KEY_GHOST_SHIELD_ENABLED = "ghost_shield_enabled"
+        private const val KEY_SAVED_PASSWORDS_LOCK_ENABLED = "saved_passwords_lock_enabled"
         private const val SALT_BYTES = 16
         private const val HASH_BITS = 256
         private const val PBKDF2_ITERATIONS = 120_000
         private const val MAX_PIN_ATTEMPTS = 5
         private const val PIN_LOCKOUT_MS = 30_000L
+        const val SAVED_PASSWORDS_UNLOCK_WINDOW_MS = 5 * 60_000L
 
         private const val BIOMETRIC_AUTHENTICATORS =
             BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.BIOMETRIC_WEAK

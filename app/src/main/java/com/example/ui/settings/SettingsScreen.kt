@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
@@ -212,6 +213,15 @@ fun SettingsScreen(
     privateStorageSummary: String = "Permanent AES-256 encrypted storage • Android Files integrated",
     onOpenGhostControlCenter: () -> Unit = {},
     onOpenPrivateStorage: () -> Unit = {},
+    savedPasswordsSummary: String = "Encrypted on-device logins • Biometric lock",
+    savedPasswordsCount: Int = 0,
+    privateBiometricLockEnabled: Boolean = true,
+    savedPasswordsLockEnabled: Boolean = true,
+    securityAuthManager: com.example.ghost.VeyraSecurityAuthManager? = null,
+    pinConfigured: Boolean = false,
+    onOpenSavedPasswords: () -> Unit = {},
+    onPrivateBiometricLockChanged: (Boolean) -> Unit = {},
+    onSavedPasswordsLockChanged: (Boolean) -> Unit = {},
     premiumEntitlement: PremiumEntitlementSnapshot = PremiumEntitlementSnapshot(),
     onOpenPremium: (PremiumFeature?) -> Unit = {},
     onOpenAiDownloadCenter: () -> Unit = {},
@@ -224,6 +234,7 @@ fun SettingsScreen(
     var activeDialog by remember { mutableStateOf(SettingsDialogType.NONE) }
     var showDeleteDataSheet by remember { mutableStateOf(false) }
     var selectedSidebarSection by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingDisableLockTarget by remember { mutableStateOf<String?>(null) }
 
     // Optimistic local state for 0ms visual toggle feedback
     var optSavePasswords by remember(preferences.savePasswordsEnabled) { mutableStateOf(preferences.savePasswordsEnabled) }
@@ -407,6 +418,26 @@ fun SettingsScreen(
                     subtitle = passkeyCapabilities?.summaryLabel ?: "Android Password Manager & passkey providers",
                     onClick = { activeDialog = SettingsDialogType.PASSKEYS_AND_AUTOFILL },
                     modifier = Modifier.testTag("settings_manage_passkeys_row")
+                )
+            }
+        )
+        add(
+            SearchableSettingRow(
+                SettingsSearchEntry(
+                    id = "saved_passwords_vault",
+                    section = SECTION_BASICS,
+                    title = "Saved passwords vault",
+                    subtitle = savedPasswordsSummary,
+                    keywords = "saved passwords vault biometric fingerprint lock logins credentials"
+                )
+            ) {
+                VeyraSettingsItem(
+                    icon = Icons.Default.Fingerprint,
+                    title = "Saved passwords vault",
+                    subtitle = savedPasswordsSummary,
+                    trailingText = if (savedPasswordsCount > 0) "$savedPasswordsCount" else "Open",
+                    onClick = onOpenSavedPasswords,
+                    modifier = Modifier.testTag("settings_saved_passwords_vault_row")
                 )
             }
         )
@@ -733,6 +764,60 @@ fun SettingsScreen(
                     },
                     onClick = onOpenPrivateStorage,
                     modifier = Modifier.testTag("settings_private_storage")
+                )
+            }
+        )
+        add(
+            SearchableSettingRow(
+                SettingsSearchEntry(
+                    id = "biometric_lock_private",
+                    section = SECTION_PRIVACY,
+                    title = "Biometric lock for private browsing",
+                    subtitle = if (privateBiometricLockEnabled) "Require biometrics or PIN to resume private sessions" else "Private tabs resume without prompting",
+                    keywords = "biometric fingerprint face unlock lock private incognito ghost session"
+                )
+            ) {
+                VeyraSettingsItem(
+                    icon = Icons.Default.Fingerprint,
+                    title = "Biometric lock for private browsing",
+                    subtitle = if (privateBiometricLockEnabled) "Require biometrics or PIN to resume private sessions" else "Private tabs resume without prompting",
+                    checked = privateBiometricLockEnabled,
+                    onCheckedChange = { enable ->
+                        val auth = securityAuthManager
+                        if (!enable && auth != null && auth.hasAnyAuthenticationMethod()) {
+                            pendingDisableLockTarget = "private"
+                        } else {
+                            onPrivateBiometricLockChanged(enable)
+                        }
+                    },
+                    modifier = Modifier.testTag("settings_private_biometric_lock_toggle")
+                )
+            }
+        )
+        add(
+            SearchableSettingRow(
+                SettingsSearchEntry(
+                    id = "biometric_lock_passwords",
+                    section = SECTION_PRIVACY,
+                    title = "Biometric lock for saved passwords",
+                    subtitle = if (savedPasswordsLockEnabled) "Require biometrics or PIN to open saved passwords" else "Saved passwords open without prompting",
+                    keywords = "biometric fingerprint face unlock lock saved passwords vault credentials"
+                )
+            ) {
+                VeyraSettingsItem(
+                    icon = Icons.Default.Fingerprint,
+                    title = "Biometric lock for saved passwords",
+                    subtitle = if (savedPasswordsLockEnabled) "Require biometrics or PIN to open saved passwords" else "Saved passwords open without prompting",
+                    checked = savedPasswordsLockEnabled,
+                    onCheckedChange = { enable ->
+                        val auth = securityAuthManager
+                        if (!enable && auth != null && auth.isSavedPasswordsLockRequired()) {
+                            pendingDisableLockTarget = "passwords"
+                        } else {
+                            onSavedPasswordsLockChanged(enable)
+                        }
+                    },
+                    modifier = Modifier.testTag("settings_passwords_biometric_lock_toggle")
                 )
             }
         )
@@ -1451,9 +1536,35 @@ fun SettingsScreen(
         onPcCursorSizePxChanged = onPcCursorSizePxChanged,
         onPcCursorSensitivityChanged = onPcCursorSensitivityChanged,
         onOpenAutofillSettings = onOpenAutofillSettings,
+        onOpenSavedPasswords = onOpenSavedPasswords,
         onClearAllLocalAiChats = onClearAllLocalAiChats,
         onDismiss = { activeDialog = SettingsDialogType.NONE }
     )
+
+    val authForConfirm = securityAuthManager
+    if (pendingDisableLockTarget != null && authForConfirm != null) {
+        val disablingPasswords = pendingDisableLockTarget == "passwords"
+        com.example.ui.ghost.SecurityReauthConfirmDialog(
+            title = "Confirm Identity",
+            subtitle = if (disablingPasswords) {
+                "Authenticate to disable biometric lock for saved passwords."
+            } else {
+                "Authenticate to disable biometric lock for private browsing sessions."
+            },
+            authManager = authForConfirm,
+            biometricEnabled = if (disablingPasswords) savedPasswordsLockEnabled else privateBiometricLockEnabled,
+            pinConfigured = pinConfigured,
+            onConfirmed = {
+                if (disablingPasswords) {
+                    onSavedPasswordsLockChanged(false)
+                } else {
+                    onPrivateBiometricLockChanged(false)
+                }
+                pendingDisableLockTarget = null
+            },
+            onDismiss = { pendingDisableLockTarget = null }
+        )
+    }
 }
 
 @Composable

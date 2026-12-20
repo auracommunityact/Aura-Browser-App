@@ -42,7 +42,9 @@ fun VeyraSettingsDestinationHost(
     val adBlockerUiState by viewModel.adBlockerUiState.collectAsStateWithLifecycle()
     val ghostSession by viewModel.ghostSession.collectAsStateWithLifecycle()
     val ghostShield by viewModel.ghostShield.collectAsStateWithLifecycle()
+    val ghostSecurityConfig by viewModel.ghostSecurityConfig.collectAsStateWithLifecycle()
     val privateStorageUsage by viewModel.privateStorageUsage.collectAsStateWithLifecycle()
+    val savedPasswordCount by viewModel.savedPasswordCount.collectAsStateWithLifecycle()
 
     SettingsScreen(
         preferences = preferences,
@@ -148,6 +150,22 @@ fun VeyraSettingsDestinationHost(
         },
         onOpenGhostControlCenter = { viewModel.openGhostControlCenter() },
         onOpenPrivateStorage = { viewModel.openPrivateStorage() },
+        savedPasswordsSummary = buildString {
+            if (savedPasswordCount > 0) {
+                append("$savedPasswordCount saved login${if (savedPasswordCount == 1) "" else "s"} • ")
+            } else {
+                append("Encrypted on-device logins • ")
+            }
+            append(if (ghostSecurityConfig.savedPasswordsLockEnabled) "Biometric lock on" else "Lock off")
+        },
+        savedPasswordsCount = savedPasswordCount,
+        privateBiometricLockEnabled = ghostSecurityConfig.biometricLockEnabled,
+        savedPasswordsLockEnabled = ghostSecurityConfig.savedPasswordsLockEnabled,
+        securityAuthManager = viewModel.securityAuthManager,
+        pinConfigured = ghostSecurityConfig.pinConfigured,
+        onOpenSavedPasswords = { viewModel.openSavedPasswords() },
+        onPrivateBiometricLockChanged = { viewModel.setPrivateBrowsingBiometricLockEnabled(it) },
+        onSavedPasswordsLockChanged = { viewModel.setSavedPasswordsLockEnabled(it) },
         premiumEntitlement = premiumUiState.entitlement,
         onOpenPremium = { feature ->
             premiumViewModel.setHighlightedFeature(feature)
@@ -312,5 +330,33 @@ fun VeyraSiteSettingsSheetHost(
         onOpenPrivateDnsSettings = { viewModel.navigateTo(AuraDestination.PrivateDnsAdBlocker) },
         cookiePolicySummary = viewModel.getActiveCookiePolicySummary(),
         onDismiss = { viewModel.closeSiteSettingsSheet() }
+    )
+}
+
+/**
+ * Modular host composable for the biometric-protected Saved Passwords Vault destination.
+ */
+@Composable
+fun VeyraSavedPasswordsDestinationHost(
+    viewModel: BrowserViewModel
+) {
+    val securityConfig by viewModel.ghostSecurityConfig.collectAsStateWithLifecycle()
+    val isUnlocked by viewModel.isSavedPasswordsUnlocked.collectAsStateWithLifecycle()
+    val entries by viewModel.savedPasswordEntries.collectAsStateWithLifecycle()
+
+    com.example.ui.passwords.SavedPasswordsScreen(
+        authManager = viewModel.securityAuthManager,
+        securityConfig = securityConfig,
+        isUnlocked = isUnlocked,
+        entries = entries,
+        onUnlocked = { viewModel.unlockSavedPasswords() },
+        onLockNow = { viewModel.lockSavedPasswords() },
+        onToggleBiometricLock = { viewModel.setSavedPasswordsLockEnabled(it) },
+        onSaveEntry = { entry -> viewModel.savePasswordEntry(entry) },
+        onDeleteEntry = { id -> viewModel.deletePasswordEntry(id) },
+        onSavePin = { pin -> viewModel.securityAuthManager.setPin(pin) },
+        onClearPin = { viewModel.securityAuthManager.clearPin() },
+        onShowMessage = { msg -> viewModel.showMessage(msg) },
+        onBack = { viewModel.navigateTo(AuraDestination.Settings) }
     )
 }

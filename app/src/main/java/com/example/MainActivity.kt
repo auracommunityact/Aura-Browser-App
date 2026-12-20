@@ -1151,9 +1151,11 @@ private fun VeyraBrowserApp(
 
     val shouldFlagSecure = (isPrivateActive && ghostSecurityConfig.flagSecureEnabled) ||
         destination == AuraDestination.PrivateStorage ||
+        destination == AuraDestination.SavedPasswords ||
         destination == AuraDestination.GhostControlCenter
     val shouldHideFromRecents = (isPrivateActive && ghostSecurityConfig.hideFromRecents) ||
         destination == AuraDestination.PrivateStorage ||
+        destination == AuraDestination.SavedPasswords ||
         destination == AuraDestination.GhostControlCenter
 
     LaunchedEffect(hostActivity, shouldFlagSecure, shouldHideFromRecents) {
@@ -1880,6 +1882,12 @@ private fun VeyraBrowserApp(
                                     },
                                     onShowMessage = { msg -> viewModel.showMessage(msg) },
                                     onBack = { viewModel.returnToMainView() }
+                                )
+                            }
+
+                            AuraDestination.SavedPasswords -> {
+                                com.example.ui.settings.VeyraSavedPasswordsDestinationHost(
+                                    viewModel = viewModel
                                 )
                             }
 

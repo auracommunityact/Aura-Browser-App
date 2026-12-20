@@ -146,6 +146,7 @@ internal fun SettingsDialogHost(
     onPcCursorSizePxChanged: (Int) -> Unit,
     onPcCursorSensitivityChanged: (Float) -> Unit,
     onOpenAutofillSettings: () -> Unit,
+    onOpenSavedPasswords: () -> Unit = {},
     onClearAllLocalAiChats: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
@@ -809,6 +810,15 @@ internal fun SettingsDialogHost(
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        TextButton(
+                            onClick = {
+                                onDismiss()
+                                onOpenSavedPasswords()
+                            },
+                            modifier = Modifier.testTag("passkeys_dialog_open_vault_button")
+                        ) {
+                            Text("Open Saved Passwords Vault")
+                        }
                     }
                 },
                 confirmButton = {

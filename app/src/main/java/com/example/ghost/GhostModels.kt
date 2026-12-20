@@ -33,7 +33,8 @@ data class GhostSecurityConfig(
     val flagSecureEnabled: Boolean = true,
     val hideFromRecents: Boolean = true,
     val selfDestructDuration: GhostSelfDestructDuration = GhostSelfDestructDuration.FIFTEEN_MIN,
-    val ghostShieldEnabled: Boolean = true
+    val ghostShieldEnabled: Boolean = true,
+    val savedPasswordsLockEnabled: Boolean = true
 ) {
     val hasAnyLockConfigured: Boolean
         get() = biometricLockEnabled || pinConfigured
@@ -89,7 +90,8 @@ enum class GhostLockReason(val label: String) {
     MANUAL_LOCK("Locked manually"),
     SESSION_RESTORE("Authentication required to resume Ghost session"),
     DOWNLOAD_VAULT_ACCESS("Authenticate to access Ghost Download Vault"),
-    PRIVATE_STORAGE_ACCESS("Authenticate to unlock VEYRA Private Storage")
+    PRIVATE_STORAGE_ACCESS("Authenticate to unlock VEYRA Private Storage"),
+    SAVED_PASSWORDS_ACCESS("Authenticate to unlock saved passwords")
 }
 
 /**
