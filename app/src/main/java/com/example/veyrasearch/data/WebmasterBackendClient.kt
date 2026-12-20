@@ -72,6 +72,36 @@ data class UrlInspectionServerResponse(
     val note: String
 )
 
+data class CrawlRunServerResponse(
+    val websiteId: String,
+    val processed: Int,
+    val indexed: Int,
+    val failed: Int,
+    val retrying: Int,
+    val blockedRobots: Int,
+    val noindex: Int,
+    val deferred: Int
+)
+
+data class RetryFailedServerResponse(
+    val websiteId: String,
+    val requeuedCount: Int
+)
+
+data class WebsiteStatsServerResponse(
+    val websiteId: String,
+    val discoveredUrlsCount: Int,
+    val pendingJobsCount: Int,
+    val crawlingJobsCount: Int,
+    val indexedPagesCount: Int,
+    val failedJobsCount: Int,
+    val blockedJobsCount: Int,
+    val noindexJobsCount: Int,
+    val sitemapsCount: Int,
+    val lastCrawledAt: String?,
+    val sitemapDiscoveryStatus: String
+)
+
 /**
  * Authenticated HTTPS client communicating with the VEYRA Webmaster Verification Worker
  * (`backend/veyra-webmaster-worker.js`). Never verifies ownership client-side.
@@ -220,6 +250,68 @@ class WebmasterBackendClient(
         }
     ) { json -> parseInspectionJson(json) }
 
+    suspend fun runCrawl(
+        firebaseIdToken: String,
+        websiteId: String,
+        maxJobs: Int = 5
+    ): WebmasterBackendResult<CrawlRunServerResponse> = postAuthenticated(
+        endpoint = "/v1/webmaster/run-crawl",
+        firebaseIdToken = firebaseIdToken,
+        payload = JSONObject().apply {
+            put("websiteId", websiteId)
+            put("maxJobs", maxJobs.coerceIn(1, 10))
+        }
+    ) { json ->
+        CrawlRunServerResponse(
+            websiteId = json.optString("websiteId", websiteId),
+            processed = json.optInt("processed", 0),
+            indexed = json.optInt("indexed", 0),
+            failed = json.optInt("failed", 0),
+            retrying = json.optInt("retrying", 0),
+            blockedRobots = json.optInt("blockedRobots", 0),
+            noindex = json.optInt("noindex", 0),
+            deferred = json.optInt("deferred", 0)
+        )
+    }
+
+    suspend fun retryFailedJobs(
+        firebaseIdToken: String,
+        websiteId: String
+    ): WebmasterBackendResult<RetryFailedServerResponse> = postAuthenticated(
+        endpoint = "/v1/webmaster/retry-failed",
+        firebaseIdToken = firebaseIdToken,
+        payload = JSONObject().apply {
+            put("websiteId", websiteId)
+        }
+    ) { json ->
+        RetryFailedServerResponse(
+            websiteId = json.optString("websiteId", websiteId),
+            requeuedCount = json.optInt("requeuedCount", 0)
+        )
+    }
+
+    suspend fun getWebsiteStats(
+        firebaseIdToken: String,
+        websiteId: String
+    ): WebmasterBackendResult<WebsiteStatsServerResponse> = getAuthenticated(
+        endpoint = "/v1/webmaster/stats?websiteId=${java.net.URLEncoder.encode(websiteId, "UTF-8")}",
+        firebaseIdToken = firebaseIdToken
+    ) { json ->
+        WebsiteStatsServerResponse(
+            websiteId = json.optString("websiteId", websiteId),
+            discoveredUrlsCount = json.optInt("discoveredUrlsCount", 0),
+            pendingJobsCount = json.optInt("pendingJobsCount", 0),
+            crawlingJobsCount = json.optInt("crawlingJobsCount", 0),
+            indexedPagesCount = json.optInt("indexedPagesCount", 0),
+            failedJobsCount = json.optInt("failedJobsCount", 0),
+            blockedJobsCount = json.optInt("blockedJobsCount", 0),
+            noindexJobsCount = json.optInt("noindexJobsCount", 0),
+            sitemapsCount = json.optInt("sitemapsCount", 0),
+            lastCrawledAt = json.optString("lastCrawledAt").takeIf { it.isNotBlank() && it != "null" },
+            sitemapDiscoveryStatus = json.optString("sitemapDiscoveryStatus", "Not submitted")
+        )
+    }
+
     private fun parseInspectionJson(json: JSONObject): UrlInspectionServerResponse {
         return UrlInspectionServerResponse(
             targetUrl = json.optString("targetUrl"),
@@ -231,6 +323,59 @@ class WebmasterBackendClient(
             crawlStatus = json.optString("crawlStatus", "CRAWL_PENDING"),
             note = json.optString("note")
         )
+    }
+
+    private suspend fun <T> getAuthenticated(
+        endpoint: String,
+        firebaseIdToken: String,
+        parser: (JSONObject) -> T
+    ): WebmasterBackendResult<T> = withContext(Dispatchers.IO) {
+        if (!isConfigured) {
+            return@withContext WebmasterBackendResult.WorkerNotConfigured(
+                "Verification worker endpoint is not configured yet. Deploy backend/veyra-webmaster-worker.js " +
+                    "and set VEYRA_WEBMASTER_API_URL in AI Studio Secrets."
+            )
+        }
+        val targetUrl = "$resolvedBaseUrl$endpoint"
+        if (!UrlSecurityValidator.isSafeUrl(targetUrl, allowLocalhostForTesting)) {
+            return@withContext WebmasterBackendResult.Failure(400, "Blocked unsafe verification worker URL.")
+        }
+
+        val request = Request.Builder()
+            .url(targetUrl)
+            .header("Authorization", "Bearer $firebaseIdToken")
+            .header("Accept", "application/json")
+            .get()
+            .build()
+
+        executeJsonRequest(request, parser)
+    }
+
+    private fun <T> executeJsonRequest(
+        request: Request,
+        parser: (JSONObject) -> T
+    ): WebmasterBackendResult<T> {
+        return runCatching {
+            httpClient.newCall(request).execute().use { response ->
+                val rawBody = response.body?.string().orEmpty()
+                val json = runCatching { JSONObject(rawBody) }.getOrNull()
+                if (!response.isSuccessful) {
+                    val serverMsg = json?.optString("error")?.takeIf { it.isNotBlank() }
+                        ?: "Verification service returned HTTP ${response.code}."
+                    val serverCode = json?.optString("code")?.takeIf { it.isNotBlank() }
+                    return@use WebmasterBackendResult.Failure(response.code, serverMsg, errorCode = serverCode)
+                }
+                if (json == null) {
+                    return@use WebmasterBackendResult.Failure(502, "Malformed JSON response from Webmaster backend.")
+                }
+                WebmasterBackendResult.Success(parser(json))
+            }
+        }.getOrElse { err ->
+            WebmasterBackendResult.Failure(
+                0,
+                "Could not reach Webmaster verification backend: ${err.message ?: err.javaClass.simpleName}"
+            )
+        }
     }
 
     private suspend fun <T> postAuthenticated(

@@ -121,6 +121,9 @@ fun VeyraSearchShellScreen(
     onUpdateRemovalTargetUrl: (String) -> Unit = {},
     onUpdateRemovalReason: (String) -> Unit = {},
     onSubmitRemovalRequest: () -> Unit = {},
+    onRunCrawler: () -> Unit = {},
+    onRetryFailedJobs: () -> Unit = {},
+    onRefreshIndexStatus: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler {
@@ -229,7 +232,10 @@ fun VeyraSearchShellScreen(
                             onDismissBanner = onDismissWebmasterBanner,
                             onUpdateRemovalTargetUrl = onUpdateRemovalTargetUrl,
                             onUpdateRemovalReason = onUpdateRemovalReason,
-                            onSubmitRemovalRequest = onSubmitRemovalRequest
+                            onSubmitRemovalRequest = onSubmitRemovalRequest,
+                            onRunCrawler = onRunCrawler,
+                            onRetryFailedJobs = onRetryFailedJobs,
+                            onRefreshIndexStatus = onRefreshIndexStatus
                         )
 
                         VeyraSearchTab.PROFILE -> VeyraProfileTab(

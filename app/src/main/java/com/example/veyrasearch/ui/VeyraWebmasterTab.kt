@@ -81,6 +81,9 @@ fun VeyraWebmasterTab(
     onUpdateRemovalTargetUrl: (String) -> Unit = {},
     onUpdateRemovalReason: (String) -> Unit = {},
     onSubmitRemovalRequest: () -> Unit = {},
+    onRunCrawler: () -> Unit = {},
+    onRetryFailedJobs: () -> Unit = {},
+    onRefreshIndexStatus: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val activeSite = uiState.submittedSites.firstOrNull { it.id == uiState.selectedSiteId }
@@ -800,7 +803,14 @@ fun VeyraWebmasterTab(
         // 5. Indexed Pages Statistics, Crawl Jobs & Audit History
         item(key = "webmaster_stats_and_crawl") {
             val indexedCount = siteIndexedPages.count { it.status.equals("INDEXED", ignoreCase = true) }
-            val notIndexedCount = siteIndexedPages.count { !it.status.equals("INDEXED", ignoreCase = true) }
+            val discoveredCount = siteCrawlJobs.size
+            val pendingCount = siteCrawlJobs.count { it.status.equals("CRAWL_PENDING", ignoreCase = true) }
+            val crawlingCount = siteCrawlJobs.count { it.status.equals("CRAWLING", ignoreCase = true) }
+            val failedCount = siteCrawlJobs.count { it.status.equals("FAILED", ignoreCase = true) }
+            val blockedCount = siteCrawlJobs.count {
+                it.status.equals("BLOCKED_ROBOTS", ignoreCase = true) ||
+                    it.status.equals("NOINDEX", ignoreCase = true)
+            }
 
             Column(
                 modifier = Modifier
@@ -811,7 +821,7 @@ fun VeyraWebmasterTab(
                 WebmasterSectionCard(
                     icon = Icons.Default.Assessment,
                     title = "Indexed Pages Statistics",
-                    subtitle = "Real counts synced from Cloud Firestore (`indexed_pages`, `sitemaps`, `crawl_jobs`).",
+                    subtitle = "Pipeline counts from Cloud Firestore: Discovered → Queued → Crawling → Indexed (never inferred from sitemaps).",
                     modifier = Modifier.testTag("veyra_webmaster_indexed_stats_card")
                 ) {
                     Row(
@@ -819,32 +829,90 @@ fun VeyraWebmasterTab(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         StatMetricTile(
-                            label = "Indexed Pages",
-                            value = if (uiState.isWebmasterCloudConnected) {
-                                "$indexedCount"
-                            } else {
-                                "Pending API"
-                            },
+                            label = "Discovered",
+                            value = if (uiState.isWebmasterCloudConnected) "$discoveredCount" else "${uiState.pendingCrawlRequests.size}",
                             modifier = Modifier.weight(1f)
                         )
                         StatMetricTile(
-                            label = "Sitemaps / Tracked",
-                            value = if (uiState.isWebmasterCloudConnected) {
-                                "${siteSitemaps.size} / ${indexedCount + notIndexedCount}"
-                            } else {
-                                "${uiState.submittedSites.size} draft(s)"
-                            },
+                            label = "Pending / Active",
+                            value = if (uiState.isWebmasterCloudConnected) "$pendingCount / $crawlingCount" else "Pending API",
                             modifier = Modifier.weight(1f)
                         )
                         StatMetricTile(
-                            label = "Queued Crawls",
-                            value = if (uiState.isWebmasterCloudConnected) {
-                                "${siteCrawlJobs.size}"
-                            } else {
-                                "${uiState.pendingCrawlRequests.size}"
-                            },
+                            label = "Indexed",
+                            value = if (uiState.isWebmasterCloudConnected) "$indexedCount" else "Pending API",
                             modifier = Modifier.weight(1f)
                         )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        StatMetricTile(
+                            label = "Failed",
+                            value = if (uiState.isWebmasterCloudConnected) "$failedCount" else "0",
+                            modifier = Modifier.weight(1f)
+                        )
+                        StatMetricTile(
+                            label = "Blocked / Noindex",
+                            value = if (uiState.isWebmasterCloudConnected) "$blockedCount" else "0",
+                            modifier = Modifier.weight(1f)
+                        )
+                        StatMetricTile(
+                            label = "Sitemaps",
+                            value = if (uiState.isWebmasterCloudConnected) "${siteSitemaps.size}" else "${uiState.submittedSites.size} draft(s)",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Text(
+                        text = buildString {
+                            append("Last crawl: ")
+                            append(activeSite?.lastCrawledAtEpochMs?.let(::formatTimestamp) ?: "Not crawled yet")
+                            append(" • Sitemap: ")
+                            append(activeSite?.sitemapDiscoveryStatus ?: "Not submitted")
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (uiState.isWebmasterCloudConnected && activeSite != null) {
+                        VeyraWrapRow(horizontalSpacing = 10.dp, verticalSpacing = 8.dp) {
+                            OutlinedButton(
+                                onClick = onRefreshIndexStatus,
+                                enabled = !uiState.isStatsRefreshing,
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("veyra_webmaster_refresh_stats_btn")
+                            ) {
+                                Text(if (uiState.isStatsRefreshing) "Refreshing…" else "Refresh Index Status")
+                            }
+                            if (activeSite.isVerified && uiState.isWebmasterBackendWorkerConfigured) {
+                                Button(
+                                    onClick = onRunCrawler,
+                                    enabled = !uiState.isCrawlRunning,
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("veyra_webmaster_run_crawl_btn")
+                                ) {
+                                    if (uiState.isCrawlRunning) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                        Spacer(modifier = Modifier.size(8.dp))
+                                    }
+                                    Text("Run Crawler")
+                                }
+                                OutlinedButton(
+                                    onClick = onRetryFailedJobs,
+                                    enabled = !uiState.isRetryingFailed && failedCount > 0,
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("veyra_webmaster_retry_failed_btn")
+                                ) {
+                                    Text(if (uiState.isRetryingFailed) "Retrying…" else "Retry Failed URLs")
+                                }
+                            }
+                        }
                     }
                 }
 

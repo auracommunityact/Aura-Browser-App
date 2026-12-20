@@ -282,6 +282,19 @@ data class VeyraDiscoveryCard(
 )
 
 @Immutable
+data class VeyraIndexStats(
+    val indexedPagesCount: Int = 0,
+    val queuedCrawlJobs: Int = 0,
+    val crawlingJobsCount: Int = 0,
+    val failedJobsCount: Int = 0,
+    val blockedJobsCount: Int = 0,
+    val noindexJobsCount: Int = 0,
+    val discoveredJobsCount: Int = 0,
+    val sitemapsCount: Int = 0,
+    val status: String = "operational"
+)
+
+@Immutable
 data class VeyraSearchUiState(
     val activeTab: VeyraSearchTab = VeyraSearchTab.HOME,
     val homeDraftQuery: String = "",
@@ -295,6 +308,8 @@ data class VeyraSearchUiState(
     val saveSearchHistoryEnabled: Boolean = true,
     val showFiltersPanel: Boolean = false,
     val isSearchBackendConnected: Boolean = false,
+    val searchSuggestions: List<String> = emptyList(),
+    val searchIndexStats: VeyraIndexStats? = null,
     // Webmaster state (Phase 2 Firestore + Server Verification Worker)
     val isWebmasterCloudConnected: Boolean = false,
     val isWebmasterBackendWorkerConfigured: Boolean = false,
@@ -306,6 +321,9 @@ data class VeyraSearchUiState(
     val isWebmasterSubmitting: Boolean = false,
     val isWebmasterVerifying: Boolean = false,
     val isSitemapDiscovering: Boolean = false,
+    val isCrawlRunning: Boolean = false,
+    val isRetryingFailed: Boolean = false,
+    val isStatsRefreshing: Boolean = false,
     val isUrlInspecting: Boolean = false,
     val isSubmittingRemoval: Boolean = false,
     val webmasterError: String? = null,

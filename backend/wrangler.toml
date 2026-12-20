@@ -1,0 +1,19 @@
+name = "veyra-webmaster-api"
+main = "veyra-webmaster-worker.js"
+compatibility_date = "2025-01-01"
+
+[vars]
+FIREBASE_PROJECT_ID = "gen-lang-client-0843144820"
+FIRESTORE_DATABASE_ID = "ai-studio-android-aurabrow-b7d83bda-7e73-4aac-9987-647730580bf6"
+
+# Automatic background VEYRABot crawl queue processor (every 5 minutes)
+[triggers]
+crons = ["*/5 * * * *"]
+
+# Configure sensitive secrets exclusively via Wrangler CLI (never commit them here):
+#   wrangler secret put FIREBASE_SERVICE_ACCOUNT_JSON
+#
+# Optional KV binding for Firebase JWKS caching:
+# [[kv_namespaces]]
+# binding = "SUBSCRIPTIONS_KV"
+# id = "<your-kv-namespace-id>"

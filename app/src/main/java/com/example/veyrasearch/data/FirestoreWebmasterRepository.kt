@@ -174,6 +174,22 @@ interface CloudWebmasterDataSource {
         targetUrl: String
     ): WebmasterBackendResult<UrlInspectionServerResponse>
 
+    suspend fun runCrawlLive(
+        websiteId: String,
+        maxJobs: Int = 5
+    ): WebmasterBackendResult<CrawlRunServerResponse> =
+        WebmasterBackendResult.WorkerNotConfigured("Crawler processor endpoint is not available.")
+
+    suspend fun retryFailedLive(
+        websiteId: String
+    ): WebmasterBackendResult<RetryFailedServerResponse> =
+        WebmasterBackendResult.WorkerNotConfigured("Retry failed jobs endpoint is not available.")
+
+    suspend fun fetchWebsiteStatsLive(
+        websiteId: String
+    ): WebmasterBackendResult<WebsiteStatsServerResponse> =
+        WebmasterBackendResult.WorkerNotConfigured("Website stats endpoint is not available.")
+
     suspend fun submitRemovalRequest(
         websiteId: String,
         domain: String,
@@ -1006,6 +1022,49 @@ class FirestoreWebmasterRepository(
             throw e
         } catch (e: Exception) {
             WebmasterBackendResult.Failure(0, e.message ?: "Unable to inspect URL.")
+        }
+    }
+
+    override suspend fun runCrawlLive(
+        websiteId: String,
+        maxJobs: Int
+    ): WebmasterBackendResult<CrawlRunServerResponse> {
+        return try {
+            requireUid()
+            val idToken = requireIdToken()
+            backendClient.runCrawl(idToken, websiteId, maxJobs)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            WebmasterBackendResult.Failure(0, e.message ?: "Unable to run crawler processor.")
+        }
+    }
+
+    override suspend fun retryFailedLive(
+        websiteId: String
+    ): WebmasterBackendResult<RetryFailedServerResponse> {
+        return try {
+            requireUid()
+            val idToken = requireIdToken()
+            backendClient.retryFailedJobs(idToken, websiteId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            WebmasterBackendResult.Failure(0, e.message ?: "Unable to retry failed crawl jobs.")
+        }
+    }
+
+    override suspend fun fetchWebsiteStatsLive(
+        websiteId: String
+    ): WebmasterBackendResult<WebsiteStatsServerResponse> {
+        return try {
+            requireUid()
+            val idToken = requireIdToken()
+            backendClient.getWebsiteStats(idToken, websiteId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            WebmasterBackendResult.Failure(0, e.message ?: "Unable to fetch website index statistics.")
         }
     }
 

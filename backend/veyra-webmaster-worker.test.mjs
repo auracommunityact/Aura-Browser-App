@@ -20,6 +20,12 @@ import worker, {
   handlePublicSearch,
   handleSearchSuggest,
   handleIndexStats,
+  processCrawlQueue,
+  handleRunCrawl,
+  handleRetryFailedJobs,
+  handleWebsiteStats,
+  normalizeCrawlUrl,
+  deterministicPageId,
 } from "./veyra-webmaster-worker.js";
 
 function createMemoryFirestore(initial = {}) {
@@ -57,6 +63,14 @@ function createMemoryFirestore(initial = {}) {
       const next = { ...prev, ...updates };
       store[col].set(id, next);
       return next;
+    },
+    async listCollection(col) {
+      const map = store[col] || new Map();
+      const documents = [...map.entries()].map(([id, data]) => ({
+        name: `projects/p/databases/d/documents/${col}/${id}`,
+        ...data,
+      }));
+      return { documents };
     },
   };
 }
@@ -944,4 +958,302 @@ test("Worker router /health returns ok JSON and unknown routes return 404 JSON",
   assert.equal(notFoundRes.status, 404);
   assert.equal((await notFoundRes.json()).error, "Not found");
 });
+
+test("Full indexing pipeline: sitemap -> crawl_jobs -> VEYRABot crawler -> indexed_pages -> stats -> ranked search & suggest", async () => {
+  const token = "veyra-verify-pipeline-token-001";
+  const db = createMemoryFirestore({
+    websites: {
+      site_pipe: {
+        websiteId: "site_pipe",
+        ownerUid: "alice_1",
+        domain: "veyratest.org",
+        normalizedDomain: "veyratest.org",
+        verificationStatus: "VERIFIED",
+        verificationMethod: "HTML_META_TAG",
+        verificationTokenHash: await sha256Hex(token),
+        robotsUrl: "https://veyratest.org/robots.txt",
+      },
+    },
+  });
+
+  const fetchMock = async (url) => {
+    const u = String(url);
+    if (u.startsWith("https://cloudflare-dns.com/dns-query")) {
+      if (u.includes("type=A")) {
+        return new Response(JSON.stringify({ Answer: [{ type: 1, data: "93.184.216.34" }] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ Answer: [] }), { status: 200 });
+    }
+    if (u === "https://veyratest.org/robots.txt") {
+      return new Response(
+        "User-agent: VEYRABot\nDisallow: /secret/\nSitemap: https://veyratest.org/sitemap.xml\n",
+        { status: 200, headers: { "Content-Type": "text/plain" } }
+      );
+    }
+    if (u === "https://veyratest.org/sitemap.xml") {
+      return new Response(
+        `<urlset>
+          <url><loc>https://veyratest.org/quantum-guide</loc></url>
+          <url><loc>https://veyratest.org/overview</loc></url>
+          <url><loc>https://veyratest.org/private-noindex</loc></url>
+          <url><loc>https://veyratest.org/header-noindex</loc></url>
+          <url><loc>https://veyratest.org/brochure.pdf</loc></url>
+          <url><loc>https://veyratest.org/missing-page</loc></url>
+          <url><loc>https://veyratest.org/secret/blocked</loc></url>
+        </urlset>`,
+        { status: 200, headers: { "Content-Type": "application/xml" } }
+      );
+    }
+    if (u === "https://veyratest.org/quantum-guide") {
+      return new Response(
+        `<html><head>
+          <title>Quantum Computing Guide</title>
+          <meta name="description" content="Complete primer on qubits and quantum gates." />
+          <link rel="canonical" href="https://veyratest.org/quantum-guide" />
+        </head><body><h1>Quantum Computing Guide</h1><p>Independent quantum computing guide for researchers.</p></body></html>`,
+        { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } }
+      );
+    }
+    if (u === "https://veyratest.org/overview") {
+      return new Response(
+        `<html><head>
+          <title>VEYRA Research Notes</title>
+          <meta name="description" content="General science articles." />
+        </head><body><h1>Research Archive</h1><p>Mentions quantum briefly once in the body text.</p></body></html>`,
+        { status: 200, headers: { "Content-Type": "text/html" } }
+      );
+    }
+    if (u === "https://veyratest.org/private-noindex") {
+      return new Response(
+        `<html><head><title>Quantum Private Draft</title><meta name="robots" content="noindex, nofollow" /></head><body><p>Should not be indexed.</p></body></html>`,
+        { status: 200, headers: { "Content-Type": "text/html" } }
+      );
+    }
+    if (u === "https://veyratest.org/header-noindex") {
+      return new Response(
+        `<html><head><title>Quantum Header Noindex</title></head><body><p>Blocked by X-Robots-Tag.</p></body></html>`,
+        { status: 200, headers: { "Content-Type": "text/html", "X-Robots-Tag": "noindex" } }
+      );
+    }
+    if (u === "https://veyratest.org/brochure.pdf") {
+      return new Response("%PDF-1.4 fake", { status: 200, headers: { "Content-Type": "application/pdf" } });
+    }
+    if (u === "https://veyratest.org/missing-page") {
+      return new Response("Not Found", { status: 404, headers: { "Content-Type": "text/html" } });
+    }
+    return new Response("Not Found", { status: 404 });
+  };
+
+  // 1. Discover sitemap -> queues 6 eligible URLs (1 blocked by robots), 0 indexed yet
+  const smRes = await handleDiscoverSitemaps(
+    new Request("https://worker.test/v1/webmaster/discover-sitemaps", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ websiteId: "site_pipe" }),
+    }),
+    {},
+    { authVerifier: aliceAuth, firestore: db, fetchImpl: fetchMock }
+  );
+  assert.equal(smRes.status, 200);
+  const smJson = await smRes.json();
+  assert.equal(smJson.queuedCrawlJobs, 6);
+  assert.equal(smJson.blockedByRobotsCount, 1);
+  assert.equal(db.store.indexed_pages.size, 0);
+
+  // 2. Rediscovering same sitemap skips pending duplicate jobs
+  const smRes2 = await handleDiscoverSitemaps(
+    new Request("https://worker.test/v1/webmaster/discover-sitemaps", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ websiteId: "site_pipe" }),
+    }),
+    {},
+    { authVerifier: aliceAuth, firestore: db, fetchImpl: fetchMock }
+  );
+  const smJson2 = await smRes2.json();
+  assert.equal(smJson2.queuedCrawlJobs, 0);
+  assert.equal(smJson2.skippedDuplicatesCount, 6);
+
+  // 3. Process crawl queue in batch
+  const runSummary = await processCrawlQueue(
+    {},
+    { websiteId: "site_pipe", maxJobs: 10, firestore: db, fetchImpl: fetchMock }
+  );
+  assert.equal(runSummary.processed, 6);
+  assert.equal(runSummary.indexed, 2);
+  assert.equal(runSummary.noindex, 2);
+  assert.equal(runSummary.failed, 2); // PDF + 404
+
+  // 4. Global & per-website stats agree
+  const globalStats = await (await handleIndexStats(new Request("https://worker.test/v1/index/stats"), {}, { firestore: db })).json();
+  const siteStats = await (await handleWebsiteStats(
+    new Request("https://worker.test/v1/webmaster/stats?websiteId=site_pipe"),
+    {},
+    { authVerifier: aliceAuth, firestore: db }
+  )).json();
+  assert.equal(globalStats.indexedPagesCount, 2);
+  assert.equal(siteStats.indexedPagesCount, 2);
+  assert.equal(globalStats.queuedCrawlJobs, 0);
+  assert.equal(siteStats.pendingJobsCount, 0);
+  assert.equal(globalStats.failedJobsCount, 2);
+  assert.equal(siteStats.failedJobsCount, 2);
+  assert.equal(globalStats.noindexJobsCount, 2);
+  assert.equal(siteStats.noindexJobsCount, 2);
+
+  // 5. Search ranks exact/title match above body-only match and excludes noindex pages
+  const searchJson = await (await handlePublicSearch(
+    new Request("https://worker.test/v1/search?q=quantum"),
+    {},
+    { firestore: db }
+  )).json();
+  assert.equal(searchJson.totalResults, 2);
+  assert.equal(searchJson.results[0].title, "Quantum Computing Guide");
+  assert.equal(searchJson.results[1].title, "VEYRA Research Notes");
+
+  // 6. Search suggest returns indexed title prefix match only (never noindex titles)
+  const suggestJson = await (await handleSearchSuggest(
+    new Request("https://worker.test/v1/search/suggest?q=quantum"),
+    {},
+    { firestore: db }
+  )).json();
+  assert.deepEqual(suggestJson.suggestions, ["Quantum Computing Guide"]);
+
+  // 7. Retry failed requeues the 2 failed jobs back to CRAWL_PENDING
+  const retryJson = await (await handleRetryFailedJobs(
+    new Request("https://worker.test/v1/webmaster/retry-failed", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ websiteId: "site_pipe" }),
+    }),
+    {},
+    { authVerifier: aliceAuth, firestore: db }
+  )).json();
+  assert.equal(retryJson.requeuedCount, 2);
+});
+
+test("Crawler handles 500/429 bounded retries, robots blocking, canonical dedupe, and preserves valid INDEXED pages", async () => {
+  const existingUrl = "https://retry.org/stable";
+  const existingPageId = await deterministicPageId("site_retry", existingUrl);
+  const db = createMemoryFirestore({
+    websites: {
+      site_retry: {
+        websiteId: "site_retry",
+        ownerUid: "alice_1",
+        domain: "retry.org",
+        normalizedDomain: "retry.org",
+        verificationStatus: "VERIFIED",
+        verificationMethod: "DNS_TXT",
+        verificationTokenHash: await sha256Hex("tok-123"),
+        robotsUrl: "https://retry.org/robots.txt",
+      },
+    },
+    indexed_pages: {
+      [existingPageId]: {
+        pageId: existingPageId,
+        websiteId: "site_retry",
+        ownerUid: "alice_1",
+        domain: "retry.org",
+        url: existingUrl,
+        canonicalUrl: existingUrl,
+        title: "Stable Indexed Page",
+        snippet: "Original valid content.",
+        bodyText: "Original valid content preserved.",
+        status: "INDEXED",
+        robotsAllowed: true,
+        noindex: false,
+      },
+    },
+    crawl_jobs: {
+      job_500: {
+        jobId: "job_500",
+        websiteId: "site_retry",
+        ownerUid: "alice_1",
+        normalizedDomain: "retry.org",
+        targetUrl: existingUrl,
+        status: "CRAWL_PENDING",
+        attempts: 0,
+        maxAttempts: 2,
+      },
+      job_robots: {
+        jobId: "job_robots",
+        websiteId: "site_retry",
+        ownerUid: "alice_1",
+        normalizedDomain: "retry.org",
+        targetUrl: "https://retry.org/blocked/item",
+        status: "CRAWL_PENDING",
+        attempts: 0,
+        maxAttempts: 3,
+      },
+    },
+  });
+
+  const fetchMock = async (url) => {
+    const u = String(url);
+    if (u.startsWith("https://cloudflare-dns.com/dns-query")) {
+      return new Response(
+        JSON.stringify({ Answer: u.includes("type=A") ? [{ type: 1, data: "93.184.216.34" }] : [] }),
+        { status: 200 }
+      );
+    }
+    if (u === "https://retry.org/robots.txt") {
+      return new Response("User-agent: *\nDisallow: /blocked/\n", { status: 200 });
+    }
+    if (u === existingUrl) {
+      return new Response("Server Error", { status: 503, headers: { "Retry-After": "120" } });
+    }
+    return new Response("Not Found", { status: 404 });
+  };
+
+  // First attempt: 503 schedules retry (CRAWL_PENDING), robots blocks /blocked/item, valid INDEXED page preserved
+  const s1 = await processCrawlQueue({}, { websiteId: "site_retry", firestore: db, fetchImpl: fetchMock });
+  assert.equal(s1.retrying, 1);
+  assert.equal(s1.blockedRobots, 1);
+  assert.equal(db.store.crawl_jobs.get("job_500").status, "CRAWL_PENDING");
+  assert.equal(db.store.crawl_jobs.get("job_500").attempts, 1);
+  assert.equal(db.store.crawl_jobs.get("job_robots").status, "BLOCKED_ROBOTS");
+  assert.equal(db.store.indexed_pages.get(existingPageId).title, "Stable Indexed Page");
+
+  // Second attempt after retry window: maxAttempts reached -> terminal FAILED, valid INDEXED page STILL preserved
+  const future = new Date(Date.now() + 300_000);
+  const s2 = await processCrawlQueue({}, { websiteId: "site_retry", firestore: db, fetchImpl: fetchMock, now: future });
+  assert.equal(s2.failed, 1);
+  assert.equal(db.store.crawl_jobs.get("job_500").status, "FAILED");
+  assert.equal(db.store.indexed_pages.get(existingPageId).status, "INDEXED");
+  assert.equal(db.store.indexed_pages.get(existingPageId).title, "Stable Indexed Page");
+
+  // Canonical URL normalization sanity
+  assert.equal(normalizeCrawlUrl("HTTPS://Example.ORG:443/Docs/#section"), "https://example.org/Docs");
+});
+
+test("New authenticated endpoints reject unauthorized callers with 401/403", async () => {
+  const db = createMemoryFirestore({
+    websites: {
+      site_owned: {
+        websiteId: "site_owned",
+        ownerUid: "alice_1",
+        domain: "owned.org",
+        normalizedDomain: "owned.org",
+        verificationStatus: "VERIFIED",
+      },
+    },
+  });
+
+  assert.equal(
+    (await handleRunCrawl(new Request("https://w/v1/webmaster/run-crawl", { method: "POST", body: JSON.stringify({ websiteId: "site_owned" }) }), {}, { authVerifier: async () => null, firestore: db })).status,
+    401
+  );
+  assert.equal(
+    (await handleRunCrawl(new Request("https://w/v1/webmaster/run-crawl", { method: "POST", body: JSON.stringify({ websiteId: "site_owned" }) }), {}, { authVerifier: bobAuth, firestore: db })).status,
+    403
+  );
+  assert.equal(
+    (await handleRetryFailedJobs(new Request("https://w/v1/webmaster/retry-failed", { method: "POST", body: JSON.stringify({ websiteId: "site_owned" }) }), {}, { authVerifier: bobAuth, firestore: db })).status,
+    403
+  );
+  assert.equal(
+    (await handleWebsiteStats(new Request("https://w/v1/webmaster/stats?websiteId=site_owned"), {}, { authVerifier: bobAuth, firestore: db })).status,
+    403
+  );
+});
+
 

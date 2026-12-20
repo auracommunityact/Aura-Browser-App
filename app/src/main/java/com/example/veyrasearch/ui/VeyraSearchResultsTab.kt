@@ -218,6 +218,28 @@ fun VeyraSearchResultsTab(
                     }
                 }
 
+                // Live Search Suggestions from VEYRA Index
+                if (uiState.searchSuggestions.isNotEmpty()) {
+                    VeyraWrapRow(horizontalSpacing = 8.dp, verticalSpacing = 6.dp) {
+                        uiState.searchSuggestions.forEach { suggestion ->
+                            FilterChip(
+                                selected = false,
+                                onClick = { onSubmitSearch(suggestion) },
+                                label = {
+                                    Text(
+                                        text = suggestion,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("veyra_search_suggestion_chip")
+                            )
+                        }
+                    }
+                }
+
                 // 3. Search Filters Panel
                 AnimatedVisibility(visible = uiState.showFiltersPanel) {
                     Surface(
@@ -300,11 +322,14 @@ fun VeyraSearchResultsTab(
         when (val state = uiState.resultsState) {
             VeyraSearchResultState.Idle -> {
                 item(key = "search_idle") {
+                    val statsLine = uiState.searchIndexStats?.let { s ->
+                        "\n\nLive Index: ${s.indexedPagesCount} indexed page(s) • ${s.queuedCrawlJobs} queued • ${s.sitemapsCount} sitemap(s)"
+                    }.orEmpty()
                     SearchStatusCard(
                         icon = Icons.Default.Search,
                         title = "Search the VEYRA Independent Index",
                         body = "Enter keywords above to query VEYRA Search across Web, Images, and News. " +
-                            "Results load directly from the VEYRA Search API without third-party engine proxying.",
+                            "Results load directly from the VEYRA Search API without third-party engine proxying.$statsLine",
                         primaryActionLabel = null,
                         onPrimaryAction = null,
                         modifier = Modifier

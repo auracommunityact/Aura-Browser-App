@@ -54,6 +54,7 @@ class VeyraSearchViewModel(
     val uiState: StateFlow<VeyraSearchUiState> = _uiState.asStateFlow()
 
     private var activeSearchJob: Job? = null
+    private var activeSuggestJob: Job? = null
     private var activeWebmasterSyncJob: Job? = null
     private var boundUid: String? = null
 
@@ -222,6 +223,121 @@ class VeyraSearchViewModel(
 
     fun updateSearchQuery(value: String) {
         _uiState.update { it.copy(searchQuery = value) }
+        activeSuggestJob?.cancel()
+        val clean = value.trim()
+        if (clean.length < 2 || !searchApiClient.isConfigured) {
+            _uiState.update { it.copy(searchSuggestions = emptyList()) }
+            return
+        }
+        activeSuggestJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(220L)
+            val list = runCatching { searchApiClient.suggest(clean) }.getOrDefault(emptyList())
+            _uiState.update { current ->
+                if (current.searchQuery.trim() == clean) current.copy(searchSuggestions = list)
+                else current
+            }
+        }
+    }
+
+    fun refreshIndexStats() {
+        val activeSite = currentSelectedSite()
+        val cloudRepo = cloudWebmasterRepository
+        viewModelScope.launch {
+            _uiState.update { it.copy(isStatsRefreshing = true) }
+            val publicStats = if (searchApiClient.isConfigured) {
+                runCatching { searchApiClient.fetchIndexStats() }.getOrNull()
+            } else null
+
+            var siteBanner: String? = null
+            if (cloudRepo != null && activeSite != null) {
+                when (val res = cloudRepo.fetchWebsiteStatsLive(activeSite.id)) {
+                    is WebmasterBackendResult.Success -> {
+                        val s = res.data
+                        siteBanner = "${activeSite.domain}: ${s.indexedPagesCount} indexed, " +
+                            "${s.pendingJobsCount} pending, ${s.failedJobsCount} failed, ${s.blockedJobsCount} blocked."
+                    }
+                    is WebmasterBackendResult.Failure -> {
+                        siteBanner = res.message
+                    }
+                    is WebmasterBackendResult.WorkerNotConfigured -> Unit
+                }
+            }
+            _uiState.update { current ->
+                current.copy(
+                    isStatsRefreshing = false,
+                    searchIndexStats = publicStats ?: current.searchIndexStats,
+                    webmasterActionBanner = siteBanner ?: current.webmasterActionBanner
+                )
+            }
+        }
+    }
+
+    fun runCrawlerForSelectedSite() {
+        val activeSite = currentSelectedSite()
+        val cloudRepo = cloudWebmasterRepository
+        if (cloudRepo == null || activeSite == null) {
+            _uiState.update { it.copy(sitemapFeedback = "Select a verified website first to run VEYRABot.") }
+            return
+        }
+        if (!activeSite.isVerified) {
+            _uiState.update { it.copy(sitemapFeedback = "Verify ${activeSite.domain} ownership before running VEYRABot.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCrawlRunning = true, sitemapFeedback = null) }
+            when (val res = cloudRepo.runCrawlLive(activeSite.id, maxJobs = 5)) {
+                is WebmasterBackendResult.Success -> {
+                    val d = res.data
+                    _uiState.update {
+                        it.copy(
+                            isCrawlRunning = false,
+                            sitemapFeedback = "Crawl batch complete: ${d.processed} processed, ${d.indexed} indexed, " +
+                                "${d.retrying} retrying, ${d.failed} failed, ${d.blockedRobots} blocked, ${d.noindex} noindex."
+                        )
+                    }
+                    refreshIndexStats()
+                }
+                is WebmasterBackendResult.WorkerNotConfigured -> {
+                    _uiState.update { it.copy(isCrawlRunning = false, sitemapFeedback = res.message) }
+                }
+                is WebmasterBackendResult.Failure -> {
+                    _uiState.update { it.copy(isCrawlRunning = false, sitemapFeedback = res.message) }
+                }
+            }
+        }
+    }
+
+    fun retryFailedJobsForSelectedSite() {
+        val activeSite = currentSelectedSite()
+        val cloudRepo = cloudWebmasterRepository
+        if (cloudRepo == null || activeSite == null) {
+            _uiState.update { it.copy(sitemapFeedback = "Select a verified website first to retry failed jobs.") }
+            return
+        }
+        if (!activeSite.isVerified) {
+            _uiState.update { it.copy(sitemapFeedback = "Verify ${activeSite.domain} ownership before retrying jobs.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRetryingFailed = true, sitemapFeedback = null) }
+            when (val res = cloudRepo.retryFailedLive(activeSite.id)) {
+                is WebmasterBackendResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            isRetryingFailed = false,
+                            sitemapFeedback = "Requeued ${res.data.requeuedCount} failed crawl job(s) to CRAWL_PENDING."
+                        )
+                    }
+                    refreshIndexStats()
+                }
+                is WebmasterBackendResult.WorkerNotConfigured -> {
+                    _uiState.update { it.copy(isRetryingFailed = false, sitemapFeedback = res.message) }
+                }
+                is WebmasterBackendResult.Failure -> {
+                    _uiState.update { it.copy(isRetryingFailed = false, sitemapFeedback = res.message) }
+                }
+            }
+        }
     }
 
     fun submitSearch(
@@ -251,6 +367,7 @@ class VeyraSearchViewModel(
             stateSnapshot.recentSearches
         }
 
+        activeSuggestJob?.cancel()
         _uiState.update {
             it.copy(
                 activeTab = VeyraSearchTab.SEARCH,
@@ -259,6 +376,7 @@ class VeyraSearchViewModel(
                 activeCategory = category,
                 currentPage = page.coerceAtLeast(1),
                 recentSearches = updatedRecent,
+                searchSuggestions = emptyList(),
                 resultsState = VeyraSearchResultState.Loading(cleanQuery, category)
             )
         }

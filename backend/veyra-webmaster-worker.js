@@ -25,6 +25,13 @@ const MAX_REDIRECT_HOPS = 3;
 const MAX_BODY_BYTES = 512 * 1024;
 const MAX_SITEMAP_INDEX_CHILDREN = 10;
 const MAX_ENQUEUED_URLS_PER_RUN = 250;
+const DEFAULT_FETCH_TIMEOUT_MS = 10_000;
+const DEFAULT_CRAWL_BATCH_SIZE = 5;
+const MAX_CRAWL_BATCH_SIZE = 15;
+const MAX_CRAWL_ATTEMPTS = 3;
+const STALE_CRAWLING_LOCK_MS = 5 * 60 * 1000;
+const MAX_STORED_BODY_CHARS = 50_000;
+const MAX_RETRY_BACKOFF_MS = 60 * 60 * 1000;
 
 export const VEYRA_CRAWLER_USER_AGENT = "VEYRABot/1.0 (+https://veyra.search/bot)";
 export const VEYRA_CRAWLER_AGENT_TOKEN = "veyrabot";
@@ -114,6 +121,31 @@ export async function deterministicWebsiteId(domainInput) {
   const canonical = normalizeDomain(domainInput) || String(domainInput || "").trim().replace(/\.+$/, "").toLowerCase().replace(/^www\./, "");
   const hash = await sha256Hex(`veyra-site:${canonical}`);
   return `site_${hash.slice(0, 32)}`;
+}
+
+export function normalizeCrawlUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || "").trim());
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    parsed.hash = "";
+    parsed.hostname = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+    if ((parsed.protocol === "https:" && parsed.port === "443") ||
+        (parsed.protocol === "http:" && parsed.port === "80")) {
+      parsed.port = "";
+    }
+    if (parsed.pathname.length > 1 && parsed.pathname.endsWith("/")) {
+      parsed.pathname = parsed.pathname.replace(/\/+$/, "") || "/";
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+export async function deterministicPageId(websiteId, canonicalUrl) {
+  const normalized = normalizeCrawlUrl(canonicalUrl) || String(canonicalUrl || "").trim();
+  const hash = await sha256Hex(normalized);
+  return `pg_${websiteId}_${hash.slice(0, 16)}`;
 }
 
 export function isHostWithinDomainScope(candidateHost, rootDomain) {
@@ -271,6 +303,7 @@ export async function safeFetchText(
     skipDnsCheck = false,
     maxRedirects = MAX_REDIRECT_HOPS,
     maxBytes = MAX_BODY_BYTES,
+    timeoutMs = DEFAULT_FETCH_TIMEOUT_MS,
     headers = {},
   } = {}
 ) {
@@ -282,14 +315,30 @@ export async function safeFetchText(
   });
 
   for (let hop = 0; hop <= maxRedirects; hop++) {
-    const res = await fetchImpl(currentUrl, {
-      method: "GET",
-      redirect: "manual",
-      headers: {
-        "User-Agent": VEYRA_CRAWLER_USER_AGENT,
-        ...headers,
-      },
-    });
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = controller && timeoutMs > 0
+      ? setTimeout(() => controller.abort(new Error(`Request timed out after ${timeoutMs}ms`)), timeoutMs)
+      : null;
+
+    let res;
+    try {
+      res = await fetchImpl(currentUrl, {
+        method: "GET",
+        redirect: "manual",
+        signal: controller?.signal,
+        headers: {
+          "User-Agent": VEYRA_CRAWLER_USER_AGENT,
+          ...headers,
+        },
+      });
+    } catch (err) {
+      if (err?.name === "AbortError") {
+        throw new Error(`Fetch timed out after ${timeoutMs}ms.`);
+      }
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
 
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get("location");
@@ -309,6 +358,9 @@ export async function safeFetchText(
       continue;
     }
 
+    const contentType = res.headers?.get?.("content-type") || "";
+    const retryAfter = res.headers?.get?.("retry-after") || null;
+    const xRobotsTag = res.headers?.get?.("x-robots-tag") || "";
     const buf = await res.arrayBuffer();
     if (buf.byteLength > maxBytes) {
       const sliced = new Uint8Array(buf, 0, maxBytes);
@@ -316,6 +368,9 @@ export async function safeFetchText(
         ok: res.ok,
         status: res.status,
         finalUrl: currentUrl,
+        contentType,
+        retryAfter,
+        xRobotsTag,
         body: new TextDecoder().decode(sliced),
         truncated: true,
       };
@@ -325,6 +380,9 @@ export async function safeFetchText(
       ok: res.ok,
       status: res.status,
       finalUrl: currentUrl,
+      contentType,
+      retryAfter,
+      xRobotsTag,
       body: new TextDecoder().decode(buf),
       truncated: false,
     };
@@ -1435,21 +1493,46 @@ export async function handleDiscoverSitemaps(
   }
 
   let queuedCount = 0;
-  for (const [loc] of urlsToQueue) {
-    const jobHash = await sha256Hex(loc);
+  let skippedDuplicatesCount = 0;
+  for (const [loc, item] of urlsToQueue) {
+    const normalizedLoc = normalizeCrawlUrl(loc) || loc;
+    const jobHash = await sha256Hex(normalizedLoc);
     const jobId = `job_${websiteId}_${jobHash.slice(0, 16)}`;
+    const existingJob = await db.getDoc("crawl_jobs", jobId);
+    if (existingJob) {
+      const existingStatus = existingJob.status || "";
+      if (existingStatus === "CRAWLING" || existingStatus === "CRAWL_PENDING") {
+        skippedDuplicatesCount++;
+        continue;
+      }
+      if (existingStatus === "INDEXED") {
+        const lastmodMs = item?.lastmod ? Date.parse(item.lastmod) : NaN;
+        const crawledMs = existingJob.lastCrawledAt
+          ? Date.parse(String(existingJob.lastCrawledAt))
+          : NaN;
+        if (!Number.isFinite(lastmodMs) || (Number.isFinite(crawledMs) && lastmodMs <= crawledMs)) {
+          skippedDuplicatesCount++;
+          continue;
+        }
+      }
+    }
     await db.setDoc("crawl_jobs", jobId, {
       jobId,
       websiteId,
       ownerUid: user.uid,
       normalizedDomain,
-      targetUrl: loc,
+      targetUrl: normalizedLoc,
       source: "SITEMAP",
       status: "CRAWL_PENDING",
       robotsAllowed: true,
       crawlDelaySeconds: robotsProbe.policy.crawlDelaySeconds ?? 0,
-      note: "Discovered from XML sitemap; queued for VEYRA Crawler (not indexed until crawled).",
-      createdAt: now,
+      attempts: 0,
+      maxAttempts: MAX_CRAWL_ATTEMPTS,
+      nextRetryAt: null,
+      lastCrawledAt: existingJob?.lastCrawledAt || null,
+      sitemapLastmod: item?.lastmod || null,
+      note: "Discovered from XML sitemap; queued for VEYRABot crawler (not indexed until crawled).",
+      createdAt: existingJob?.createdAt || now,
       updatedAt: now,
     });
     queuedCount++;
@@ -1461,7 +1544,7 @@ export async function handleDiscoverSitemaps(
     sitemapUrl: explicitSitemapUrl || discoveredSitemaps[0]?.sitemapUrl || siteDoc.sitemapUrl || null,
     sitemapDiscoveryStatus:
       discoveredSitemaps.length > 0
-        ? `Sitemap discovered (${queuedCount} URL(s) queued, ${blockedByRobotsCount} blocked by robots)`
+        ? `Sitemap discovered (${queuedCount} queued, ${skippedDuplicatesCount} unchanged, ${blockedByRobotsCount} blocked)`
         : "No valid sitemap discovered",
     updatedAt: now,
   });
@@ -1476,7 +1559,7 @@ export async function handleDiscoverSitemaps(
     targetUrl: explicitSitemapUrl || [...seedSitemaps][0],
     status: discoveredSitemaps.length > 0 ? "DISCOVERED" : "FAILED",
     httpStatus: discoveredSitemaps.length > 0 ? 200 : 404,
-    message: `Sitemaps parsed: ${discoveredSitemaps.length}. URLs queued (CRAWL_PENDING): ${queuedCount}. Blocked by robots.txt: ${blockedByRobotsCount}.`,
+    message: `Sitemaps parsed: ${discoveredSitemaps.length}. URLs queued (CRAWL_PENDING): ${queuedCount}. Unchanged skipped: ${skippedDuplicatesCount}. Blocked by robots.txt: ${blockedByRobotsCount}.`,
     createdAt: now,
   });
 
@@ -1486,6 +1569,7 @@ export async function handleDiscoverSitemaps(
     crawlDelaySeconds: robotsProbe.policy.crawlDelaySeconds,
     discoveredSitemaps,
     queuedCrawlJobs: queuedCount,
+    skippedDuplicatesCount,
     blockedByRobotsCount,
   });
 }
@@ -1590,7 +1674,11 @@ export async function handleRequestCrawlOrInspect(
           // Keep final URL
         }
       }
-      const existingIndexed = await db.getDoc("indexed_pages", `pg_${websiteId}_${jobHash.slice(0, 16)}`);
+      const normalizedTarget = normalizeCrawlUrl(canonicalUrl) || canonicalUrl;
+      const canonicalPageId = await deterministicPageId(websiteId, normalizedTarget);
+      const existingIndexed =
+        (await db.getDoc("indexed_pages", canonicalPageId)) ||
+        (await db.getDoc("indexed_pages", `pg_${websiteId}_${jobHash.slice(0, 16)}`));
       indexStatus = existingIndexed?.status || "NOT_INDEXED";
       note = fetchRes.ok
         ? `Live probe HTTP ${httpStatus}; robots allowed; ${existingIndexed?.status === "INDEXED" ? "currently indexed." : "not indexed yet."}`
@@ -1600,17 +1688,23 @@ export async function handleRequestCrawlOrInspect(
       note = `Inspection fetch failed: ${err.message}`;
     }
   } else {
+    const normalizedJobUrl = normalizeCrawlUrl(targetUrl) || targetUrl;
+    const normalizedJobHash = await sha256Hex(normalizedJobUrl);
+    const normalizedJobId = `job_${websiteId}_${normalizedJobHash.slice(0, 16)}`;
     note = "Manual crawl request queued (CRAWL_PENDING).";
-    await db.setDoc("crawl_jobs", jobId, {
-      jobId,
+    await db.setDoc("crawl_jobs", normalizedJobId, {
+      jobId: normalizedJobId,
       websiteId,
       ownerUid: user.uid,
       normalizedDomain,
-      targetUrl,
+      targetUrl: normalizedJobUrl,
       source: "MANUAL_CRAWL_REQUEST",
       status: "CRAWL_PENDING",
       robotsAllowed: true,
       crawlDelaySeconds: robotsProbe.policy.crawlDelaySeconds ?? 0,
+      attempts: 0,
+      maxAttempts: MAX_CRAWL_ATTEMPTS,
+      nextRetryAt: null,
       note,
       createdAt: now,
       updatedAt: now,
@@ -1644,16 +1738,47 @@ export async function handleRequestCrawlOrInspect(
   });
 }
 
-export function extractHtmlContent(htmlText, finalUrl) {
+function parseRobotsMetaDirectives(htmlText, xRobotsTag = "") {
+  const directives = [];
+  const metaTags = String(htmlText || "").match(/<meta\b[^>]*>/gi) || [];
+  for (const tag of metaTags) {
+    const attrs = {};
+    const attrRegex = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
+    let m;
+    while ((m = attrRegex.exec(tag)) !== null) {
+      attrs[m[1].toLowerCase()] = (m[2] ?? m[3] ?? m[4] ?? "").trim();
+    }
+    const name = (attrs.name || "").toLowerCase();
+    if ((name === "robots" || name === VEYRA_CRAWLER_AGENT_TOKEN) && attrs.content) {
+      directives.push(attrs.content.toLowerCase());
+    }
+  }
+  if (xRobotsTag && String(xRobotsTag).trim()) {
+    directives.push(String(xRobotsTag).toLowerCase());
+  }
+  const combined = directives.join(", ");
+  const hasNoindex = /\b(noindex|none)\b/i.test(combined);
+  return {
+    robotsDirective: combined || "index, follow",
+    noindex: hasNoindex,
+  };
+}
+
+export function extractHtmlContent(htmlText, finalUrl, xRobotsTag = "") {
   const clean = String(htmlText || "");
   const titleMatch = clean.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-  const title = titleMatch ? decodeXmlEntities(titleMatch[1].trim()).slice(0, 300) : "Untitled";
+  const title = titleMatch
+    ? decodeXmlEntities(titleMatch[1].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()).slice(0, 300)
+    : "Untitled";
 
   const descMatch = clean.match(/<meta\b[^>]*name=["']description["'][^>]*content=["']([^"']*)["'][^>]*>/i) ||
                     clean.match(/<meta\b[^>]*content=["']([^"']*)["'][^>]*name=["']description["'][^>]*>/i);
-  const description = descMatch ? decodeXmlEntities(descMatch[1].trim()).slice(0, 500) : "";
+  const description = descMatch
+    ? decodeXmlEntities(descMatch[1].replace(/\s+/g, " ").trim()).slice(0, 500)
+    : "";
 
-  const canonicalMatch = clean.match(/<link\b[^>]*rel=["']canonical["'][^>]*href=["']([^"']+)["'][^>]*>/i);
+  const canonicalMatch = clean.match(/<link\b[^>]*rel=["']canonical["'][^>]*href=["']([^"']+)["'][^>]*>/i) ||
+                         clean.match(/<link\b[^>]*href=["']([^"']+)["'][^>]*rel=["']canonical["'][^>]*>/i);
   let canonicalUrl = finalUrl;
   if (canonicalMatch) {
     try {
@@ -1661,81 +1786,792 @@ export function extractHtmlContent(htmlText, finalUrl) {
     } catch {}
   }
 
-  const h1s = [...clean.matchAll(/<h1[^>]*>([\s\S]*?)<\/h1>/gi)].map(m => decodeXmlEntities(m[1].replace(/<[^>]+>/g, "").trim()));
-  const h2s = [...clean.matchAll(/<h2[^>]*>([\s\S]*?)<\/h2>/gi)].map(m => decodeXmlEntities(m[1].replace(/<[^>]+>/g, "").trim()));
-  const h3s = [...clean.matchAll(/<h3[^>]*>([\s\S]*?)<\/h3>/gi)].map(m => decodeXmlEntities(m[1].replace(/<[^>]+>/g, "").trim()));
+  const extractHeadings = (tag) =>
+    [...clean.matchAll(new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)<\\/${tag}>`, "gi"))]
+      .map((m) => decodeXmlEntities(m[1].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()))
+      .filter(Boolean)
+      .slice(0, 20);
+
+  const h1s = extractHeadings("h1");
+  const h2s = extractHeadings("h2");
+  const h3s = extractHeadings("h3");
 
   const bodyMatch = clean.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
   const rawBody = bodyMatch ? bodyMatch[1] : clean;
-  const strippedBody = rawBody
-    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, " ")
-    .replace(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, " ")
-    .replace(/<nav\b[^<]*(?:(?!<\/nav>)<[^<]*)*<\/nav>/gi, " ")
-    .replace(/<footer\b[^<]*(?:(?!<\/footer>)<[^<]*)*<\/footer>/gi, " ")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  const strippedBody = decodeXmlEntities(
+    rawBody
+      .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, " ")
+      .replace(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, " ")
+      .replace(/<noscript\b[^<]*(?:(?!<\/noscript>)<[^<]*)*<\/noscript>/gi, " ")
+      .replace(/<svg\b[^<]*(?:(?!<\/svg>)<[^<]*)*<\/svg>/gi, " ")
+      .replace(/<nav\b[^<]*(?:(?!<\/nav>)<[^<]*)*<\/nav>/gi, " ")
+      .replace(/<footer\b[^<]*(?:(?!<\/footer>)<[^<]*)*<\/footer>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+  ).slice(0, MAX_STORED_BODY_CHARS);
 
-  const noindex = /<meta\b[^>]*name=["']robots["'][^>]*content=["'][^"']*noindex[^"']*["'][^>]*>/i.test(clean);
+  const { robotsDirective, noindex } = parseRobotsMetaDirectives(clean, xRobotsTag);
 
   return {
-    title,
+    title: title || "Untitled",
     description,
     canonicalUrl,
     h1: h1s,
     h2: h2s,
     h3: h3s,
-    snippet: description || strippedBody.slice(0, 240),
+    snippet: (description || strippedBody.slice(0, 240)).trim(),
     bodyText: strippedBody,
-    wordCount: strippedBody ? strippedBody.split(/\s+/).length : 0,
+    wordCount: strippedBody ? strippedBody.split(/\s+/).filter(Boolean).length : 0,
+    robotsDirective,
     noindex,
   };
 }
 
+function docToPlainObject(rawDoc) {
+  if (!rawDoc || typeof rawDoc !== "object") return null;
+  if (rawDoc.fields && typeof rawDoc.fields === "object") {
+    const out = decodeFirestoreDocument(rawDoc);
+    if (typeof rawDoc.name === "string") {
+      out.__docId = rawDoc.name.split("/").pop() || "";
+    }
+    return out;
+  }
+  return { ...rawDoc };
+}
+
+function isHtmlContentType(contentType) {
+  const ct = String(contentType || "").toLowerCase().trim();
+  if (!ct) return true; // Some servers omit content-type on HTML; sniff fallback checks body
+  return ct.includes("text/html") || ct.includes("application/xhtml+xml");
+}
+
+function parseRetryAfterMs(retryAfterHeader, attempts) {
+  const defaultBackoff = Math.min(MAX_RETRY_BACKOFF_MS, 60_000 * Math.pow(2, Math.max(0, attempts - 1)));
+  if (!retryAfterHeader) return defaultBackoff;
+  const seconds = Number.parseInt(String(retryAfterHeader).trim(), 10);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.min(MAX_RETRY_BACKOFF_MS, Math.max(5_000, seconds * 1000));
+  }
+  const dateMs = Date.parse(String(retryAfterHeader));
+  if (Number.isFinite(dateMs)) {
+    return Math.min(MAX_RETRY_BACKOFF_MS, Math.max(5_000, dateMs - Date.now()));
+  }
+  return defaultBackoff;
+}
+
+function toEpochMs(value) {
+  if (!value) return 0;
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === "number") return value;
+  const parsed = Date.parse(String(value));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function isEligibleSearchDoc(doc) {
+  if (!doc) return false;
+  if (doc.status !== "INDEXED") return false;
+  if (doc.noindex === true) return false;
+  if (doc.robotsAllowed === false) return false;
+  if (!doc.url || typeof doc.url !== "string") return false;
+  return true;
+}
+
+export async function processCrawlQueue(
+  env,
+  {
+    websiteId = null,
+    maxJobs = DEFAULT_CRAWL_BATCH_SIZE,
+    firestore = null,
+    fetchImpl = fetch,
+    dohEndpoint = DEFAULT_DOH_ENDPOINT,
+    skipDnsCheck = false,
+    now = new Date(),
+  } = {}
+) {
+  const db = firestore || createFirestoreRestClient(env, fetchImpl);
+  const safeBatchSize = Math.max(1, Math.min(MAX_CRAWL_BATCH_SIZE, Number.isInteger(maxJobs) ? maxJobs : DEFAULT_CRAWL_BATCH_SIZE));
+  const nowMs = now instanceof Date ? now.getTime() : Date.now();
+  const nowDate = new Date(nowMs);
+
+  const jobsRes = await db.listCollection("crawl_jobs");
+  const allJobs = (Array.isArray(jobsRes?.documents) ? jobsRes.documents : [])
+    .map(docToPlainObject)
+    .filter(Boolean);
+
+  const eligible = allJobs
+    .filter((job) => {
+      if (websiteId && job.websiteId !== websiteId) return false;
+      if (!job.jobId && !job.__docId) return false;
+      if (job.status === "CRAWL_PENDING") {
+        const nextRetryMs = toEpochMs(job.nextRetryAt);
+        return nextRetryMs === 0 || nextRetryMs <= nowMs;
+      }
+      if (job.status === "CRAWLING") {
+        const lockMs = toEpochMs(job.startedAt || job.updatedAt);
+        return lockMs > 0 && nowMs - lockMs >= STALE_CRAWLING_LOCK_MS;
+      }
+      return false;
+    })
+    .sort((a, b) => toEpochMs(a.createdAt) - toEpochMs(b.createdAt));
+
+  const seenUrlsInBatch = new Set();
+  const robotsCache = new Map();
+  const domainLastFetchMs = new Map();
+  const websiteCache = new Map();
+
+  const summary = {
+    processed: 0,
+    indexed: 0,
+    failed: 0,
+    retrying: 0,
+    blockedRobots: 0,
+    noindex: 0,
+    deferred: 0,
+    results: [],
+  };
+
+  for (const job of eligible) {
+    if (summary.processed >= safeBatchSize) break;
+    const jobId = job.jobId || job.__docId;
+    const jobWebsiteId = job.websiteId;
+    const targetUrl = normalizeCrawlUrl(job.targetUrl);
+    if (!targetUrl || !jobWebsiteId) {
+      summary.failed++;
+      summary.processed++;
+      await db.patchDoc("crawl_jobs", jobId, {
+        status: "FAILED",
+        note: "Invalid target URL or missing websiteId.",
+        updatedAt: nowDate,
+      });
+      continue;
+    }
+
+    const dedupeKey = `${jobWebsiteId}::${targetUrl}`;
+    if (seenUrlsInBatch.has(dedupeKey)) {
+      summary.deferred++;
+      continue;
+    }
+    seenUrlsInBatch.add(dedupeKey);
+
+    let siteDoc = websiteCache.get(jobWebsiteId);
+    if (siteDoc === undefined) {
+      siteDoc = await db.getDoc("websites", jobWebsiteId);
+      websiteCache.set(jobWebsiteId, siteDoc || null);
+    }
+    if (!siteDoc || siteDoc.verificationStatus !== "VERIFIED") {
+      await db.patchDoc("crawl_jobs", jobId, {
+        status: "FAILED",
+        note: "Skipped: website is missing or not verified.",
+        updatedAt: nowDate,
+      });
+      summary.failed++;
+      summary.processed++;
+      continue;
+    }
+
+    const normalizedDomain = normalizeDomain(siteDoc.normalizedDomain || siteDoc.domain);
+    if (!normalizedDomain) {
+      await db.patchDoc("crawl_jobs", jobId, {
+        status: "FAILED",
+        note: "Stored domain failed validation.",
+        updatedAt: nowDate,
+      });
+      summary.failed++;
+      summary.processed++;
+      continue;
+    }
+
+    let robotsProbe = robotsCache.get(normalizedDomain);
+    if (!robotsProbe) {
+      robotsProbe = await fetchRobotsAndExtractPolicy(normalizedDomain, {
+        fetchImpl,
+        dohEndpoint,
+        skipDnsCheck,
+      });
+      robotsCache.set(normalizedDomain, robotsProbe);
+    }
+
+    const crawlDelaySec = Math.max(0, Number(robotsProbe.policy.crawlDelaySeconds ?? 0));
+    const prevFetchMs = domainLastFetchMs.get(normalizedDomain) || 0;
+    if (crawlDelaySec > 0 && prevFetchMs > 0 && nowMs - prevFetchMs < crawlDelaySec * 1000) {
+      await db.patchDoc("crawl_jobs", jobId, {
+        nextRetryAt: new Date(prevFetchMs + crawlDelaySec * 1000),
+        note: `Deferred to respect Crawl-delay (${crawlDelaySec}s).`,
+        updatedAt: nowDate,
+      });
+      summary.deferred++;
+      continue;
+    }
+
+    const attempts = Number.isInteger(job.attempts) ? job.attempts + 1 : 1;
+    const maxAttempts = Number.isInteger(job.maxAttempts) && job.maxAttempts > 0 ? job.maxAttempts : MAX_CRAWL_ATTEMPTS;
+
+    // Acquire crawl lock
+    await db.patchDoc("crawl_jobs", jobId, {
+      status: "CRAWLING",
+      attempts,
+      startedAt: nowDate,
+      updatedAt: nowDate,
+      note: `Crawling attempt ${attempts}/${maxAttempts} via VEYRABot.`,
+    });
+
+    summary.processed++;
+    const logId = `log_${jobWebsiteId}_${nowMs}_${summary.processed}`;
+
+    // Check robots.txt eligibility
+    if (!isUrlAllowedByRobots(robotsProbe.policy, targetUrl)) {
+      await db.patchDoc("crawl_jobs", jobId, {
+        status: "BLOCKED_ROBOTS",
+        robotsAllowed: false,
+        lastCrawledAt: nowDate,
+        nextRetryAt: null,
+        note: "Blocked by robots.txt policy for VEYRABot.",
+        updatedAt: nowDate,
+      });
+      await db.setDoc("crawl_logs", logId, {
+        logId,
+        websiteId: jobWebsiteId,
+        ownerUid: siteDoc.ownerUid,
+        normalizedDomain,
+        eventType: "CRAWL_RUN",
+        targetUrl,
+        status: "BLOCKED_ROBOTS",
+        httpStatus: 0,
+        message: "Blocked by robots.txt policy for VEYRABot.",
+        createdAt: nowDate,
+      });
+      summary.blockedRobots++;
+      summary.results.push({ jobId, url: targetUrl, status: "BLOCKED_ROBOTS" });
+      continue;
+    }
+
+    let fetchRes;
+    try {
+      domainLastFetchMs.set(normalizedDomain, Date.now());
+      fetchRes = await safeFetchText(targetUrl, {
+        allowedRootDomain: normalizedDomain,
+        fetchImpl,
+        dohEndpoint,
+        skipDnsCheck,
+        maxBytes: MAX_BODY_BYTES,
+        timeoutMs: DEFAULT_FETCH_TIMEOUT_MS,
+      });
+    } catch (err) {
+      const errMsg = String(err?.message || "Network fetch error").slice(0, 300);
+      const isSecurityBlock = /Blocked|escapes verified domain scope|Non-standard ports|Malformed URL|Embedded URL/i.test(errMsg);
+      const shouldRetry = !isSecurityBlock && attempts < maxAttempts;
+      const nextStatus = shouldRetry ? "CRAWL_PENDING" : "FAILED";
+      const nextRetryAt = shouldRetry ? new Date(nowMs + parseRetryAfterMs(null, attempts)) : null;
+
+      await db.patchDoc("crawl_jobs", jobId, {
+        status: nextStatus,
+        httpStatus: 0,
+        lastCrawledAt: nowDate,
+        nextRetryAt,
+        note: shouldRetry ? `Retry scheduled (${attempts}/${maxAttempts}): ${errMsg}` : `Crawl failed: ${errMsg}`,
+        updatedAt: nowDate,
+      });
+      await db.setDoc("crawl_logs", logId, {
+        logId,
+        websiteId: jobWebsiteId,
+        ownerUid: siteDoc.ownerUid,
+        normalizedDomain,
+        eventType: "CRAWL_RUN",
+        targetUrl,
+        status: nextStatus,
+        httpStatus: 0,
+        message: errMsg,
+        createdAt: nowDate,
+      });
+      if (shouldRetry) summary.retrying++;
+      else summary.failed++;
+      summary.results.push({ jobId, url: targetUrl, status: nextStatus, error: errMsg });
+      continue;
+    }
+
+    // Handle HTTP error responses
+    if (!fetchRes.ok) {
+      const isRetryableHttp = fetchRes.status === 429 || (fetchRes.status >= 500 && fetchRes.status < 600);
+      const shouldRetry = isRetryableHttp && attempts < maxAttempts;
+      const nextStatus = shouldRetry ? "CRAWL_PENDING" : "FAILED";
+      const nextRetryAt = shouldRetry ? new Date(nowMs + parseRetryAfterMs(fetchRes.retryAfter, attempts)) : null;
+      const note = shouldRetry
+        ? `HTTP ${fetchRes.status} (retry ${attempts}/${maxAttempts} scheduled).`
+        : `HTTP ${fetchRes.status} response; not indexed.`;
+
+      await db.patchDoc("crawl_jobs", jobId, {
+        status: nextStatus,
+        httpStatus: fetchRes.status,
+        lastCrawledAt: nowDate,
+        nextRetryAt,
+        note,
+        updatedAt: nowDate,
+      });
+      await db.setDoc("crawl_logs", logId, {
+        logId,
+        websiteId: jobWebsiteId,
+        ownerUid: siteDoc.ownerUid,
+        normalizedDomain,
+        eventType: "CRAWL_RUN",
+        targetUrl,
+        status: nextStatus,
+        httpStatus: fetchRes.status,
+        message: note,
+        createdAt: nowDate,
+      });
+      if (shouldRetry) summary.retrying++;
+      else summary.failed++;
+      summary.results.push({ jobId, url: targetUrl, status: nextStatus, httpStatus: fetchRes.status });
+      continue;
+    }
+
+    // Reject non-HTML responses
+    if (!isHtmlContentType(fetchRes.contentType)) {
+      const note = `Skipped non-HTML response (${fetchRes.contentType}).`;
+      await db.patchDoc("crawl_jobs", jobId, {
+        status: "FAILED",
+        httpStatus: fetchRes.status,
+        lastCrawledAt: nowDate,
+        nextRetryAt: null,
+        note,
+        updatedAt: nowDate,
+      });
+      await db.setDoc("crawl_logs", logId, {
+        logId,
+        websiteId: jobWebsiteId,
+        ownerUid: siteDoc.ownerUid,
+        normalizedDomain,
+        eventType: "CRAWL_RUN",
+        targetUrl,
+        status: "FAILED",
+        httpStatus: fetchRes.status,
+        message: note,
+        createdAt: nowDate,
+      });
+      summary.failed++;
+      summary.results.push({ jobId, url: targetUrl, status: "FAILED", note });
+      continue;
+    }
+
+    const extracted = extractHtmlContent(fetchRes.body, fetchRes.finalUrl, fetchRes.xRobotsTag);
+    if (!extracted.bodyText && extracted.title === "Untitled") {
+      const note = "Empty HTML document; refusing to overwrite or index empty page.";
+      await db.patchDoc("crawl_jobs", jobId, {
+        status: "FAILED",
+        httpStatus: fetchRes.status,
+        lastCrawledAt: nowDate,
+        nextRetryAt: null,
+        note,
+        updatedAt: nowDate,
+      });
+      await db.setDoc("crawl_logs", logId, {
+        logId,
+        websiteId: jobWebsiteId,
+        ownerUid: siteDoc.ownerUid,
+        normalizedDomain,
+        eventType: "CRAWL_RUN",
+        targetUrl,
+        status: "FAILED",
+        httpStatus: fetchRes.status,
+        message: note,
+        createdAt: nowDate,
+      });
+      summary.failed++;
+      summary.results.push({ jobId, url: targetUrl, status: "FAILED", note });
+      continue;
+    }
+
+    // Canonical URL scoped strictly to verified domain
+    let canonicalUrl = normalizeCrawlUrl(extracted.canonicalUrl) || normalizeCrawlUrl(fetchRes.finalUrl) || targetUrl;
+    try {
+      const parsedCanon = new URL(canonicalUrl);
+      if (!isHostWithinDomainScope(parsedCanon.hostname, normalizedDomain)) {
+        canonicalUrl = normalizeCrawlUrl(fetchRes.finalUrl) || targetUrl;
+      }
+    } catch {
+      canonicalUrl = normalizeCrawlUrl(fetchRes.finalUrl) || targetUrl;
+    }
+
+    const pageId = await deterministicPageId(jobWebsiteId, canonicalUrl);
+
+    if (extracted.noindex) {
+      const note = `Excluded from search index (${extracted.robotsDirective}).`;
+      await db.setDoc("indexed_pages", pageId, {
+        pageId,
+        websiteId: jobWebsiteId,
+        ownerUid: siteDoc.ownerUid,
+        domain: normalizedDomain,
+        normalizedDomain,
+        originalUrl: targetUrl,
+        url: fetchRes.finalUrl,
+        canonicalUrl,
+        title: extracted.title,
+        status: "NOINDEX",
+        httpStatus: fetchRes.status,
+        robotsAllowed: true,
+        noindex: true,
+        indexable: false,
+        robotsDirective: extracted.robotsDirective,
+        reason: note,
+        lastCrawledAt: nowDate,
+        updatedAt: nowDate,
+      });
+      await db.patchDoc("crawl_jobs", jobId, {
+        status: "NOINDEX",
+        httpStatus: fetchRes.status,
+        canonicalUrl,
+        lastCrawledAt: nowDate,
+        nextRetryAt: null,
+        note,
+        updatedAt: nowDate,
+      });
+      await db.setDoc("crawl_logs", logId, {
+        logId,
+        websiteId: jobWebsiteId,
+        ownerUid: siteDoc.ownerUid,
+        normalizedDomain,
+        eventType: "CRAWL_RUN",
+        targetUrl,
+        status: "NOINDEX",
+        httpStatus: fetchRes.status,
+        message: note,
+        createdAt: nowDate,
+      });
+      summary.noindex++;
+      summary.results.push({ jobId, pageId, url: targetUrl, status: "NOINDEX" });
+      continue;
+    }
+
+    await db.setDoc("indexed_pages", pageId, {
+      pageId,
+      websiteId: jobWebsiteId,
+      ownerUid: siteDoc.ownerUid,
+      domain: normalizedDomain,
+      normalizedDomain,
+      originalUrl: targetUrl,
+      url: fetchRes.finalUrl,
+      canonicalUrl,
+      title: extracted.title,
+      description: extracted.description,
+      snippet: extracted.snippet,
+      h1: extracted.h1,
+      h2: extracted.h2,
+      h3: extracted.h3,
+      bodyText: extracted.bodyText,
+      wordCount: extracted.wordCount,
+      contentType: fetchRes.contentType || "text/html",
+      httpStatus: fetchRes.status,
+      robotsAllowed: true,
+      noindex: false,
+      indexable: true,
+      robotsDirective: extracted.robotsDirective,
+      status: "INDEXED",
+      reason: null,
+      lastCrawledAt: nowDate,
+      indexedAt: nowDate,
+      updatedAt: nowDate,
+    });
+
+    await db.patchDoc("crawl_jobs", jobId, {
+      status: "INDEXED",
+      httpStatus: fetchRes.status,
+      canonicalUrl,
+      pageId,
+      lastCrawledAt: nowDate,
+      nextRetryAt: null,
+      note: `Indexed successfully (${extracted.wordCount} words).`,
+      updatedAt: nowDate,
+    });
+
+    await db.patchDoc("websites", jobWebsiteId, {
+      lastCrawledAt: nowDate,
+      updatedAt: nowDate,
+    });
+
+    await db.setDoc("crawl_logs", logId, {
+      logId,
+      websiteId: jobWebsiteId,
+      ownerUid: siteDoc.ownerUid,
+      normalizedDomain,
+      eventType: "CRAWL_RUN",
+      targetUrl,
+      status: "INDEXED",
+      httpStatus: fetchRes.status,
+      message: `Crawled and indexed '${extracted.title}' (${extracted.wordCount} words).`,
+      createdAt: nowDate,
+    });
+
+    summary.indexed++;
+    summary.results.push({ jobId, pageId, url: targetUrl, canonicalUrl, status: "INDEXED", title: extracted.title });
+  }
+
+  return summary;
+}
+
+export async function handleRunCrawl(
+  request,
+  env,
+  {
+    authVerifier = verifyFirebaseIdToken,
+    firestore = null,
+    fetchImpl = fetch,
+    dohEndpoint = DEFAULT_DOH_ENDPOINT,
+    skipDnsCheck = false,
+  } = {}
+) {
+  const user = await authVerifier(request, env);
+  if (!user?.uid) return jsonResponse({ error: "Unauthorized." }, 401);
+
+  const body = await request.json().catch(() => null);
+  const websiteId = String(body?.websiteId || "").trim();
+  const maxJobs = Math.max(1, Math.min(10, Number.parseInt(String(body?.maxJobs || DEFAULT_CRAWL_BATCH_SIZE), 10) || DEFAULT_CRAWL_BATCH_SIZE));
+  if (!websiteId) return jsonResponse({ error: "Missing websiteId." }, 400);
+
+  const db = firestore || createFirestoreRestClient(env, fetchImpl);
+  const siteDoc = await db.getDoc("websites", websiteId);
+  if (!siteDoc) return jsonResponse({ error: "Website not found." }, 404);
+  if (siteDoc.ownerUid !== user.uid) return jsonResponse({ error: "Forbidden." }, 403);
+  if (siteDoc.verificationStatus !== "VERIFIED") {
+    return jsonResponse({ error: "Verify domain ownership before running crawler." }, 403);
+  }
+
+  const summary = await processCrawlQueue(env, {
+    websiteId,
+    maxJobs,
+    firestore: db,
+    fetchImpl,
+    dohEndpoint,
+    skipDnsCheck,
+  });
+
+  return jsonResponse({ ok: true, websiteId, ...summary });
+}
+
+export async function handleRetryFailedJobs(
+  request,
+  env,
+  { authVerifier = verifyFirebaseIdToken, firestore = null, fetchImpl = fetch } = {}
+) {
+  const user = await authVerifier(request, env);
+  if (!user?.uid) return jsonResponse({ error: "Unauthorized." }, 401);
+
+  const body = await request.json().catch(() => null);
+  const websiteId = String(body?.websiteId || "").trim();
+  if (!websiteId) return jsonResponse({ error: "Missing websiteId." }, 400);
+
+  const db = firestore || createFirestoreRestClient(env, fetchImpl);
+  const siteDoc = await db.getDoc("websites", websiteId);
+  if (!siteDoc) return jsonResponse({ error: "Website not found." }, 404);
+  if (siteDoc.ownerUid !== user.uid) return jsonResponse({ error: "Forbidden." }, 403);
+  if (siteDoc.verificationStatus !== "VERIFIED") {
+    return jsonResponse({ error: "Verify domain ownership before retrying failed jobs." }, 403);
+  }
+
+  const jobsRes = await db.listCollection("crawl_jobs");
+  const failedJobs = (Array.isArray(jobsRes?.documents) ? jobsRes.documents : [])
+    .map(docToPlainObject)
+    .filter((j) => j && j.websiteId === websiteId && j.status === "FAILED");
+
+  const now = new Date();
+  let requeuedCount = 0;
+  for (const job of failedJobs.slice(0, MAX_ENQUEUED_URLS_PER_RUN)) {
+    const jobId = job.jobId || job.__docId;
+    if (!jobId) continue;
+    await db.patchDoc("crawl_jobs", jobId, {
+      status: "CRAWL_PENDING",
+      attempts: 0,
+      nextRetryAt: null,
+      note: "Requeued manually for retry.",
+      updatedAt: now,
+    });
+    requeuedCount++;
+  }
+
+  const logId = `log_${websiteId}_${now.getTime()}`;
+  await db.setDoc("crawl_logs", logId, {
+    logId,
+    websiteId,
+    ownerUid: user.uid,
+    normalizedDomain: siteDoc.normalizedDomain || siteDoc.domain,
+    eventType: "RETRY_FAILED",
+    targetUrl: `https://${siteDoc.normalizedDomain || siteDoc.domain}/`,
+    status: "CRAWL_PENDING",
+    httpStatus: 0,
+    message: `Requeued ${requeuedCount} failed crawl job(s).`,
+    createdAt: now,
+  });
+
+  return jsonResponse({ ok: true, websiteId, requeuedCount });
+}
+
+export async function handleWebsiteStats(
+  request,
+  env,
+  { authVerifier = verifyFirebaseIdToken, firestore = null, fetchImpl = fetch } = {}
+) {
+  const user = await authVerifier(request, env);
+  if (!user?.uid) return jsonResponse({ error: "Unauthorized." }, 401);
+
+  const url = new URL(request.url);
+  const websiteId = url.searchParams.get("websiteId")?.trim() || "";
+  if (!websiteId) return jsonResponse({ error: "Missing websiteId." }, 400);
+
+  const db = firestore || createFirestoreRestClient(env, fetchImpl);
+  const siteDoc = await db.getDoc("websites", websiteId);
+  if (!siteDoc) return jsonResponse({ error: "Website not found." }, 404);
+  if (siteDoc.ownerUid !== user.uid) return jsonResponse({ error: "Forbidden." }, 403);
+
+  const [indexedRes, jobsRes, sitemapsRes] = await Promise.all([
+    db.listCollection("indexed_pages"),
+    db.listCollection("crawl_jobs"),
+    db.listCollection("sitemaps"),
+  ]);
+
+  const sitePages = (Array.isArray(indexedRes?.documents) ? indexedRes.documents : [])
+    .map(docToPlainObject)
+    .filter((d) => d && d.websiteId === websiteId);
+  const siteJobs = (Array.isArray(jobsRes?.documents) ? jobsRes.documents : [])
+    .map(docToPlainObject)
+    .filter((d) => d && d.websiteId === websiteId);
+  const siteSitemaps = (Array.isArray(sitemapsRes?.documents) ? sitemapsRes.documents : [])
+    .map(docToPlainObject)
+    .filter((d) => d && d.websiteId === websiteId);
+
+  return jsonResponse({
+    websiteId,
+    discoveredUrlsCount: siteJobs.length,
+    pendingJobsCount: siteJobs.filter((j) => j.status === "CRAWL_PENDING").length,
+    crawlingJobsCount: siteJobs.filter((j) => j.status === "CRAWLING").length,
+    indexedPagesCount: sitePages.filter(isEligibleSearchDoc).length,
+    failedJobsCount: siteJobs.filter((j) => j.status === "FAILED").length,
+    blockedJobsCount: siteJobs.filter((j) => j.status === "BLOCKED_ROBOTS").length,
+    noindexJobsCount: siteJobs.filter((j) => j.status === "NOINDEX").length,
+    sitemapsCount: siteSitemaps.length,
+    lastCrawledAt: siteDoc.lastCrawledAt || null,
+    sitemapDiscoveryStatus: siteDoc.sitemapDiscoveryStatus || "Not submitted",
+  });
+}
+
+function countOccurrences(haystack, needle) {
+  if (!haystack || !needle) return 0;
+  let count = 0;
+  let idx = 0;
+  while ((idx = haystack.indexOf(needle, idx)) !== -1 && count < 10) {
+    count++;
+    idx += needle.length;
+  }
+  return count;
+}
+
+function computeSearchRelevanceScore(doc, cleanQueryLower, queryTerms) {
+  const title = String(doc.title || "").toLowerCase();
+  const h1 = (Array.isArray(doc.h1) ? doc.h1.join(" ") : String(doc.h1 || "")).toLowerCase();
+  const h2h3 = [
+    ...(Array.isArray(doc.h2) ? doc.h2 : []),
+    ...(Array.isArray(doc.h3) ? doc.h3 : []),
+  ].join(" ").toLowerCase();
+  const snippet = String(doc.snippet || doc.description || "").toLowerCase();
+  const body = String(doc.bodyText || "").toLowerCase();
+  const domain = String(doc.domain || doc.normalizedDomain || "").toLowerCase();
+  const canon = String(doc.canonicalUrl || doc.url || "").toLowerCase();
+
+  if (queryTerms.length === 0) return 1;
+
+  let score = 0;
+  for (const term of queryTerms) {
+    const matchedAnywhere =
+      title.includes(term) ||
+      h1.includes(term) ||
+      h2h3.includes(term) ||
+      snippet.includes(term) ||
+      body.includes(term) ||
+      domain.includes(term) ||
+      canon.includes(term);
+    if (!matchedAnywhere) return 0;
+
+    if (title.includes(term)) {
+      score += new RegExp(`\\b${term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(title) ? 25 : 15;
+    }
+    if (h1.includes(term)) score += 15;
+    if (h2h3.includes(term)) score += 8;
+    if (snippet.includes(term)) score += 10;
+    if (domain.includes(term) || canon.includes(term)) score += 12;
+    score += countOccurrences(body, term) * 3;
+  }
+
+  if (cleanQueryLower.length >= 2) {
+    if (title === cleanQueryLower) score += 120;
+    else if (title.includes(cleanQueryLower)) score += 60;
+    if (h1.includes(cleanQueryLower)) score += 40;
+    if (snippet.includes(cleanQueryLower)) score += 25;
+  }
+
+  return score;
+}
+
 export async function handlePublicSearch(request, env, { firestore = null, fetchImpl = fetch } = {}) {
   const url = new URL(request.url);
-  const q = url.searchParams.get("q")?.trim() || "";
+  const q = (url.searchParams.get("q")?.trim() || "").slice(0, 200);
   const parsedPage = Number.parseInt(url.searchParams.get("page") || "1", 10);
   const page = Number.isFinite(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
-  const limit = 10;
+  const parsedLimit = Number.parseInt(url.searchParams.get("limit") || "10", 10);
+  const limit = Number.isFinite(parsedLimit) && parsedLimit >= 1 ? Math.min(20, parsedLimit) : 10;
 
   try {
     const db = firestore || createFirestoreRestClient(env, fetchImpl);
     const indexedRes = await db.listCollection("indexed_pages");
-    const pages = Array.isArray(indexedRes?.documents) ? indexedRes.documents : [];
+    const rawPages = Array.isArray(indexedRes?.documents) ? indexedRes.documents : [];
+    const cleanQueryLower = q.toLowerCase();
+    const queryTerms = [...new Set(cleanQueryLower.split(/\s+/).filter(Boolean))].slice(0, 12);
 
-    const queryTerms = q.toLowerCase().split(/\s+/).filter(Boolean);
-    const matched = pages.filter((p) => {
-      const data = p?.fields || {};
-      const status = data.status?.stringValue || "";
-      if (status !== "INDEXED") return false;
-      if (queryTerms.length === 0) return true;
-      const title = (data.title?.stringValue || "").toLowerCase();
-      const snippet = (data.snippet?.stringValue || data.description?.stringValue || "").toLowerCase();
-      const body = (data.bodyText?.stringValue || "").toLowerCase();
-      return queryTerms.every((t) => title.includes(t) || snippet.includes(t) || body.includes(t));
+    const byCanonical = new Map();
+    for (const raw of rawPages) {
+      const doc = docToPlainObject(raw);
+      if (!isEligibleSearchDoc(doc)) continue;
+      const score = computeSearchRelevanceScore(doc, cleanQueryLower, queryTerms);
+      if (score <= 0) continue;
+
+      const canonicalKey = normalizeCrawlUrl(doc.canonicalUrl || doc.url) || doc.url;
+      const prev = byCanonical.get(canonicalKey);
+      if (
+        !prev ||
+        score > prev.score ||
+        (score === prev.score && toEpochMs(doc.lastCrawledAt || doc.updatedAt) > toEpochMs(prev.doc.lastCrawledAt || prev.doc.updatedAt))
+      ) {
+        byCanonical.set(canonicalKey, { doc, canonicalKey, score });
+      }
+    }
+
+    const ranked = [...byCanonical.values()].sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      const timeDiff = toEpochMs(b.doc.lastCrawledAt || b.doc.updatedAt) - toEpochMs(a.doc.lastCrawledAt || a.doc.updatedAt);
+      if (timeDiff !== 0) return timeDiff;
+      return a.canonicalKey.localeCompare(b.canonicalKey);
     });
 
-    const totalResults = matched.length;
+    const totalResults = ranked.length;
     const totalPages = Math.ceil(totalResults / limit) || 1;
-    const slice = matched.slice((page - 1) * limit, page * limit);
+    const slice = ranked.slice((page - 1) * limit, page * limit);
 
-    const results = slice.map((item) => {
-      const f = item?.fields || {};
-      const pageUrl = f.url?.stringValue || "";
-      let domain = "";
-      try {
-        domain = new URL(pageUrl).hostname.replace(/^www\./, "");
-      } catch {}
-      const fallbackId = typeof item?.name === "string" ? item.name.split("/").pop() || "" : "";
+    const results = slice.map(({ doc, canonicalKey, score }) => {
+      let domain = doc.domain || doc.normalizedDomain || "";
+      if (!domain) {
+        try {
+          domain = new URL(doc.url).hostname.replace(/^www\./, "");
+        } catch {}
+      }
       return {
-        id: f.pageId?.stringValue || fallbackId,
-        title: f.title?.stringValue || "Untitled",
-        url: pageUrl,
-        description: f.snippet?.stringValue || f.description?.stringValue || "",
+        id: doc.pageId || doc.__docId || "",
+        title: doc.title || "Untitled",
+        url: doc.url,
+        description: doc.snippet || doc.description || "",
+        snippet: doc.snippet || doc.description || "",
         domain,
-        canonicalUrl: f.canonicalUrl?.stringValue || pageUrl,
-        lastCrawledAt: f.updatedAt?.timestampValue || f.lastCrawledAt?.timestampValue || new Date().toISOString(),
+        canonicalUrl: canonicalKey,
+        wordCount: typeof doc.wordCount === "number" ? doc.wordCount : 0,
+        score,
+        lastCrawledAt: doc.lastCrawledAt || doc.updatedAt || null,
       };
     });
 
@@ -1758,24 +2594,38 @@ export async function handlePublicSearch(request, env, { firestore = null, fetch
 
 export async function handleSearchSuggest(request, env, { firestore = null, fetchImpl = fetch } = {}) {
   const url = new URL(request.url);
-  const q = url.searchParams.get("q")?.trim().toLowerCase() || "";
+  const q = (url.searchParams.get("q")?.trim().toLowerCase() || "").slice(0, 100);
   if (!q) return jsonResponse({ query: "", suggestions: [] });
 
   try {
     const db = firestore || createFirestoreRestClient(env, fetchImpl);
     const indexedRes = await db.listCollection("indexed_pages");
-    const pages = Array.isArray(indexedRes?.documents) ? indexedRes.documents : [];
+    const rawPages = Array.isArray(indexedRes?.documents) ? indexedRes.documents : [];
 
-    const suggestions = [];
-    for (const p of pages) {
-      if (p?.fields?.status?.stringValue !== "INDEXED") continue;
-      const title = p?.fields?.title?.stringValue || "";
-      if (title && title.toLowerCase().includes(q) && !suggestions.includes(title)) {
-        suggestions.push(title);
-        if (suggestions.length >= 6) break;
+    const prefixMatches = [];
+    const containsMatches = [];
+    const seenLower = new Set();
+
+    const consider = (candidate) => {
+      const clean = String(candidate || "").trim();
+      if (!clean) return;
+      const lower = clean.toLowerCase();
+      if (!lower.includes(q) || seenLower.has(lower)) return;
+      seenLower.add(lower);
+      if (lower.startsWith(q)) prefixMatches.push(clean);
+      else containsMatches.push(clean);
+    };
+
+    for (const raw of rawPages) {
+      const doc = docToPlainObject(raw);
+      if (!isEligibleSearchDoc(doc)) continue;
+      consider(doc.title);
+      if (Array.isArray(doc.h1)) {
+        for (const h of doc.h1) consider(h);
       }
     }
 
+    const suggestions = [...prefixMatches, ...containsMatches].slice(0, 6);
     return jsonResponse({ query: q, suggestions });
   } catch (err) {
     const status = err?.httpStatus === 403 ? 403 : 500;
@@ -1795,17 +2645,30 @@ export async function handleIndexStats(request, env, { firestore = null, fetchIm
       db.listCollection("sitemaps"),
     ]);
 
-    const indexedDocs = Array.isArray(indexedRes?.documents) ? indexedRes.documents : [];
-    const jobDocs = Array.isArray(jobsRes?.documents) ? jobsRes.documents : [];
+    const indexedDocs = (Array.isArray(indexedRes?.documents) ? indexedRes.documents : [])
+      .map(docToPlainObject)
+      .filter(Boolean);
+    const jobDocs = (Array.isArray(jobsRes?.documents) ? jobsRes.documents : [])
+      .map(docToPlainObject)
+      .filter(Boolean);
     const sitemapDocs = Array.isArray(sitemapsRes?.documents) ? sitemapsRes.documents : [];
 
-    const indexedCount = indexedDocs.filter((d) => d?.fields?.status?.stringValue === "INDEXED").length;
-    const queuedCount = jobDocs.filter((d) => d?.fields?.status?.stringValue === "CRAWL_PENDING").length;
+    const indexedCount = indexedDocs.filter(isEligibleSearchDoc).length;
+    const queuedCount = jobDocs.filter((d) => d.status === "CRAWL_PENDING").length;
+    const crawlingCount = jobDocs.filter((d) => d.status === "CRAWLING").length;
+    const failedCount = jobDocs.filter((d) => d.status === "FAILED").length;
+    const blockedCount = jobDocs.filter((d) => d.status === "BLOCKED_ROBOTS").length;
+    const noindexCount = jobDocs.filter((d) => d.status === "NOINDEX").length;
     const sitemapsCount = sitemapDocs.length;
 
     return jsonResponse({
       indexedPagesCount: indexedCount,
       queuedCrawlJobs: queuedCount,
+      crawlingJobsCount: crawlingCount,
+      failedJobsCount: failedCount,
+      blockedJobsCount: blockedCount,
+      noindexJobsCount: noindexCount,
+      discoveredJobsCount: jobDocs.length,
       sitemapsCount,
       status: "operational",
       engine: "VEYRA Independent Search Engine v1.0",
@@ -2143,6 +3006,15 @@ export default {
       if (method === "POST" && path === "/v1/webmaster/inspect-url") {
         return await handleRequestCrawlOrInspect(request, env, { mode: "inspect" });
       }
+      if (method === "POST" && path === "/v1/webmaster/run-crawl") {
+        return await handleRunCrawl(request, env);
+      }
+      if (method === "POST" && path === "/v1/webmaster/retry-failed") {
+        return await handleRetryFailedJobs(request, env);
+      }
+      if (method === "GET" && path === "/v1/webmaster/stats") {
+        return await handleWebsiteStats(request, env);
+      }
 
       return jsonResponse({ error: "Not found" }, 404);
     } catch (err) {
@@ -2151,6 +3023,37 @@ export default {
         { error: status === 403 ? "Forbidden" : "Internal server error." },
         status
       );
+    }
+  },
+
+  async scheduled(event, env, ctx) {
+    const task = processCrawlQueue(env, { maxJobs: DEFAULT_CRAWL_BATCH_SIZE })
+      .then((summary) => {
+        console.log(
+          JSON.stringify({
+            event: "veyra_scheduled_crawl",
+            cron: event?.cron || null,
+            processed: summary.processed,
+            indexed: summary.indexed,
+            failed: summary.failed,
+            retrying: summary.retrying,
+            blockedRobots: summary.blockedRobots,
+            noindex: summary.noindex,
+          })
+        );
+      })
+      .catch((err) => {
+        console.error(
+          JSON.stringify({
+            event: "veyra_scheduled_crawl_error",
+            message: String(err?.message || err),
+          })
+        );
+      });
+    if (ctx && typeof ctx.waitUntil === "function") {
+      ctx.waitUntil(task);
+    } else {
+      await task;
     }
   },
 };

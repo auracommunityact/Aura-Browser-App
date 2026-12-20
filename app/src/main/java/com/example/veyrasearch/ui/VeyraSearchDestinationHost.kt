@@ -34,6 +34,10 @@ fun VeyraSearchDestinationHost(
         veyraSearchViewModel.bindAuthenticatedUser(signedInUser?.uid)
     }
 
+    LaunchedEffect(Unit) {
+        veyraSearchViewModel.refreshIndexStats()
+    }
+
     LaunchedEffect(destination.initialQuery) {
         if (destination.initialQuery.isNotBlank()) {
             veyraSearchViewModel.applyInitialRoute(
@@ -124,6 +128,9 @@ fun VeyraSearchDestinationHost(
         onDismissWebmasterBanner = veyraSearchViewModel::dismissWebmasterBanner,
         onUpdateRemovalTargetUrl = veyraSearchViewModel::updateRemovalTargetUrl,
         onUpdateRemovalReason = veyraSearchViewModel::updateRemovalReason,
-        onSubmitRemovalRequest = veyraSearchViewModel::submitRemovalRequest
+        onSubmitRemovalRequest = veyraSearchViewModel::submitRemovalRequest,
+        onRunCrawler = veyraSearchViewModel::runCrawlerForSelectedSite,
+        onRetryFailedJobs = veyraSearchViewModel::retryFailedJobsForSelectedSite,
+        onRefreshIndexStatus = veyraSearchViewModel::refreshIndexStats
     )
 }

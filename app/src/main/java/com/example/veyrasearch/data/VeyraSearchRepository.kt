@@ -9,6 +9,7 @@ import com.example.veyrasearch.model.VeyraDiscoveryTopic
 import com.example.veyrasearch.model.VeyraSearchCategory
 import com.example.veyrasearch.model.VeyraSearchFilters
 import com.example.veyrasearch.model.VeyraImageResult
+import com.example.veyrasearch.model.VeyraIndexStats
 import com.example.veyrasearch.model.VeyraNewsResult
 import com.example.veyrasearch.model.VeyraWebResult
 import com.example.veyrasearch.model.WebmasterVerificationMethod
@@ -48,6 +49,10 @@ interface VeyraSearchApiClient {
         filters: VeyraSearchFilters,
         page: Int
     ): VeyraSearchApiResponse
+
+    suspend fun suggest(query: String): List<String> = emptyList()
+
+    suspend fun fetchIndexStats(): VeyraIndexStats? = null
 }
 
 /**
@@ -135,6 +140,84 @@ class HttpVeyraSearchApiClient(
         }.getOrElse { err ->
             VeyraSearchApiResponse.Error("Could not reach VEYRA Search API: ${err.message ?: err.javaClass.simpleName}")
         }
+    }
+
+    override suspend fun suggest(query: String): List<String> = withContext(Dispatchers.IO) {
+        val cleanQuery = query.trim()
+        if (cleanQuery.length < 2 || !isConfigured) return@withContext emptyList()
+        val endpointUri = runCatching {
+            Uri.parse(baseUrl.trim().trimEnd('/'))
+                .buildUpon()
+                .appendPath("v1")
+                .appendPath("search")
+                .appendPath("suggest")
+                .appendQueryParameter("q", cleanQuery)
+                .build()
+                .toString()
+        }.getOrNull() ?: return@withContext emptyList()
+        if (!UrlSecurityValidator.isSafeUrl(endpointUri, allowLocalhostForTesting)) {
+            return@withContext emptyList()
+        }
+        val request = Request.Builder()
+            .url(endpointUri)
+            .header("Accept", "application/json")
+            .header("User-Agent", "VEYRA-Search-Client/1.0")
+            .get()
+            .build()
+        runCatching {
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use emptyList()
+                val body = response.body?.string().orEmpty()
+                if (body.isBlank()) return@use emptyList()
+                val arr = JSONObject(body).optJSONArray("suggestions") ?: return@use emptyList()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        arr.optString(i).trim().takeIf { it.isNotEmpty() }?.let(::add)
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    override suspend fun fetchIndexStats(): VeyraIndexStats? = withContext(Dispatchers.IO) {
+        if (!isConfigured) return@withContext null
+        val endpointUri = runCatching {
+            Uri.parse(baseUrl.trim().trimEnd('/'))
+                .buildUpon()
+                .appendPath("v1")
+                .appendPath("index")
+                .appendPath("stats")
+                .build()
+                .toString()
+        }.getOrNull() ?: return@withContext null
+        if (!UrlSecurityValidator.isSafeUrl(endpointUri, allowLocalhostForTesting)) {
+            return@withContext null
+        }
+        val request = Request.Builder()
+            .url(endpointUri)
+            .header("Accept", "application/json")
+            .header("User-Agent", "VEYRA-Search-Client/1.0")
+            .get()
+            .build()
+        runCatching {
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use null
+                val body = response.body?.string().orEmpty()
+                if (body.isBlank()) return@use null
+                val json = JSONObject(body)
+                VeyraIndexStats(
+                    indexedPagesCount = json.optInt("indexedPagesCount", 0),
+                    queuedCrawlJobs = json.optInt("queuedCrawlJobs", 0),
+                    crawlingJobsCount = json.optInt("crawlingJobsCount", 0),
+                    failedJobsCount = json.optInt("failedJobsCount", 0),
+                    blockedJobsCount = json.optInt("blockedJobsCount", 0),
+                    noindexJobsCount = json.optInt("noindexJobsCount", 0),
+                    discoveredJobsCount = json.optInt("discoveredJobsCount", 0),
+                    sitemapsCount = json.optInt("sitemapsCount", 0),
+                    status = json.optString("status", "operational")
+                )
+            }
+        }.getOrNull()
     }
 
     private fun parseApiPayload(
