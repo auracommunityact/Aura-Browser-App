@@ -17,3 +17,17 @@ crons = ["*/5 * * * *"]
 # [[kv_namespaces]]
 # binding = "SUBSCRIPTIONS_KV"
 # id = "<your-kv-namespace-id>"
+
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+invocation_logs = true
+persist = true
+
+[observability.traces]
+enabled = false
+head_sampling_rate = 1
+persist = true
+
+[observability.issue_detection]
+enabled = false
