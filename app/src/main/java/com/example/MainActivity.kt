@@ -120,7 +120,9 @@ import com.example.ui.settings.VeyraWebsitePermissionsDestinationHost
 import com.example.ui.splash.VeyraSplashScreen
 import com.example.ui.tabs.TabManagerScreen
 import com.example.ui.theme.VeyraBrowserTheme
+import com.example.BuildConfig
 import com.example.veyrasearch.data.FirestoreWebmasterRepository
+import com.example.veyrasearch.data.HttpVeyraSearchApiClient
 import com.example.veyrasearch.data.Phase1LocalWebmasterRepository
 import com.example.veyrasearch.data.UnconfiguredVeyraSearchApiClient
 import com.example.veyrasearch.model.VeyraSearchTab
@@ -513,8 +515,14 @@ private fun VeyraBrowserApp(
     val veyraSearchViewModel: VeyraSearchViewModel = viewModel(
         factory = viewModelFactory {
             initializer {
+                val workerBaseUrl = BuildConfig.VEYRA_WEBMASTER_API_URL.trim()
+                val searchApiClient = if (workerBaseUrl.isNotEmpty()) {
+                    HttpVeyraSearchApiClient(baseUrl = workerBaseUrl)
+                } else {
+                    UnconfiguredVeyraSearchApiClient()
+                }
                 VeyraSearchViewModel(
-                    searchApiClient = UnconfiguredVeyraSearchApiClient(),
+                    searchApiClient = searchApiClient,
                     webmasterRepository = Phase1LocalWebmasterRepository(),
                     cloudWebmasterRepository = FirestoreWebmasterRepository(context.applicationContext),
                     onRecordRecentSearch = { query -> viewModel.recordRecentSearch(query) },

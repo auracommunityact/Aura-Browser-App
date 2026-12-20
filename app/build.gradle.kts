@@ -20,12 +20,27 @@ android {
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-    val webmasterWorkerUrl = (project.findProperty("VEYRA_WEBMASTER_API_URL") as? String)
-      ?.trim()
-      ?.trim('"')
-      ?: System.getenv("VEYRA_WEBMASTER_API_URL")?.trim()?.trim('"')
-      ?: ""
-    buildConfigField("String", "VEYRA_WEBMASTER_API_URL", "\"${webmasterWorkerUrl.replace("\"", "")}\"")
+    val envFileWorkerUrl = rootProject.file(".env")
+      .takeIf { it.isFile }
+      ?.useLines { lines ->
+        lines.map { it.trim() }
+          .firstOrNull { it.startsWith("VEYRA_WEBMASTER_API_URL=") }
+          ?.substringAfter("VEYRA_WEBMASTER_API_URL=")
+          ?.trim()
+          ?.trim('"')
+          ?.trim('\'')
+          ?.takeIf { it.isNotEmpty() }
+      }
+    val webmasterWorkerUrl = listOfNotNull(
+      (project.findProperty("VEYRA_WEBMASTER_API_URL") as? String)?.trim()?.trim('"')?.trim('\''),
+      System.getenv("VEYRA_WEBMASTER_API_URL")?.trim()?.trim('"')?.trim('\''),
+      envFileWorkerUrl
+    ).firstOrNull { it.isNotEmpty() }
+      ?: "https://veyra-webmaster-api.auralearning.workers.dev"
+    val escapedWebmasterWorkerUrl = webmasterWorkerUrl
+      .replace("\\", "\\\\")
+      .replace("\"", "\\\"")
+    buildConfigField("String", "VEYRA_WEBMASTER_API_URL", "\"$escapedWebmasterWorkerUrl\"")
 
     ndk {
       abiFilters += listOf("arm64-v8a")
