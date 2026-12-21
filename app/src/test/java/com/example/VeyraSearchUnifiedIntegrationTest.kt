@@ -1,11 +1,14 @@
 package com.example
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
 import com.example.search.SearchEngineType
 import com.example.search.SearchManager
@@ -207,13 +210,29 @@ class VeyraSearchUnifiedIntegrationTest {
             }
         }
 
-        // Old standalone button & bottom bar must not exist
+        // Old standalone button & duplicate bottom bars must not exist
         composeRule.onNodeWithTag("home_veyra_search_button").assertDoesNotExist()
         composeRule.onNodeWithTag("bottom_nav_home").assertDoesNotExist()
+        composeRule.onNodeWithTag("veyra_search_mobile_bottom_nav").assertDoesNotExist()
 
-        // Unified 4-section nav strip is displayed and dispatches tabs
+        // Unified 4-section bottom nav bar is displayed, anchored below the feed list, and dispatches tabs
         composeRule.onNodeWithTag("home_unified_nav_strip").assertIsDisplayed()
-        composeRule.onNodeWithTag("home_unified_nav_home").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_unified_nav_home").assertIsDisplayed().assertIsSelected()
+
+        val initialBarBounds = composeRule.onNodeWithTag("home_unified_nav_strip").getUnclippedBoundsInRoot()
+        val feedBounds = composeRule.onNodeWithTag("home_v2_feed_list").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected bottom nav top (${initialBarBounds.top}) to sit at or below feed bottom (${feedBounds.bottom})",
+            initialBarBounds.top >= feedBounds.bottom
+        )
+
+        // Scrolling the homepage feed must not move the fixed bottom navigation bar
+        composeRule.onNodeWithTag("home_v2_feed_list").performScrollToIndex(3)
+        composeRule.waitForIdle()
+        val scrolledBarBounds = composeRule.onNodeWithTag("home_unified_nav_strip").getUnclippedBoundsInRoot()
+        assertEquals(initialBarBounds.top, scrolledBarBounds.top)
+        assertEquals(initialBarBounds.bottom, scrolledBarBounds.bottom)
+
         composeRule.onNodeWithTag("home_unified_nav_search").performClick()
         composeRule.onNodeWithTag("home_unified_nav_webmaster").performClick()
         composeRule.onNodeWithTag("home_unified_nav_profile").performClick()
@@ -222,7 +241,9 @@ class VeyraSearchUnifiedIntegrationTest {
             clickedTabs
         )
 
-        // Placeholder reflects VEYRA Search and live suggestions submit when clicked
+        // Scroll back to top to verify search bar placeholder & suggestions still work
+        composeRule.onNodeWithTag("home_v2_feed_list").performScrollToIndex(0)
+        composeRule.waitForIdle()
         composeRule.onNodeWithText("Search with VEYRA Search or type URL").assertIsDisplayed()
         composeRule.onNodeWithTag("home_search_input").performTextInput("vey")
         composeRule.onNodeWithText("VEYRA Privacy").assertIsDisplayed()
