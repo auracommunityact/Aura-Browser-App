@@ -2,6 +2,7 @@ package com.example.veyrasearch.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.veyrasearch.data.AccountAdminClient
 import com.example.veyrasearch.data.CloudWebmasterDataSource
 import com.example.veyrasearch.data.DeveloperGatewayClient
 import com.example.veyrasearch.data.DeveloperGatewayResult
@@ -14,6 +15,7 @@ import com.example.veyrasearch.data.WebmasterActionOutcome
 import com.example.veyrasearch.data.WebmasterBackendResult
 import com.example.veyrasearch.data.WebmasterDomainNormalizer
 import com.example.veyrasearch.data.WebmasterRegistrationOutcome
+import com.example.veyrasearch.model.AccountAdminUiState
 import com.example.veyrasearch.model.DeveloperGatewayUiState
 import com.example.veyrasearch.model.SavedSearchEntry
 import com.example.veyrasearch.model.SubmittedWebsiteRecord
@@ -47,7 +49,8 @@ class VeyraSearchViewModel(
     private val onClearRecentSearches: () -> Unit = {},
     private val isOnlineCheck: () -> Boolean = { true },
     private val developerGatewayClient: DeveloperGatewayClient? = null,
-    private val idTokenProvider: (suspend () -> String?)? = null
+    private val idTokenProvider: (suspend () -> String?)? = null,
+    private val accountAdminClient: AccountAdminClient? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -106,7 +109,8 @@ class VeyraSearchViewModel(
                     developerGateway = DeveloperGatewayUiState(
                         docs = it.developerGateway.docs
                     ),
-                    developerPortalNotice = null
+                    developerPortalNotice = null,
+                    accountAdmin = AccountAdminUiState()
                 )
             }
             return
@@ -1686,6 +1690,295 @@ class VeyraSearchViewModel(
                 developerPortalNotice = null,
                 developerGateway = it.developerGateway.copy(errorMessage = null)
             )
+        }
+    }
+
+    // ==================== Account, Developer Account & Admin RBAC ====================
+
+    fun loadAccountAndAdmin(force: Boolean = false) {
+        val client = accountAdminClient ?: return
+        val current = _uiState.value.accountAdmin
+        if (!force && current.hasLoadedAccount) return
+        if (!client.isConfigured) {
+            _uiState.update {
+                it.copy(accountAdmin = it.accountAdmin.copy(isLoading = false, hasLoadedAccount = true))
+            }
+            return
+        }
+        viewModelScope.launch {
+            val token = resolveIdToken() ?: run {
+                _uiState.update {
+                    it.copy(accountAdmin = AccountAdminUiState(hasLoadedAccount = false))
+                }
+                return@launch
+            }
+            _uiState.update {
+                it.copy(accountAdmin = it.accountAdmin.copy(isLoading = true, errorMessage = null))
+            }
+            when (val accRes = client.getMyAccount(token)) {
+                is DeveloperGatewayResult.Success -> {
+                    val account = accRes.data
+                    val devAccount = when (val devRes = client.getDeveloperAccount(token)) {
+                        is DeveloperGatewayResult.Success -> devRes.data
+                        else -> null
+                    }
+                    val services = when (val svcRes = client.listServices(token)) {
+                        is DeveloperGatewayResult.Success -> svcRes.data.ifEmpty { AccountAdminUiState.defaultRegisteredServices() }
+                        else -> AccountAdminUiState.defaultRegisteredServices()
+                    }
+                    val metrics = if (account.canAccessAdmin) {
+                        when (val dashRes = client.getAdminDashboard(token)) {
+                            is DeveloperGatewayResult.Success -> dashRes.data
+                            else -> null
+                        }
+                    } else null
+                    _uiState.update {
+                        it.copy(
+                            accountAdmin = it.accountAdmin.copy(
+                                isLoading = false,
+                                accountInfo = account,
+                                developerAccount = devAccount,
+                                services = services,
+                                adminMetrics = metrics,
+                                hasLoadedAccount = true,
+                                errorMessage = null
+                            )
+                        )
+                    }
+                }
+                is DeveloperGatewayResult.WorkerNotConfigured -> {
+                    _uiState.update {
+                        it.copy(accountAdmin = it.accountAdmin.copy(isLoading = false, hasLoadedAccount = true))
+                    }
+                }
+                is DeveloperGatewayResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            accountAdmin = it.accountAdmin.copy(
+                                isLoading = false,
+                                hasLoadedAccount = true,
+                                errorMessage = if (accRes.httpCode == 404) null else accRes.message
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun createDeveloperAccount(developerName: String) {
+        val client = accountAdminClient ?: return
+        val cleanName = developerName.trim()
+        if (cleanName.length < 2) {
+            _uiState.update {
+                it.copy(accountAdmin = it.accountAdmin.copy(errorMessage = "Developer name must be at least 2 characters."))
+            }
+            return
+        }
+        viewModelScope.launch {
+            val token = resolveIdToken() ?: run {
+                _uiState.update {
+                    it.copy(accountAdmin = it.accountAdmin.copy(errorMessage = "Please sign in to register a developer account."))
+                }
+                return@launch
+            }
+            _uiState.update {
+                it.copy(accountAdmin = it.accountAdmin.copy(isMutating = true, errorMessage = null, notice = null))
+            }
+            when (val res = client.createDeveloperAccount(token, cleanName)) {
+                is DeveloperGatewayResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            accountAdmin = it.accountAdmin.copy(
+                                isMutating = false,
+                                developerAccount = res.data,
+                                notice = "Developer account registered (${res.data.developerId})."
+                            )
+                        )
+                    }
+                    loadAccountAndAdmin(force = true)
+                }
+                is DeveloperGatewayResult.WorkerNotConfigured -> {
+                    _uiState.update {
+                        it.copy(accountAdmin = it.accountAdmin.copy(isMutating = false, errorMessage = res.message))
+                    }
+                }
+                is DeveloperGatewayResult.Failure -> {
+                    _uiState.update {
+                        it.copy(accountAdmin = it.accountAdmin.copy(isMutating = false, errorMessage = res.message))
+                    }
+                }
+            }
+        }
+    }
+
+    fun loadAdminDashboard() {
+        val client = accountAdminClient ?: return
+        viewModelScope.launch {
+            val token = resolveIdToken() ?: return@launch
+            when (val res = client.getAdminDashboard(token)) {
+                is DeveloperGatewayResult.Success -> {
+                    _uiState.update { it.copy(accountAdmin = it.accountAdmin.copy(adminMetrics = res.data, errorMessage = null)) }
+                }
+                is DeveloperGatewayResult.Failure -> {
+                    _uiState.update { it.copy(accountAdmin = it.accountAdmin.copy(errorMessage = res.message)) }
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    fun loadAdminUsers(query: String = "") {
+        val client = accountAdminClient ?: return
+        viewModelScope.launch {
+            val token = resolveIdToken() ?: return@launch
+            when (val res = client.listAdminUsers(token, query)) {
+                is DeveloperGatewayResult.Success -> {
+                    _uiState.update { it.copy(accountAdmin = it.accountAdmin.copy(adminUsers = res.data, errorMessage = null)) }
+                }
+                is DeveloperGatewayResult.Failure -> {
+                    _uiState.update { it.copy(accountAdmin = it.accountAdmin.copy(errorMessage = res.message)) }
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    fun setAdminUserStatus(targetUid: String, nextStatus: String) {
+        val client = accountAdminClient ?: return
+        viewModelScope.launch {
+            val token = resolveIdToken() ?: return@launch
+            _uiState.update { it.copy(accountAdmin = it.accountAdmin.copy(isMutating = true, errorMessage = null, notice = null)) }
+            when (val res = client.setAdminUserStatus(token, targetUid, nextStatus)) {
+                is DeveloperGatewayResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            accountAdmin = it.accountAdmin.copy(
+                                isMutating = false,
+                                notice = "User status updated to ${res.data}."
+                            )
+                        )
+                    }
+                    loadAdminUsers()
+                    loadAdminDashboard()
+                }
+                is DeveloperGatewayResult.Failure -> {
+                    _uiState.update { it.copy(accountAdmin = it.accountAdmin.copy(isMutating = false, errorMessage = res.message)) }
+                }
+                else -> {
+                    _uiState.update { it.copy(accountAdmin = it.accountAdmin.copy(isMutating = false)) }
+                }
+            }
+        }
+    }
+
+    fun loadAdminDevelopers(query: String = "") {
+        val client = accountAdminClient ?: return
+        viewModelScope.launch {
+            val token = resolveIdToken() ?: return@launch
+            when (val res = client.listAdminDevelopers(token, query)) {
+                is DeveloperGatewayResult.Success -> {
+                    _uiState.update { it.copy(accountAdmin = it.accountAdmin.copy(adminDevelopers = res.data, errorMessage = null)) }
+                }
+                is DeveloperGatewayResult.Failure -> {
+                    _uiState.update { it.copy(accountAdmin = it.accountAdmin.copy(errorMessage = res.message)) }
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    fun setAdminDeveloperStatus(developerId: String, nextStatus: String) {
+        val client = accountAdminClient ?: return
+        viewModelScope.launch {
+            val token = resolveIdToken() ?: return@launch
+            _uiState.update { it.copy(accountAdmin = it.accountAdmin.copy(isMutating = true, errorMessage = null, notice = null)) }
+            when (val res = client.setAdminDeveloperStatus(token, developerId, nextStatus)) {
+                is DeveloperGatewayResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            accountAdmin = it.accountAdmin.copy(
+                                isMutating = false,
+                                notice = "Developer status updated to ${res.data}."
+                            )
+                        )
+                    }
+                    loadAdminDevelopers()
+                    loadAdminDashboard()
+                }
+                is DeveloperGatewayResult.Failure -> {
+                    _uiState.update { it.copy(accountAdmin = it.accountAdmin.copy(isMutating = false, errorMessage = res.message)) }
+                }
+                else -> {
+                    _uiState.update { it.copy(accountAdmin = it.accountAdmin.copy(isMutating = false)) }
+                }
+            }
+        }
+    }
+
+    fun loadAdminApiKeys() {
+        val client = accountAdminClient ?: return
+        viewModelScope.launch {
+            val token = resolveIdToken() ?: return@launch
+            when (val res = client.listAdminApiKeys(token)) {
+                is DeveloperGatewayResult.Success -> {
+                    _uiState.update { it.copy(accountAdmin = it.accountAdmin.copy(adminApiKeys = res.data, errorMessage = null)) }
+                }
+                is DeveloperGatewayResult.Failure -> {
+                    _uiState.update { it.copy(accountAdmin = it.accountAdmin.copy(errorMessage = res.message)) }
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    fun revokeAdminApiKey(keyId: String) {
+        val client = accountAdminClient ?: return
+        viewModelScope.launch {
+            val token = resolveIdToken() ?: return@launch
+            _uiState.update { it.copy(accountAdmin = it.accountAdmin.copy(isMutating = true, errorMessage = null, notice = null)) }
+            when (val res = client.revokeAdminApiKey(token, keyId)) {
+                is DeveloperGatewayResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            accountAdmin = it.accountAdmin.copy(
+                                isMutating = false,
+                                notice = "API key revoked."
+                            )
+                        )
+                    }
+                    loadAdminApiKeys()
+                    loadAdminDashboard()
+                }
+                is DeveloperGatewayResult.Failure -> {
+                    _uiState.update { it.copy(accountAdmin = it.accountAdmin.copy(isMutating = false, errorMessage = res.message)) }
+                }
+                else -> {
+                    _uiState.update { it.copy(accountAdmin = it.accountAdmin.copy(isMutating = false)) }
+                }
+            }
+        }
+    }
+
+    fun loadAdminAuditLogs() {
+        val client = accountAdminClient ?: return
+        viewModelScope.launch {
+            val token = resolveIdToken() ?: return@launch
+            when (val res = client.listAdminAuditLogs(token)) {
+                is DeveloperGatewayResult.Success -> {
+                    _uiState.update { it.copy(accountAdmin = it.accountAdmin.copy(adminAuditLogs = res.data, errorMessage = null)) }
+                }
+                is DeveloperGatewayResult.Failure -> {
+                    _uiState.update { it.copy(accountAdmin = it.accountAdmin.copy(errorMessage = res.message)) }
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    fun dismissAccountAdminNotice() {
+        _uiState.update {
+            it.copy(accountAdmin = it.accountAdmin.copy(notice = null, errorMessage = null))
         }
     }
 

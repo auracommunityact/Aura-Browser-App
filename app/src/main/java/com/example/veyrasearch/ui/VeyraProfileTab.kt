@@ -2,10 +2,8 @@ package com.example.veyrasearch.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -17,51 +15,54 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import com.example.auth.AuthSessionState
-import com.example.ui.theme.VeyraSuccessGreen
+import com.example.auth.DeviceAccountRegistry
+import com.example.auth.SavedDeviceAccount
 import com.example.veyrasearch.model.VeyraSearchCategory
 import com.example.veyrasearch.model.VeyraSearchUiState
+import com.example.veyrasearch.ui.profile.AccountSwitcher
+import com.example.veyrasearch.ui.profile.AdminDashboard
+import com.example.veyrasearch.ui.profile.DeveloperAccountCard
+import com.example.veyrasearch.ui.profile.DeveloperServiceCard
+import com.example.veyrasearch.ui.profile.ProfileCardSurface
+import com.example.veyrasearch.ui.profile.ProfileGroupLabel
+import com.example.veyrasearch.ui.profile.ProfileHeader
+import com.example.veyrasearch.ui.profile.rememberProfilePalette
+import kotlinx.coroutines.launch
 
 @Composable
 fun VeyraProfileTab(
@@ -89,14 +90,47 @@ fun VeyraProfileTab(
     onDismissNewApiKeySecret: () -> Unit = {},
     onToggleDeveloperDocs: () -> Unit = {},
     onCopyText: (String, String) -> Unit = { _, _ -> },
+    onCreateDeveloperAccount: (String) -> Unit = {},
+    onLoadAdminDashboard: () -> Unit = {},
+    onLoadAdminUsers: (String) -> Unit = {},
+    onSetAdminUserStatus: (String, String) -> Unit = { _, _ -> },
+    onLoadAdminDevelopers: (String) -> Unit = {},
+    onSetAdminDeveloperStatus: (String, String) -> Unit = { _, _ -> },
+    onLoadAdminApiKeys: () -> Unit = {},
+    onRevokeAdminApiKey: (String) -> Unit = {},
+    onLoadAdminAuditLogs: () -> Unit = {},
+    onDismissAccountAdminNotice: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val palette = rememberProfilePalette()
+    val context = LocalContext.current
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+
     var apiKeyLabelInput by rememberSaveable { mutableStateOf("") }
-    val isSignedIn = authSessionState is AuthSessionState.Authenticated
+    val registry = remember(context) { DeviceAccountRegistry(context) }
+    var deviceAccounts by remember { mutableStateOf(registry.loadAccounts()) }
+
+    val authedUser = (authSessionState as? AuthSessionState.Authenticated)?.user
+    val isSignedIn = authedUser != null
+    val accountAdmin = uiState.accountAdmin
+    val serverAccount = accountAdmin.accountInfo
+    val hasBanner = !accountAdmin.notice.isNullOrBlank() || !accountAdmin.errorMessage.isNullOrBlank()
+    val devPortalIndex = if (hasBanner) 9 else 8
+
+    LaunchedEffect(authedUser?.uid, authedUser?.photoUrl, authedUser?.displayName, authedUser?.isEmailVerified) {
+        if (authedUser != null) {
+            deviceAccounts = registry.recordAuthenticatedAccount(authedUser)
+        } else {
+            deviceAccounts = registry.loadAccounts()
+        }
+    }
 
     LazyColumn(
+        state = listState,
         modifier = modifier
             .fillMaxSize()
+            .background(palette.background)
             .testTag("veyra_search_profile_tab"),
         contentPadding = PaddingValues(
             horizontal = if (isDesktopLayout) 32.dp else 16.dp,
@@ -105,192 +139,95 @@ fun VeyraProfileTab(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. User Profile / Firebase Authentication Card
-        item(key = "profile_auth_card") {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 860.dp)
-                    .testTag("veyra_profile_auth_card")
-            ) {
-                when (authSessionState) {
-                    is AuthSessionState.Authenticated -> {
-                        val user = authSessionState.user
-                        Column(
-                            modifier = Modifier.padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(14.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(60.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
-                                        .border(1.5.dp, MaterialTheme.colorScheme.primary, CircleShape),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (!user.photoUrl.isNullOrBlank()) {
-                                        AsyncImage(
-                                            model = user.photoUrl,
-                                            contentDescription = "User profile photo",
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        Text(
-                                            text = user.initials,
-                                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = user.displayName.ifBlank { "VEYRA User" },
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = user.email.ifBlank { "Signed in account" },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                        modifier = Modifier.padding(top = 4.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.VerifiedUser,
-                                            contentDescription = null,
-                                            tint = if (user.isEmailVerified) VeyraSuccessGreen else MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                        Text(
-                                            text = "Firebase Auth • ${user.provider.displayLabel}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                }
-                            }
-
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                OutlinedButton(
-                                    onClick = onOpenAccountSettings,
-                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                                ) {
-                                    Text("Account Details")
-                                }
-                                OutlinedButton(
-                                    onClick = onSignOut,
-                                    enabled = !isAuthBusy,
-                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.Logout,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(17.dp)
-                                    )
-                                    Spacer(modifier = Modifier.size(6.dp))
-                                    Text("Sign Out")
-                                }
-                            }
-                        }
-                    }
-
-                    else -> {
-                        Column(
-                            modifier = Modifier.padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Person,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                                Column {
-                                    Text(
-                                        text = "Sign in to VEYRA Search",
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = "Powered by Firebase Authentication & Jetpack Credential Manager. No credentials are stored in client code.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-
-                            if (!authError.isNullOrBlank()) {
-                                Text(
-                                    text = authError,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                            }
-
-                            if (authSessionState is AuthSessionState.Loading || isAuthBusy) {
-                                CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.2.dp)
-                            }
-
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Button(
-                                    onClick = onContinueWithGoogle,
-                                    enabled = !isAuthBusy,
-                                    modifier = Modifier
-                                        .defaultMinSize(minHeight = 48.dp)
-                                        .testTag("veyra_profile_google_signin_btn")
-                                ) {
-                                    Text("Continue with Google")
-                                }
-                                OutlinedButton(
-                                    onClick = onOpenEmailLogin,
-                                    enabled = !isAuthBusy,
-                                    modifier = Modifier
-                                        .defaultMinSize(minHeight = 48.dp)
-                                        .testTag("veyra_profile_signin_btn")
-                                ) {
-                                    Text("Sign In")
-                                }
-                            }
-
-                            OutlinedButton(
-                                onClick = onOpenSignup,
-                                enabled = !isAuthBusy,
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("veyra_profile_signup_btn")
-                            ) {
-                                Text("Create Account")
-                            }
+        if (hasBanner) {
+            item(key = "profile_admin_banner") {
+                val isError = !accountAdmin.errorMessage.isNullOrBlank()
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isError) palette.errorContainer else palette.primaryContainer,
+                    border = BorderStroke(1.dp, if (isError) palette.error.copy(alpha = 0.35f) else palette.primary.copy(alpha = 0.25f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 860.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = accountAdmin.errorMessage ?: accountAdmin.notice.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = onDismissAccountAdminNotice, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.Default.Close, contentDescription = "Dismiss notice", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
             }
         }
 
-        // 2. Account Settings
+        // ==================== PROFILE ====================
+        item(key = "group_profile") {
+            ProfileGroupLabel(
+                palette = palette,
+                text = "PROFILE • PERSONAL INFORMATION",
+                modifier = Modifier.widthIn(max = 860.dp)
+            )
+        }
+
+        item(key = "profile_auth_card") {
+            ProfileHeader(
+                palette = palette,
+                authSessionState = authSessionState,
+                serverAccount = serverAccount,
+                isAuthBusy = isAuthBusy,
+                authError = authError,
+                onContinueWithGoogle = onContinueWithGoogle,
+                onOpenEmailLogin = onOpenEmailLogin,
+                onOpenSignup = onOpenSignup,
+                onOpenAccountSettings = onOpenAccountSettings,
+                onSignOut = onSignOut,
+                modifier = Modifier.widthIn(max = 860.dp)
+            )
+        }
+
+        item(key = "profile_accounts_switcher") {
+            AccountSwitcher(
+                palette = palette,
+                activeUid = authedUser?.uid,
+                accounts = deviceAccounts,
+                onAddAccount = onContinueWithGoogle,
+                onSwitchAccount = { _: SavedDeviceAccount ->
+                    onContinueWithGoogle()
+                },
+                onRemoveAccountFromDevice = { uid ->
+                    deviceAccounts = registry.removeAccountFromDevice(uid)
+                },
+                onSignOutActive = onSignOut,
+                modifier = Modifier.widthIn(max = 860.dp)
+            )
+        }
+
         item(key = "profile_account_settings") {
-            ProfileSectionCard(
-                icon = Icons.Default.Settings,
-                title = "Account Settings",
+            ProfileCardSurface(
+                palette = palette,
                 modifier = Modifier
                     .widthIn(max = 860.dp)
                     .testTag("veyra_profile_settings_card")
             ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Default.Security, contentDescription = null, tint = palette.primary, modifier = Modifier.size(20.dp))
+                    Text(
+                        text = "Account Security & Preferences",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.textPrimary
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -300,12 +237,12 @@ fun VeyraProfileTab(
                         Text(
                             text = "Save Local Search History",
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = palette.textPrimary
                         )
                         Text(
                             text = "Stores recent queries on-device for faster suggestions.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = palette.textSecondary
                         )
                     }
                     Switch(
@@ -313,7 +250,7 @@ fun VeyraProfileTab(
                         onCheckedChange = onToggleSaveSearchHistory
                     )
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                HorizontalDivider(color = palette.border)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -323,22 +260,27 @@ fun VeyraProfileTab(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(
-                        text = "Browser Theme, Privacy & Preferences",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.Settings, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = "Browser Theme, Privacy & Preferences",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.textPrimary
+                        )
+                    }
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                         contentDescription = "Open settings",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = palette.textSecondary,
                         modifier = Modifier.size(18.dp)
                     )
                 }
             }
         }
 
-        // 3. Search History & Saved Searches
         item(key = "profile_history_and_saved") {
             Column(
                 modifier = Modifier
@@ -346,29 +288,36 @@ fun VeyraProfileTab(
                     .widthIn(max = 860.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                ProfileSectionCard(
-                    icon = Icons.Default.History,
-                    title = "Search History",
-                    trailingAction = if (uiState.recentSearches.isNotEmpty()) {
-                        {
-                            TextButton(
-                                onClick = onClearRecentSearches,
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                            ) {
+                ProfileCardSurface(
+                    palette = palette,
+                    modifier = Modifier.testTag("veyra_profile_history_card")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.History, contentDescription = null, tint = palette.primary, modifier = Modifier.size(20.dp))
+                            Text(
+                                text = "Search History",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.textPrimary
+                            )
+                        }
+                        if (uiState.recentSearches.isNotEmpty()) {
+                            TextButton(onClick = onClearRecentSearches, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
                                 Icon(Icons.Default.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.size(4.dp))
                                 Text("Clear")
                             }
                         }
-                    } else null,
-                    modifier = Modifier.testTag("veyra_profile_history_card")
-                ) {
+                    }
                     if (uiState.recentSearches.isEmpty()) {
-                        Text(
-                            text = "No recent searches recorded yet.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Text("No recent searches recorded yet.", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
                     } else {
                         uiState.recentSearches.take(8).forEach { query ->
                             Row(
@@ -379,40 +328,32 @@ fun VeyraProfileTab(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text(
-                                    text = query,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                IconButton(
-                                    onClick = { onRemoveRecentSearch(query) },
-                                    modifier = Modifier.size(48.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = "Remove search history item",
-                                        modifier = Modifier.size(17.dp)
-                                    )
+                                Text(query, style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                IconButton(onClick = { onRemoveRecentSearch(query) }, modifier = Modifier.size(48.dp)) {
+                                    Icon(Icons.Default.Close, contentDescription = "Remove search history item", modifier = Modifier.size(17.dp))
                                 }
                             }
                         }
                     }
                 }
 
-                ProfileSectionCard(
-                    icon = Icons.Default.Bookmark,
-                    title = "Saved Searches",
+                ProfileCardSurface(
+                    palette = palette,
                     modifier = Modifier.testTag("veyra_profile_saved_searches_card")
                 ) {
-                    if (uiState.savedSearches.isEmpty()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.Bookmark, contentDescription = null, tint = palette.primary, modifier = Modifier.size(20.dp))
                         Text(
-                            text = "Bookmark any query in the Search tab to keep it here.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = "Saved Searches",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.textPrimary
                         )
+                    }
+                    if (uiState.savedSearches.isEmpty()) {
+                        Text("Bookmark any query in the Search tab to keep it here.", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
                     } else {
                         uiState.savedSearches.forEach { entry ->
                             Row(
@@ -424,28 +365,11 @@ fun VeyraProfileTab(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = entry.query,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = entry.category.label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
+                                    Text(entry.query, style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(entry.category.label, style = MaterialTheme.typography.labelSmall, color = palette.primary)
                                 }
-                                IconButton(
-                                    onClick = { onRemoveSavedSearch(entry.id) },
-                                    modifier = Modifier.size(48.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = "Remove saved search",
-                                        modifier = Modifier.size(17.dp)
-                                    )
+                                IconButton(onClick = { onRemoveSavedSearch(entry.id) }, modifier = Modifier.size(48.dp)) {
+                                    Icon(Icons.Default.Close, contentDescription = "Remove saved search", modifier = Modifier.size(17.dp))
                                 }
                             }
                         }
@@ -454,34 +378,91 @@ fun VeyraProfileTab(
             }
         }
 
-        // 4. Webmaster Account Access
-        item(key = "profile_webmaster_access") {
-            ProfileSectionCard(
-                icon = Icons.Default.Public,
-                title = "Webmaster Account Access",
+        // ==================== DEVELOPER CENTER ====================
+        item(key = "group_developer") {
+            ProfileGroupLabel(
+                palette = palette,
+                text = "DEVELOPER • SERVICES & INTEGRATIONS",
+                modifier = Modifier.widthIn(max = 860.dp)
+            )
+        }
+
+        item(key = "profile_developer_center") {
+            ProfileCardSurface(
+                palette = palette,
                 modifier = Modifier
                     .widthIn(max = 860.dp)
                     .testTag("veyra_profile_webmaster_access_card")
             ) {
-                Text(
-                    text = if (authSessionState is AuthSessionState.Authenticated) {
-                        "Your account is linked with Cloud Firestore Webmaster Console for domain ownership verification and sitemap management."
-                    } else {
-                        "Sign in above to manage verified domains, sitemaps, and crawl requests."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedButton(
-                    onClick = onOpenWebmaster,
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("Open Webmaster Console")
+                    Icon(Icons.Default.Code, contentDescription = null, tint = palette.primary, modifier = Modifier.size(20.dp))
+                    Column {
+                        Text(
+                            text = "Developer Center",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.textPrimary
+                        )
+                        Text(
+                            text = "Manage your VEYRA developer services and integrations.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary
+                        )
+                    }
+                }
+
+                accountAdmin.services.filter { it.available }.forEach { service ->
+                    when (service.launchTarget) {
+                        "WEBMASTER" -> DeveloperServiceCard(
+                            palette = palette,
+                            service = service,
+                            statusDetail = if (isSignedIn) {
+                                "Connected: ${authedUser.email} • Properties: ${uiState.submittedSites.size} • Verified: ${uiState.submittedSites.count { it.isVerified }}"
+                            } else {
+                                "Sign in to manage verified properties, indexing, and sitemaps."
+                            },
+                            primaryButtonLabel = "OPEN WEBMASTER",
+                            onPrimaryClick = onOpenWebmaster
+                        )
+
+                        "SEARCH_API" -> DeveloperServiceCard(
+                            palette = palette,
+                            service = service,
+                            statusDetail = "Active API Keys: ${uiState.developerGateway.usageSummary.activeKeysCount} • Total Requests: ${uiState.developerGateway.usageSummary.totalRequests}",
+                            primaryButtonLabel = "Manage API Keys",
+                            onPrimaryClick = {
+                                scope.launch { listState.animateScrollToItem(index = devPortalIndex) }
+                            },
+                            secondaryActions = listOf(
+                                "API Documentation" to onToggleDeveloperDocs,
+                                "Refresh Usage" to onRefreshDeveloperPortal
+                            )
+                        )
+
+                        else -> DeveloperServiceCard(
+                            palette = palette,
+                            service = service,
+                            statusDetail = "Service status: ${service.status}"
+                        )
+                    }
                 }
             }
         }
 
-        // 5. Developer Portal Access & API Key Management
+        item(key = "profile_developer_account") {
+            DeveloperAccountCard(
+                palette = palette,
+                isAuthenticated = isSignedIn,
+                isMutating = accountAdmin.isMutating,
+                developerAccount = accountAdmin.developerAccount,
+                defaultName = authedUser?.displayName.orEmpty(),
+                onCreateDeveloperAccount = onCreateDeveloperAccount,
+                modifier = Modifier.widthIn(max = 860.dp)
+            )
+        }
+
         item(key = "profile_developer_portal") {
             DeveloperPortalCard(
                 apiKeyLabelInput = apiKeyLabelInput,
@@ -489,9 +470,7 @@ fun VeyraProfileTab(
                 isAuthenticated = isSignedIn,
                 gatewayState = uiState.developerGateway,
                 notice = uiState.developerPortalNotice,
-                onCreateApiKey = { label ->
-                    onRequestApiKey(label)
-                },
+                onCreateApiKey = { label -> onRequestApiKey(label) },
                 onRefresh = onRefreshDeveloperPortal,
                 onRevokeKey = onRevokeApiKey,
                 onRegenerateKey = onRegenerateApiKey,
@@ -502,51 +481,41 @@ fun VeyraProfileTab(
                 modifier = Modifier.widthIn(max = 860.dp)
             )
         }
-    }
-}
 
-@Composable
-private fun ProfileSectionCard(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    title: String,
-    trailingAction: (@Composable () -> Unit)? = null,
-    modifier: Modifier = Modifier,
-    content: @Composable () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                trailingAction?.invoke()
+        // ==================== ADMINISTRATION (strictly server-verified) ====================
+        if (serverAccount != null && serverAccount.canAccessAdmin) {
+            item(key = "group_admin") {
+                ProfileGroupLabel(
+                    palette = palette,
+                    text = "ADMINISTRATION • VERIFIED ACCESS",
+                    modifier = Modifier.widthIn(max = 860.dp)
+                )
             }
-            content()
+            item(key = "profile_admin_control_center") {
+                AdminDashboard(
+                    palette = palette,
+                    accountInfo = serverAccount,
+                    state = accountAdmin,
+                    onRefreshDashboard = onLoadAdminDashboard,
+                    onLoadUsers = onLoadAdminUsers,
+                    onSetUserStatus = onSetAdminUserStatus,
+                    onLoadDevelopers = onLoadAdminDevelopers,
+                    onSetDeveloperStatus = onSetAdminDeveloperStatus,
+                    onLoadApiKeys = onLoadAdminApiKeys,
+                    onRevokeApiKey = onRevokeAdminApiKey,
+                    onLoadAuditLogs = onLoadAdminAuditLogs,
+                    modifier = Modifier.widthIn(max = 860.dp)
+                )
+            }
+        }
+
+        item(key = "profile_brand_footer") {
+            Text(
+                text = "VEYRA • A PRODUCT BY AURA COMMUNITY ACT",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary,
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
         }
     }
 }

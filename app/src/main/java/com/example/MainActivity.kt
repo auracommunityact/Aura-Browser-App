@@ -124,6 +124,7 @@ import com.example.BuildConfig
 import com.example.search.SearchEngineType
 import com.example.search.SearchManager
 import com.example.search.SearchResolutionResult
+import com.example.veyrasearch.data.AccountAdminClient
 import com.example.veyrasearch.data.DeveloperGatewayClient
 import com.example.veyrasearch.data.FirestoreWebmasterRepository
 import com.example.veyrasearch.data.HttpVeyraSearchApiClient
@@ -538,6 +539,7 @@ private fun VeyraBrowserApp(
                     onClearRecentSearches = { viewModel.clearRecentSearches() },
                     isOnlineCheck = { SearchManager.isNetworkAvailable(context.applicationContext) },
                     developerGatewayClient = DeveloperGatewayClient(baseUrl = workerBaseUrl),
+                    accountAdminClient = AccountAdminClient(baseUrl = workerBaseUrl),
                     idTokenProvider = {
                         runCatching {
                             FirebaseAuth.getInstance().currentUser?.getIdToken(false)?.await()?.token

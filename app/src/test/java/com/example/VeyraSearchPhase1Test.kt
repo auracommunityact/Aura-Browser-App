@@ -348,7 +348,7 @@ class VeyraSearchPhase1Test {
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("Aarav Verma").assertIsDisplayed()
+        composeRule.onAllNodesWithText("Aarav Verma").onFirst().assertIsDisplayed()
         composeRule.onNodeWithText("Sign Out").assertIsDisplayed()
         composeRule.onNodeWithTag("veyra_search_profile_tab")
             .performScrollToNode(hasTestTag("veyra_profile_developer_portal_card"))

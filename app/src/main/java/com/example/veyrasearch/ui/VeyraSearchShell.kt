@@ -132,6 +132,16 @@ fun VeyraSearchShellScreen(
     onRegenerateApiKey: (String) -> Unit = {},
     onDismissNewApiKeySecret: () -> Unit = {},
     onToggleDeveloperDocs: () -> Unit = {},
+    onCreateDeveloperAccount: (String) -> Unit = {},
+    onLoadAdminDashboard: () -> Unit = {},
+    onLoadAdminUsers: (String) -> Unit = {},
+    onSetAdminUserStatus: (String, String) -> Unit = { _, _ -> },
+    onLoadAdminDevelopers: (String) -> Unit = {},
+    onSetAdminDeveloperStatus: (String, String) -> Unit = { _, _ -> },
+    onLoadAdminApiKeys: () -> Unit = {},
+    onRevokeAdminApiKey: (String) -> Unit = {},
+    onLoadAdminAuditLogs: () -> Unit = {},
+    onDismissAccountAdminNotice: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val handleTabSelection: (VeyraSearchTab) -> Unit = { tab ->
@@ -284,7 +294,17 @@ fun VeyraSearchShellScreen(
                             onRegenerateApiKey = onRegenerateApiKey,
                             onDismissNewApiKeySecret = onDismissNewApiKeySecret,
                             onToggleDeveloperDocs = onToggleDeveloperDocs,
-                            onCopyText = onCopyText
+                            onCopyText = onCopyText,
+                            onCreateDeveloperAccount = onCreateDeveloperAccount,
+                            onLoadAdminDashboard = onLoadAdminDashboard,
+                            onLoadAdminUsers = onLoadAdminUsers,
+                            onSetAdminUserStatus = onSetAdminUserStatus,
+                            onLoadAdminDevelopers = onLoadAdminDevelopers,
+                            onSetAdminDeveloperStatus = onSetAdminDeveloperStatus,
+                            onLoadAdminApiKeys = onLoadAdminApiKeys,
+                            onRevokeAdminApiKey = onRevokeAdminApiKey,
+                            onLoadAdminAuditLogs = onLoadAdminAuditLogs,
+                            onDismissAccountAdminNotice = onDismissAccountAdminNotice
                         )
                     }
                 }

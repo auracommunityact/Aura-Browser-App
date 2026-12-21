@@ -38,7 +38,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
@@ -358,39 +357,6 @@ fun HomeScreen(
                 }
 
                 Spacer(modifier = Modifier.weight(1f))
-
-                IconButton(
-                    onClick = onOpenAccount,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("home_account_button")
-                ) {
-                    if (!accountInitials.isNullOrBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(VeyraChromeBlue),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = accountInitials.take(2).uppercase(),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 11.sp
-                                ),
-                                color = androidx.compose.ui.graphics.Color.White
-                            )
-                        }
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.AccountCircle,
-                            contentDescription = stringResource(R.string.account_desc),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-                }
 
                 VeyraTabCountButton(
                     tabCount = tabCount,

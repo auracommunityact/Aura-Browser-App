@@ -302,5 +302,23 @@ service cloud.firestore {
     match /developer_api_logs/{logId} {
       allow read, write: if false;
     }
+
+    // Server-only VEYRA Account Roles, Developer Accounts, Service Registry & Admin Audit Logs.
+    // All reads/writes go strictly through the authenticated Cloudflare Worker with server-side RBAC.
+    match /veyra_accounts/{uid} {
+      allow read, write: if false;
+    }
+
+    match /developer_accounts/{developerId} {
+      allow read, write: if false;
+    }
+
+    match /veyra_services/{serviceId} {
+      allow read, write: if false;
+    }
+
+    match /admin_audit_logs/{logId} {
+      allow read, write: if false;
+    }
   }
 }

@@ -27,6 +27,20 @@ import {
   handleRegenerateDeveloperKey,
   handleRevokeDeveloperKey,
 } from "./developer-gateway.js";
+import {
+  handleAdminDashboard,
+  handleAdminListApiKeys,
+  handleAdminListAuditLogs,
+  handleAdminListDevelopers,
+  handleAdminListUsers,
+  handleAdminRevokeApiKey,
+  handleAdminSetDeveloperStatus,
+  handleAdminSetUserStatus,
+  handleCreateDeveloperAccount,
+  handleGetDeveloperAccount,
+  handleGetMyAccount,
+  handleListRegisteredServices,
+} from "./account-admin-gateway.js";
 
 const FIREBASE_JWKS_URL =
   "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
@@ -3144,6 +3158,52 @@ export default {
       }
       if (method === "GET" && path === "/v1/developer/search/suggest") {
         return await handleDeveloperSuggest(request, env, devDeps);
+      }
+
+      // ==================== VEYRA Account, Developer Account & Admin RBAC Routes ====================
+      const accountDeps = {
+        getDb: (runtimeEnv) => createFirestoreRestClient(runtimeEnv),
+        verifyFirebaseIdToken,
+        sha256Hex,
+      };
+      if (method === "GET" && path === "/v1/account/me") {
+        return await handleGetMyAccount(request, env, accountDeps);
+      }
+      if (method === "GET" && path === "/v1/developer/account") {
+        return await handleGetDeveloperAccount(request, env, accountDeps);
+      }
+      if (method === "POST" && path === "/v1/developer/account") {
+        return await handleCreateDeveloperAccount(request, env, accountDeps);
+      }
+      if (method === "GET" && path === "/v1/developer/services") {
+        return await handleListRegisteredServices(request, env, accountDeps);
+      }
+      if (method === "GET" && path === "/v1/admin/dashboard") {
+        return await handleAdminDashboard(request, env, accountDeps);
+      }
+      if (method === "GET" && path === "/v1/admin/users") {
+        return await handleAdminListUsers(request, env, accountDeps);
+      }
+      const adminUserStatusMatch = /^\/v1\/admin\/users\/([a-zA-Z0-9_-]{3,128})\/status$/.exec(path);
+      if (method === "POST" && adminUserStatusMatch) {
+        return await handleAdminSetUserStatus(request, env, adminUserStatusMatch[1], accountDeps);
+      }
+      if (method === "GET" && path === "/v1/admin/developers") {
+        return await handleAdminListDevelopers(request, env, accountDeps);
+      }
+      const adminDevStatusMatch = /^\/v1\/admin\/developers\/([a-zA-Z0-9_-]{3,128})\/status$/.exec(path);
+      if (method === "POST" && adminDevStatusMatch) {
+        return await handleAdminSetDeveloperStatus(request, env, adminDevStatusMatch[1], accountDeps);
+      }
+      if (method === "GET" && path === "/v1/admin/api-keys") {
+        return await handleAdminListApiKeys(request, env, accountDeps);
+      }
+      const adminRevokeKeyMatch = /^\/v1\/admin\/api-keys\/([a-zA-Z0-9_-]{3,64})\/revoke$/.exec(path);
+      if (method === "POST" && adminRevokeKeyMatch) {
+        return await handleAdminRevokeApiKey(request, env, adminRevokeKeyMatch[1], accountDeps);
+      }
+      if (method === "GET" && path === "/v1/admin/audit-logs") {
+        return await handleAdminListAuditLogs(request, env, accountDeps);
       }
 
       return jsonResponse({ error: "Not found" }, 404);

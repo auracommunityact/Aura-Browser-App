@@ -47,6 +47,7 @@ fun VeyraSearchDestinationHost(
     LaunchedEffect(uiState.activeTab, signedInUser?.uid) {
         if (uiState.activeTab == VeyraSearchTab.PROFILE) {
             veyraSearchViewModel.loadDeveloperPortal(force = true)
+            veyraSearchViewModel.loadAccountAndAdmin(force = true)
         } else if (uiState.activeTab == VeyraSearchTab.HOME || uiState.activeTab == VeyraSearchTab.SEARCH) {
             veyraSearchViewModel.syncIndexIfNeeded(force = false)
             while (true) {
@@ -172,6 +173,16 @@ fun VeyraSearchDestinationHost(
         onRunCrawler = veyraSearchViewModel::runCrawlerForSelectedSite,
         onRetryFailedJobs = veyraSearchViewModel::retryFailedJobsForSelectedSite,
         onRefreshIndexStatus = veyraSearchViewModel::refreshIndexStats,
-        onRefreshSearch = veyraSearchViewModel::refreshCurrentSearch
+        onRefreshSearch = veyraSearchViewModel::refreshCurrentSearch,
+        onCreateDeveloperAccount = veyraSearchViewModel::createDeveloperAccount,
+        onLoadAdminDashboard = veyraSearchViewModel::loadAdminDashboard,
+        onLoadAdminUsers = veyraSearchViewModel::loadAdminUsers,
+        onSetAdminUserStatus = veyraSearchViewModel::setAdminUserStatus,
+        onLoadAdminDevelopers = veyraSearchViewModel::loadAdminDevelopers,
+        onSetAdminDeveloperStatus = veyraSearchViewModel::setAdminDeveloperStatus,
+        onLoadAdminApiKeys = veyraSearchViewModel::loadAdminApiKeys,
+        onRevokeAdminApiKey = veyraSearchViewModel::revokeAdminApiKey,
+        onLoadAdminAuditLogs = veyraSearchViewModel::loadAdminAuditLogs,
+        onDismissAccountAdminNotice = veyraSearchViewModel::dismissAccountAdminNotice
     )
 }

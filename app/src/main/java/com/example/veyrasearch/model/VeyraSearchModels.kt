@@ -353,7 +353,9 @@ data class VeyraSearchUiState(
     val removalFormError: String? = null,
     // Developer portal / API key section notice
     val developerPortalNotice: String? = null,
-    val developerGateway: DeveloperGatewayUiState = DeveloperGatewayUiState()
+    val developerGateway: DeveloperGatewayUiState = DeveloperGatewayUiState(),
+    // Account, Developer Account, Service Registry & Admin RBAC state
+    val accountAdmin: AccountAdminUiState = AccountAdminUiState()
 )
 
 @Immutable
