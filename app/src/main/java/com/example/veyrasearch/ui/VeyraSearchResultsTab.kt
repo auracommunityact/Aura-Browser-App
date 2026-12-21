@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
@@ -77,6 +78,7 @@ fun VeyraSearchResultsTab(
     onToggleSaveSearch: () -> Unit,
     onOpenUrlInBrowser: (String) -> Unit,
     onOpenWebmaster: () -> Unit,
+    onRefreshSearch: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val cleanQuery = uiState.searchQuery.trim()
@@ -416,6 +418,39 @@ fun VeyraSearchResultsTab(
             }
 
             is VeyraSearchResultState.Success -> {
+                item(key = "search_results_summary") {
+                    val resultNoun = if (state.totalResults == 1) "result" else "results"
+                    val indexSuffix = uiState.searchIndexStats?.let { " • ${it.indexedPagesCount} pages indexed" }.orEmpty()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 820.dp)
+                            .testTag("veyra_search_results_summary"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${state.totalResults} indexed $resultNoun for \"${state.query}\"$indexSuffix",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = onRefreshSearch,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("veyra_search_refresh_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Refresh live search results",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
                 when (state.category) {
                     VeyraSearchCategory.WEB -> {
                         items(state.webResults, key = { it.id }) { item ->
@@ -461,16 +496,14 @@ fun VeyraSearchResultsTab(
             }
         }
 
-        // 5. Pagination Interface
-        if (cleanQuery.isNotEmpty()) {
+        // 5. Pagination Interface (shown when live results are displayed)
+        val successState = uiState.resultsState as? VeyraSearchResultState.Success
+        if (cleanQuery.isNotEmpty() && successState != null) {
             item(key = "search_pagination") {
-                val successState = uiState.resultsState as? VeyraSearchResultState.Success
-                val totalPages = successState?.totalPages ?: 1
-                val hasNext = successState?.hasNextPage ?: false
                 SearchPaginationBar(
-                    currentPage = uiState.currentPage,
-                    totalPages = totalPages,
-                    hasNextPage = hasNext,
+                    currentPage = successState.page,
+                    totalPages = successState.totalPages,
+                    hasNextPage = successState.hasNextPage,
                     onSelectPage = onSelectPage,
                     modifier = Modifier.widthIn(max = 820.dp)
                 )
@@ -499,6 +532,7 @@ private fun WebResultCard(
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -513,8 +547,18 @@ private fun WebResultCard(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
+                val dateLabel = result.lastCrawledAt?.take(10)
+                if (!dateLabel.isNullOrBlank()) {
+                    Text(
+                        text = dateLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
             }
             Text(
                 text = result.title,
@@ -530,9 +574,30 @@ private fun WebResultCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            if (result.snippet.isNotBlank()) {
+            val cleanDesc = result.description.trim()
+            val cleanSnippet = result.snippet.trim()
+            val hasDistinctSnippet = cleanSnippet.isNotBlank() &&
+                !cleanSnippet.equals(cleanDesc, ignoreCase = true)
+            if (cleanDesc.isNotBlank()) {
                 Text(
-                    text = result.snippet,
+                    text = cleanDesc,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (hasDistinctSnippet) {
+                Text(
+                    text = cleanSnippet,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            } else if (cleanDesc.isBlank() && cleanSnippet.isNotBlank()) {
+                Text(
+                    text = cleanSnippet,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 3,

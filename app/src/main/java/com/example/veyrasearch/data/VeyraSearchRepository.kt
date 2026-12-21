@@ -27,6 +27,7 @@ sealed interface VeyraSearchApiResponse {
         val webResults: List<VeyraWebResult> = emptyList(),
         val imageResults: List<VeyraImageResult> = emptyList(),
         val newsResults: List<VeyraNewsResult> = emptyList(),
+        val totalResults: Int = 0,
         val page: Int = 1,
         val totalPages: Int = 1,
         val hasNextPage: Boolean = false
@@ -109,6 +110,7 @@ class HttpVeyraSearchApiClient(
                 .appendQueryParameter("q", cleanQuery)
                 .appendQueryParameter("category", category.name.lowercase(Locale.ROOT))
                 .appendQueryParameter("page", page.coerceAtLeast(1).toString())
+                .appendQueryParameter("limit", DEFAULT_PAGE_SIZE.toString())
                 .appendQueryParameter("safe", filters.safeSearch.name.lowercase(Locale.ROOT))
                 .appendQueryParameter("time", filters.timeRange.name.lowercase(Locale.ROOT))
                 .appendQueryParameter("sort", filters.sortOrder.name.lowercase(Locale.ROOT))
@@ -124,18 +126,26 @@ class HttpVeyraSearchApiClient(
         val request = Request.Builder()
             .url(endpointUri)
             .header("Accept", "application/json")
+            .header("Cache-Control", "no-cache")
             .header("User-Agent", "VEYRA-Search-Client/1.0")
             .get()
             .build()
 
         runCatching {
             httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    return@use VeyraSearchApiResponse.Error("VEYRA Search API returned HTTP ${response.code}.")
-                }
                 val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val serverError = runCatching {
+                        JSONObject(body).optString("error").trim()
+                    }.getOrNull()?.takeIf { it.isNotEmpty() }
+                    return@use VeyraSearchApiResponse.Error(
+                        serverError ?: "VEYRA Search API returned HTTP ${response.code}."
+                    )
+                }
                 if (body.isBlank()) return@use VeyraSearchApiResponse.Empty
-                parseApiPayload(JSONObject(body), category, page)
+                val json = runCatching { JSONObject(body) }.getOrNull()
+                    ?: return@use VeyraSearchApiResponse.Error("Malformed response from VEYRA Search API.")
+                parseApiPayload(json, category, page)
             }
         }.getOrElse { err ->
             VeyraSearchApiResponse.Error("Could not reach VEYRA Search API: ${err.message ?: err.javaClass.simpleName}")
@@ -161,6 +171,7 @@ class HttpVeyraSearchApiClient(
         val request = Request.Builder()
             .url(endpointUri)
             .header("Accept", "application/json")
+            .header("Cache-Control", "no-cache")
             .header("User-Agent", "VEYRA-Search-Client/1.0")
             .get()
             .build()
@@ -196,6 +207,7 @@ class HttpVeyraSearchApiClient(
         val request = Request.Builder()
             .url(endpointUri)
             .header("Accept", "application/json")
+            .header("Cache-Control", "no-cache")
             .header("User-Agent", "VEYRA-Search-Client/1.0")
             .get()
             .build()
@@ -229,28 +241,45 @@ class HttpVeyraSearchApiClient(
         val totalPages = json.optInt("totalPages", 1).coerceAtLeast(1)
         val hasNextPage = json.optBoolean("hasNextPage", page < totalPages)
         val arr = json.optJSONArray("results") ?: json.optJSONArray("items") ?: JSONArray()
+        val totalResults = json.optInt("totalResults", arr.length()).coerceAtLeast(0)
 
         return when (category) {
             VeyraSearchCategory.WEB -> {
+                val seenCanonicalKeys = HashSet<String>()
                 val list = buildList {
                     for (i in 0 until arr.length()) {
                         val obj = arr.optJSONObject(i) ?: continue
                         val url = obj.optString("url").trim()
                             .takeIf { UrlSecurityValidator.isSafeUrl(it, allowLocalhostForTesting) }
                             ?: continue
+                        val canonicalUrl = obj.optString("canonicalUrl").trim()
+                            .takeIf { it.isNotEmpty() }
+                        val dedupeKey = normalizeDedupeKey(canonicalUrl ?: url)
+                        if (!seenCanonicalKeys.add(dedupeKey)) continue
                         val title = obj.optString("title").trim().ifBlank { url }
                         val domain = obj.optString("domain").trim()
                             .ifBlank { Uri.parse(url).host?.removePrefix("www.").orEmpty() }
+                        val description = obj.optString("description").trim()
+                        val snippet = obj.optString("snippet").trim()
+                            .ifBlank { description }
+                        val lastCrawledAt = obj.optString("lastCrawledAt")
+                            .takeIf { it.isNotBlank() && it != "null" }
+                        val publishedAt = obj.optString("publishedAt")
+                            .takeIf { it.isNotBlank() && it != "null" }
+                            ?: lastCrawledAt
                         add(
                             VeyraWebResult(
                                 id = obj.optString("id").ifBlank { "web_$i" },
                                 title = title,
                                 url = url,
                                 displayDomain = domain,
-                                snippet = obj.optString("snippet").trim()
-                                    .ifBlank { obj.optString("description").trim() },
-                                publishedAt = obj.optString("publishedAt").takeIf { it.isNotBlank() },
-                                faviconUrl = obj.optString("faviconUrl").takeIf { it.isNotBlank() }
+                                snippet = snippet,
+                                description = description,
+                                canonicalUrl = canonicalUrl,
+                                lastCrawledAt = lastCrawledAt,
+                                score = obj.optInt("score", 0),
+                                publishedAt = publishedAt,
+                                faviconUrl = obj.optString("faviconUrl").takeIf { it.isNotBlank() && it != "null" }
                             )
                         )
                     }
@@ -258,6 +287,7 @@ class HttpVeyraSearchApiClient(
                 if (list.isEmpty()) VeyraSearchApiResponse.Empty
                 else VeyraSearchApiResponse.Success(
                     webResults = list,
+                    totalResults = totalResults.coerceAtLeast(list.size),
                     page = page,
                     totalPages = totalPages,
                     hasNextPage = hasNextPage
@@ -291,6 +321,7 @@ class HttpVeyraSearchApiClient(
                 if (list.isEmpty()) VeyraSearchApiResponse.Empty
                 else VeyraSearchApiResponse.Success(
                     imageResults = list,
+                    totalResults = totalResults.coerceAtLeast(list.size),
                     page = page,
                     totalPages = totalPages,
                     hasNextPage = hasNextPage
@@ -322,12 +353,26 @@ class HttpVeyraSearchApiClient(
                 if (list.isEmpty()) VeyraSearchApiResponse.Empty
                 else VeyraSearchApiResponse.Success(
                     newsResults = list,
+                    totalResults = totalResults.coerceAtLeast(list.size),
                     page = page,
                     totalPages = totalPages,
                     hasNextPage = hasNextPage
                 )
             }
         }
+    }
+
+    private fun normalizeDedupeKey(rawUrl: String): String {
+        val parsed = runCatching { Uri.parse(rawUrl.trim()) }.getOrNull() ?: return rawUrl.trim().lowercase(Locale.ROOT)
+        val scheme = parsed.scheme?.lowercase(Locale.ROOT).orEmpty()
+        val host = parsed.host?.lowercase(Locale.ROOT)?.removePrefix("www.").orEmpty()
+        val rawPath = parsed.encodedPath.orEmpty().trimEnd('/')
+        val query = parsed.encodedQuery?.takeIf { it.isNotEmpty() }?.let { "?$it" }.orEmpty()
+        return "$scheme://$host$rawPath$query"
+    }
+
+    companion object {
+        const val DEFAULT_PAGE_SIZE = 10
     }
 }
 

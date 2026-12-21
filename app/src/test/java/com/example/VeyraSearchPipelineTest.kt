@@ -103,4 +103,111 @@ class VeyraSearchPipelineTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun httpSearchClient_parsesMetadataDeduplicatesUrlsAndHandlesErrors() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val base = server.url("/").toString().trimEnd('/')
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody(
+                        """
+                        {
+                          "query": "privacy",
+                          "totalResults": 2,
+                          "page": 1,
+                          "totalPages": 1,
+                          "hasNextPage": false,
+                          "results": [
+                            {
+                              "id": "pg_1",
+                              "title": "Privacy & Security Architecture – VEYRA Browser",
+                              "url": "$base/privacy/",
+                              "canonicalUrl": "$base/privacy",
+                              "domain": "veyra.auracommunityact.me",
+                              "description": "Read VEYRA Browser privacy principles.",
+                              "snippet": "...strict privacy defaults and passkey security...",
+                              "score": 196,
+                              "lastCrawledAt": "2026-12-20T15:00:00.736Z"
+                            },
+                            {
+                              "id": "pg_1_dup",
+                              "title": "Duplicate Privacy Entry",
+                              "url": "$base/privacy",
+                              "canonicalUrl": "$base/privacy/",
+                              "domain": "veyra.auracommunityact.me",
+                              "description": "Duplicate should be filtered out.",
+                              "snippet": "Duplicate should be filtered out.",
+                              "score": 120,
+                              "lastCrawledAt": "2026-12-20T14:55:00.000Z"
+                            }
+                          ]
+                        }
+                        """.trimIndent()
+                    )
+            )
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(500)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"error":"Search index query failed."}""")
+            )
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setBody("not-json")
+            )
+
+            val client = HttpVeyraSearchApiClient(
+                baseUrl = server.url("/").toString(),
+                allowLocalhostForTesting = true
+            )
+
+            val successRes = client.search(
+                query = "privacy",
+                category = com.example.veyrasearch.model.VeyraSearchCategory.WEB,
+                filters = com.example.veyrasearch.model.VeyraSearchFilters(),
+                page = 1
+            )
+            val req = server.takeRequest()
+            assertEquals("10", req.requestUrl?.queryParameter("limit"))
+            assertEquals("no-cache", req.getHeader("Cache-Control"))
+            assertTrue(successRes is com.example.veyrasearch.data.VeyraSearchApiResponse.Success)
+            val ok = successRes as com.example.veyrasearch.data.VeyraSearchApiResponse.Success
+            assertEquals(1, ok.webResults.size)
+            assertEquals(2, ok.totalResults)
+            val first = ok.webResults.first()
+            assertEquals("Privacy & Security Architecture – VEYRA Browser", first.title)
+            assertEquals("Read VEYRA Browser privacy principles.", first.description)
+            assertEquals("...strict privacy defaults and passkey security...", first.snippet)
+            assertEquals("2026-12-20T15:00:00.736Z", first.lastCrawledAt)
+            assertEquals(196, first.score)
+
+            val errRes = client.search(
+                query = "privacy",
+                category = com.example.veyrasearch.model.VeyraSearchCategory.WEB,
+                filters = com.example.veyrasearch.model.VeyraSearchFilters(),
+                page = 1
+            )
+            assertTrue(errRes is com.example.veyrasearch.data.VeyraSearchApiResponse.Error)
+            assertEquals(
+                "Search index query failed.",
+                (errRes as com.example.veyrasearch.data.VeyraSearchApiResponse.Error).message
+            )
+
+            val badJsonRes = client.search(
+                query = "privacy",
+                category = com.example.veyrasearch.model.VeyraSearchCategory.WEB,
+                filters = com.example.veyrasearch.model.VeyraSearchFilters(),
+                page = 1
+            )
+            assertTrue(badJsonRes is com.example.veyrasearch.data.VeyraSearchApiResponse.Error)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

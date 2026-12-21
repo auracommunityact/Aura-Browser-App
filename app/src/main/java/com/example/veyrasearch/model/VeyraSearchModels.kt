@@ -48,6 +48,10 @@ data class VeyraWebResult(
     val url: String,
     val displayDomain: String,
     val snippet: String,
+    val description: String = "",
+    val canonicalUrl: String? = null,
+    val lastCrawledAt: String? = null,
+    val score: Int = 0,
     val publishedAt: String? = null,
     val faviconUrl: String? = null
 )
@@ -82,6 +86,7 @@ sealed interface VeyraSearchResultState {
         val webResults: List<VeyraWebResult> = emptyList(),
         val imageResults: List<VeyraImageResult> = emptyList(),
         val newsResults: List<VeyraNewsResult> = emptyList(),
+        val totalResults: Int = 0,
         val page: Int = 1,
         val totalPages: Int = 1,
         val hasNextPage: Boolean = false

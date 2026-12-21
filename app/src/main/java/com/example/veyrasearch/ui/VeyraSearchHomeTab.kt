@@ -118,6 +118,15 @@ fun VeyraSearchHomeTab(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                     )
                 }
+                uiState.searchIndexStats?.let { stats ->
+                    val label = if (stats.indexedPagesCount == 1) "page" else "pages"
+                    Text(
+                        text = "Live index: ${stats.indexedPagesCount} indexed $label",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("veyra_home_live_index_status")
+                    )
+                }
             }
         }
 
@@ -223,6 +232,41 @@ fun VeyraSearchHomeTab(
                             .testTag("veyra_search_home_suggestions")
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
+                            if (trimmedDraft.isNotEmpty() && uiState.searchSuggestions.isNotEmpty()) {
+                                uiState.searchSuggestions.forEachIndexed { idx, suggestion ->
+                                    if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .clickable { onSubmitSearch(suggestion, VeyraSearchCategory.WEB) }
+                                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Public,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = suggestion,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            text = "Indexed",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                            }
                             if (trimmedDraft.isNotEmpty()) {
                                 listOf(
                                     Triple("Search Web for \"$trimmedDraft\"", VeyraSearchCategory.WEB, Icons.Default.Search),

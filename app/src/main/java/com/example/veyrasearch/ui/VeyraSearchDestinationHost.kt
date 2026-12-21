@@ -4,9 +4,13 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.auth.AuthSessionState
 import com.example.auth.AuthViewModel
@@ -14,6 +18,7 @@ import com.example.navigation.AuraDestination
 import com.example.ui.BrowserViewModel
 import com.example.veyrasearch.model.VeyraSearchTab
 import com.example.veyrasearch.viewmodel.VeyraSearchViewModel
+import kotlinx.coroutines.delay
 
 @Composable
 fun VeyraSearchDestinationHost(
@@ -27,6 +32,7 @@ fun VeyraSearchDestinationHost(
     onSetReturnToVeyraSearchProfileAfterAuth: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val uiState by veyraSearchViewModel.uiState.collectAsStateWithLifecycle()
     val signedInUser = (authSessionState as? AuthSessionState.Authenticated)?.user
 
@@ -35,7 +41,27 @@ fun VeyraSearchDestinationHost(
     }
 
     LaunchedEffect(Unit) {
-        veyraSearchViewModel.refreshIndexStats()
+        veyraSearchViewModel.syncIndexIfNeeded(force = true)
+    }
+
+    LaunchedEffect(uiState.activeTab) {
+        if (uiState.activeTab == VeyraSearchTab.HOME || uiState.activeTab == VeyraSearchTab.SEARCH) {
+            veyraSearchViewModel.syncIndexIfNeeded(force = false)
+            while (true) {
+                delay(60_000L)
+                veyraSearchViewModel.syncIndexIfNeeded(force = false)
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                veyraSearchViewModel.syncIndexIfNeeded(force = false)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(destination.initialQuery) {
@@ -131,6 +157,7 @@ fun VeyraSearchDestinationHost(
         onSubmitRemovalRequest = veyraSearchViewModel::submitRemovalRequest,
         onRunCrawler = veyraSearchViewModel::runCrawlerForSelectedSite,
         onRetryFailedJobs = veyraSearchViewModel::retryFailedJobsForSelectedSite,
-        onRefreshIndexStatus = veyraSearchViewModel::refreshIndexStats
+        onRefreshIndexStatus = veyraSearchViewModel::refreshIndexStats,
+        onRefreshSearch = veyraSearchViewModel::refreshCurrentSearch
     )
 }

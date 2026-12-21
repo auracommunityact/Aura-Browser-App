@@ -118,6 +118,7 @@ fun VeyraSearchShellScreen(
     onRegenerateToken: () -> Unit = {},
     onRetryWebmasterSync: () -> Unit = {},
     onDismissWebmasterBanner: () -> Unit = {},
+    onRefreshSearch: () -> Unit = {},
     onUpdateRemovalTargetUrl: (String) -> Unit = {},
     onUpdateRemovalReason: (String) -> Unit = {},
     onSubmitRemovalRequest: () -> Unit = {},
@@ -207,7 +208,8 @@ fun VeyraSearchShellScreen(
                             onSelectPage = onSelectPage,
                             onToggleSaveSearch = { onToggleSaveSearch(uiState.searchQuery, uiState.activeCategory) },
                             onOpenUrlInBrowser = onOpenUrlInBrowser,
-                            onOpenWebmaster = { onSelectTab(VeyraSearchTab.WEBMASTER) }
+                            onOpenWebmaster = { onSelectTab(VeyraSearchTab.WEBMASTER) },
+                            onRefreshSearch = onRefreshSearch
                         )
 
                         VeyraSearchTab.WEBMASTER -> VeyraWebmasterTab(

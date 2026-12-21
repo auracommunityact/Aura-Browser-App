@@ -57,6 +57,8 @@ class VeyraSearchViewModel(
     private var activeSuggestJob: Job? = null
     private var activeWebmasterSyncJob: Job? = null
     private var boundUid: String? = null
+    private var lastIndexSyncEpochMs: Long = 0L
+    private var lastObservedIndexedSignature: String? = null
 
     fun syncExternalRecentSearches(searches: List<String>) {
         _uiState.update { current ->
@@ -157,7 +159,23 @@ class VeyraSearchViewModel(
                 cloudWebmasterRepository.observeIndexedPages(cleanUid)
                     .catch { err -> if (err is CancellationException) throw err }
                     .collect { list ->
+                        val signature = list
+                            .map { "${it.pageId}:${it.status}" }
+                            .sorted()
+                            .joinToString("|")
+                        val previousSignature = lastObservedIndexedSignature
+                        lastObservedIndexedSignature = signature
                         _uiState.update { it.copy(webmasterIndexedPages = list) }
+                        if (previousSignature != null && previousSignature != signature) {
+                            syncIndexIfNeeded(force = true)
+                            val current = _uiState.value
+                            if (current.activeTab == VeyraSearchTab.SEARCH &&
+                                current.searchQuery.trim().isNotEmpty() &&
+                                current.resultsState is VeyraSearchResultState.Success
+                            ) {
+                                refreshCurrentSearchSilently()
+                            }
+                        }
                     }
             }
             launch {
@@ -219,12 +237,17 @@ class VeyraSearchViewModel(
 
     fun updateHomeDraftQuery(value: String) {
         _uiState.update { it.copy(homeDraftQuery = value) }
+        scheduleLiveSuggestions(value, forHome = true)
     }
 
     fun updateSearchQuery(value: String) {
         _uiState.update { it.copy(searchQuery = value) }
+        scheduleLiveSuggestions(value, forHome = false)
+    }
+
+    private fun scheduleLiveSuggestions(rawValue: String, forHome: Boolean) {
         activeSuggestJob?.cancel()
-        val clean = value.trim()
+        val clean = rawValue.trim()
         if (clean.length < 2 || !searchApiClient.isConfigured) {
             _uiState.update { it.copy(searchSuggestions = emptyList()) }
             return
@@ -233,8 +256,82 @@ class VeyraSearchViewModel(
             kotlinx.coroutines.delay(220L)
             val list = runCatching { searchApiClient.suggest(clean) }.getOrDefault(emptyList())
             _uiState.update { current ->
-                if (current.searchQuery.trim() == clean) current.copy(searchSuggestions = list)
-                else current
+                val matches = if (forHome) {
+                    current.homeDraftQuery.trim() == clean
+                } else {
+                    current.searchQuery.trim() == clean
+                }
+                if (matches) current.copy(searchSuggestions = list) else current
+            }
+        }
+    }
+
+    fun syncIndexIfNeeded(force: Boolean = false, minIntervalMs: Long = 20_000L) {
+        if (!searchApiClient.isConfigured) return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastIndexSyncEpochMs < minIntervalMs) return
+        lastIndexSyncEpochMs = now
+        viewModelScope.launch {
+            val publicStats = runCatching { searchApiClient.fetchIndexStats() }.getOrNull()
+                ?: return@launch
+            val previousCount = _uiState.value.searchIndexStats?.indexedPagesCount
+            _uiState.update { it.copy(searchIndexStats = publicStats) }
+            val current = _uiState.value
+            if (previousCount != null &&
+                previousCount != publicStats.indexedPagesCount &&
+                current.activeTab == VeyraSearchTab.SEARCH &&
+                current.searchQuery.trim().isNotEmpty()
+            ) {
+                refreshCurrentSearchSilently()
+            }
+        }
+    }
+
+    fun refreshCurrentSearch() {
+        val current = _uiState.value
+        val clean = current.searchQuery.trim()
+        if (clean.isEmpty()) {
+            syncIndexIfNeeded(force = true)
+            return
+        }
+        submitSearch(clean, category = current.activeCategory, page = current.currentPage)
+        syncIndexIfNeeded(force = true)
+    }
+
+    private fun refreshCurrentSearchSilently() {
+        val snapshot = _uiState.value
+        val cleanQuery = snapshot.searchQuery.trim()
+        if (cleanQuery.isEmpty() || !searchApiClient.isConfigured) return
+        val category = snapshot.activeCategory
+        val filters = snapshot.filters
+        val page = snapshot.currentPage.coerceAtLeast(1)
+        viewModelScope.launch {
+            val res = runCatching { searchApiClient.search(cleanQuery, category, filters, page) }.getOrNull()
+                ?: return@launch
+            _uiState.update { current ->
+                if (current.searchQuery.trim() != cleanQuery || current.activeCategory != category) {
+                    return@update current
+                }
+                when (res) {
+                    is VeyraSearchApiResponse.Success -> current.copy(
+                        currentPage = res.page,
+                        resultsState = VeyraSearchResultState.Success(
+                            query = cleanQuery,
+                            category = category,
+                            webResults = res.webResults,
+                            imageResults = res.imageResults,
+                            newsResults = res.newsResults,
+                            totalResults = res.totalResults,
+                            page = res.page,
+                            totalPages = res.totalPages,
+                            hasNextPage = res.hasNextPage
+                        )
+                    )
+                    VeyraSearchApiResponse.Empty -> current.copy(
+                        resultsState = VeyraSearchResultState.Empty(cleanQuery, category)
+                    )
+                    else -> current
+                }
             }
         }
     }
@@ -395,6 +492,7 @@ class VeyraSearchViewModel(
                                 webResults = res.webResults,
                                 imageResults = res.imageResults,
                                 newsResults = res.newsResults,
+                                totalResults = res.totalResults,
                                 page = res.page,
                                 totalPages = res.totalPages,
                                 hasNextPage = res.hasNextPage

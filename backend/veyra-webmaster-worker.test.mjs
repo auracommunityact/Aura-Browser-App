@@ -1256,4 +1256,119 @@ test("New authenticated endpoints reject unauthorized callers with 401/403", asy
   );
 });
 
+test("handlePublicSearch extracts relevant body snippet, excludes deleted/removed docs, and honors sort/time/category", async () => {
+  const now = Date.now();
+  const olderIso = new Date(now - 14 * 24 * 60 * 60 * 1000).toISOString();
+  const recentIso = new Date(now - 60 * 60 * 1000).toISOString();
+  const db = createMemoryFirestore({
+    indexed_pages: {
+      pg_old: {
+        pageId: "pg_old",
+        title: "Privacy Architecture Guide",
+        url: "https://veyra.example/privacy/",
+        canonicalUrl: "https://veyra.example/privacy",
+        domain: "veyra.example",
+        description: "Overview of user-controlled permissions and safe browsing.",
+        snippet: "Overview of user-controlled permissions and safe browsing.",
+        bodyText: "VEYRA Browser enforces strict privacy defaults. Built-in GeckoView isolation and passkey encryption keep sessions protected across devices.",
+        status: "INDEXED",
+        robotsAllowed: true,
+        noindex: false,
+        lastCrawledAt: olderIso,
+      },
+      pg_new: {
+        pageId: "pg_new",
+        title: "Release Notes",
+        url: "https://veyra.example/releases/",
+        canonicalUrl: "https://veyra.example/releases",
+        domain: "veyra.example",
+        description: "Latest updates for Android users.",
+        snippet: "Latest updates for Android users.",
+        bodyText: "Updated privacy diagnostics and faster GeckoView rendering.",
+        status: "INDEXED",
+        robotsAllowed: true,
+        noindex: false,
+        lastCrawledAt: recentIso,
+      },
+      pg_deleted: {
+        pageId: "pg_deleted",
+        title: "Deleted Privacy Page",
+        url: "https://veyra.example/old-privacy/",
+        domain: "veyra.example",
+        description: "Should never appear.",
+        bodyText: "privacy geckoview",
+        status: "INDEXED",
+        deleted: true,
+        robotsAllowed: true,
+        noindex: false,
+        lastCrawledAt: recentIso,
+      },
+      pg_removed: {
+        pageId: "pg_removed",
+        title: "Removed Privacy Page",
+        url: "https://veyra.example/removed-privacy/",
+        domain: "veyra.example",
+        description: "Should never appear.",
+        bodyText: "privacy geckoview",
+        status: "REMOVED",
+        robotsAllowed: true,
+        noindex: false,
+        lastCrawledAt: recentIso,
+      },
+      pg_bad_scheme: {
+        pageId: "pg_bad_scheme",
+        title: "Invalid Scheme",
+        url: "javascript:alert(1)",
+        domain: "veyra.example",
+        description: "privacy",
+        bodyText: "privacy",
+        status: "INDEXED",
+        robotsAllowed: true,
+        noindex: false,
+        lastCrawledAt: recentIso,
+      },
+    },
+  });
+
+  // Body-only keyword ("geckoview") pulls matching excerpt into snippet while preserving meta description
+  const kwJson = await (await handlePublicSearch(
+    new Request("https://w/v1/search?q=geckoview&category=web&limit=10"),
+    {},
+    { firestore: db }
+  )).json();
+  assert.equal(kwJson.totalResults, 2);
+  assert.ok(kwJson.results.every((r) => r.id !== "pg_deleted" && r.id !== "pg_removed" && r.id !== "pg_bad_scheme"));
+  const privDoc = kwJson.results.find((r) => r.id === "pg_old");
+  assert.equal(privDoc.description, "Overview of user-controlled permissions and safe browsing.");
+  assert.ok(privDoc.snippet.toLowerCase().includes("geckoview"));
+
+  // sort=newest puts pg_new ahead of pg_old even if pg_old has a higher relevance score
+  const newestJson = await (await handlePublicSearch(
+    new Request("https://w/v1/search?q=privacy&sort=newest"),
+    {},
+    { firestore: db }
+  )).json();
+  assert.equal(newestJson.totalResults, 2);
+  assert.equal(newestJson.results[0].id, "pg_new");
+
+  // time=past_24_hours filters out the 14-day-old document
+  const timeJson = await (await handlePublicSearch(
+    new Request("https://w/v1/search?q=privacy&time=past_24_hours"),
+    {},
+    { firestore: db }
+  )).json();
+  assert.equal(timeJson.totalResults, 1);
+  assert.equal(timeJson.results[0].id, "pg_new");
+
+  // category=images returns empty honestly instead of leaking web documents
+  const imgJson = await (await handlePublicSearch(
+    new Request("https://w/v1/search?q=privacy&category=images"),
+    {},
+    { firestore: db }
+  )).json();
+  assert.equal(imgJson.totalResults, 0);
+  assert.equal(imgJson.results.length, 0);
+});
+
+
 

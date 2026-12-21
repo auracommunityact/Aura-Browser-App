@@ -1873,7 +1873,8 @@ function isEligibleSearchDoc(doc) {
   if (doc.status !== "INDEXED") return false;
   if (doc.noindex === true) return false;
   if (doc.robotsAllowed === false) return false;
-  if (!doc.url || typeof doc.url !== "string") return false;
+  if (doc.deleted === true || doc.removed === true || doc.isDeleted === true) return false;
+  if (!doc.url || typeof doc.url !== "string" || !/^https?:\/\//i.test(doc.url.trim())) return false;
   return true;
 }
 
@@ -2510,13 +2511,81 @@ function computeSearchRelevanceScore(doc, cleanQueryLower, queryTerms) {
   return score;
 }
 
+function buildRelevantSnippet(doc, queryTerms) {
+  const metaDescription = String(doc.description || doc.snippet || "").replace(/\s+/g, " ").trim();
+  const bodyText = String(doc.bodyText || "").replace(/\s+/g, " ").trim();
+  if (!bodyText || !Array.isArray(queryTerms) || queryTerms.length === 0) {
+    return metaDescription;
+  }
+
+  const descLower = metaDescription.toLowerCase();
+  const bodyLower = bodyText.toLowerCase();
+  const missingFromDesc = queryTerms.filter((t) => !descLower.includes(t));
+  const targetTerms = missingFromDesc.length > 0 ? missingFromDesc : queryTerms;
+
+  let bestIdx = -1;
+  for (const term of targetTerms) {
+    const idx = bodyLower.indexOf(term);
+    if (idx !== -1 && (bestIdx === -1 || idx < bestIdx)) {
+      bestIdx = idx;
+    }
+  }
+
+  if (bestIdx === -1 || (missingFromDesc.length === 0 && metaDescription.length >= 60)) {
+    return metaDescription;
+  }
+
+  const windowRadius = 90;
+  let start = Math.max(0, bestIdx - windowRadius);
+  let end = Math.min(bodyText.length, bestIdx + windowRadius + 40);
+  if (start > 0) {
+    const nextSpace = bodyText.indexOf(" ", start);
+    if (nextSpace !== -1 && nextSpace < bestIdx) start = nextSpace + 1;
+  }
+  if (end < bodyText.length) {
+    const prevSpace = bodyText.lastIndexOf(" ", end);
+    if (prevSpace > bestIdx) end = prevSpace;
+  }
+
+  const excerpt = bodyText.slice(start, end).trim();
+  if (!excerpt) return metaDescription;
+  const prefix = start > 0 ? "…" : "";
+  const suffix = end < bodyText.length ? "…" : "";
+  return `${prefix}${excerpt}${suffix}`;
+}
+
 export async function handlePublicSearch(request, env, { firestore = null, fetchImpl = fetch } = {}) {
   const url = new URL(request.url);
   const q = (url.searchParams.get("q")?.trim() || "").slice(0, 200);
+  const category = (url.searchParams.get("category")?.trim().toLowerCase() || "web");
+  const sort = (url.searchParams.get("sort")?.trim().toLowerCase() || "relevance");
+  const timeRange = (url.searchParams.get("time")?.trim().toLowerCase() || "any_time");
   const parsedPage = Number.parseInt(url.searchParams.get("page") || "1", 10);
   const page = Number.isFinite(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
   const parsedLimit = Number.parseInt(url.searchParams.get("limit") || "10", 10);
   const limit = Number.isFinite(parsedLimit) && parsedLimit >= 1 ? Math.min(20, parsedLimit) : 10;
+
+  if (category === "images" || category === "news") {
+    return jsonResponse({
+      query: q,
+      category,
+      totalResults: 0,
+      page: 1,
+      totalPages: 1,
+      hasNextPage: false,
+      results: [],
+    });
+  }
+
+  const nowMs = Date.now();
+  const minEpochMs =
+    timeRange === "past_24_hours"
+      ? nowMs - 24 * 60 * 60 * 1000
+      : timeRange === "past_week"
+      ? nowMs - 7 * 24 * 60 * 60 * 1000
+      : timeRange === "past_month"
+      ? nowMs - 30 * 24 * 60 * 60 * 1000
+      : 0;
 
   try {
     const db = firestore || createFirestoreRestClient(env, fetchImpl);
@@ -2529,6 +2598,10 @@ export async function handlePublicSearch(request, env, { firestore = null, fetch
     for (const raw of rawPages) {
       const doc = docToPlainObject(raw);
       if (!isEligibleSearchDoc(doc)) continue;
+      if (minEpochMs > 0) {
+        const docTime = toEpochMs(doc.lastCrawledAt || doc.updatedAt);
+        if (docTime > 0 && docTime < minEpochMs) continue;
+      }
       const score = computeSearchRelevanceScore(doc, cleanQueryLower, queryTerms);
       if (score <= 0) continue;
 
@@ -2544,6 +2617,10 @@ export async function handlePublicSearch(request, env, { firestore = null, fetch
     }
 
     const ranked = [...byCanonical.values()].sort((a, b) => {
+      if (sort === "newest") {
+        const timeDiff = toEpochMs(b.doc.lastCrawledAt || b.doc.updatedAt) - toEpochMs(a.doc.lastCrawledAt || a.doc.updatedAt);
+        if (timeDiff !== 0) return timeDiff;
+      }
       if (b.score !== a.score) return b.score - a.score;
       const timeDiff = toEpochMs(b.doc.lastCrawledAt || b.doc.updatedAt) - toEpochMs(a.doc.lastCrawledAt || a.doc.updatedAt);
       if (timeDiff !== 0) return timeDiff;
@@ -2561,12 +2638,14 @@ export async function handlePublicSearch(request, env, { firestore = null, fetch
           domain = new URL(doc.url).hostname.replace(/^www\./, "");
         } catch {}
       }
+      const description = String(doc.description || doc.snippet || "").trim();
+      const snippet = buildRelevantSnippet(doc, queryTerms);
       return {
         id: doc.pageId || doc.__docId || "",
         title: doc.title || "Untitled",
         url: doc.url,
-        description: doc.snippet || doc.description || "",
-        snippet: doc.snippet || doc.description || "",
+        description,
+        snippet,
         domain,
         canonicalUrl: canonicalKey,
         wordCount: typeof doc.wordCount === "number" ? doc.wordCount : 0,
