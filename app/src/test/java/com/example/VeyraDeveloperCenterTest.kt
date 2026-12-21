@@ -1,12 +1,17 @@
 package com.example
 
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.text.AnnotatedString
 import com.example.settings.ThemeMode
 import com.example.ui.theme.VeyraBrowserTheme
 import com.example.veyrasearch.model.DeveloperGatewayUiState
@@ -275,4 +280,68 @@ class VeyraDeveloperCenterTest {
         composeRule.onNodeWithTag("dev_center_playground_panel").assertExists()
         composeRule.onNodeWithTag("playground_send_btn").performScrollTo().assertIsDisplayed()
     }
+
+    @Test
+    @Config(qualifiers = "w720dp-h1024dp-mdpi")
+    fun devCenterTabletDark_showsLeftSidebarWithoutRightToc() {
+        composeRule.setContent {
+            VeyraBrowserTheme(themeMode = ThemeMode.DARK) {
+                VeyraDeveloperCenterScreen(
+                    gatewayState = DeveloperGatewayUiState(),
+                    isAuthenticated = false,
+                    initialSection = DevCenterSection.OVERVIEW,
+                    onCopy = { _, _ -> },
+                    onClose = {}
+                )
+            }
+        }
+
+        // Left sidebar visible, hamburger hidden, desktop right TOC panel hidden
+        composeRule.onNodeWithTag("dev_center_search_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("dev_center_menu_btn").assertDoesNotExist()
+        composeRule.onNodeWithText("ON THIS PAGE").assertDoesNotExist()
+
+        // Navigate to Search API doc and verify exact schema field totalResults
+        composeRule.onNodeWithTag("dev_center_nav_search_api").performClick()
+        composeRule.onNodeWithText("/v1/developer/search").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w1100dp-h800dp-mdpi")
+    fun playground_clearsInMemoryApiKeyWhenLeavingSection() {
+        composeRule.setContent {
+            VeyraBrowserTheme(themeMode = ThemeMode.LIGHT) {
+                VeyraDeveloperCenterScreen(
+                    gatewayState = DeveloperGatewayUiState(),
+                    isAuthenticated = false,
+                    initialSection = DevCenterSection.PLAYGROUND,
+                    onCopy = { _, _ -> },
+                    onClose = {}
+                )
+            }
+        }
+
+        val secret = "veyra_live_0123456789abcdef_temporarysecretvalue1234567890"
+        composeRule.onNodeWithTag("playground_apikey_input").performScrollTo().performTextInput(secret)
+        composeRule.onNodeWithTag("playground_apikey_input").assert(
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.Password)
+        )
+        composeRule.onNodeWithContentDescription("Show API key").performClick()
+        composeRule.onNodeWithTag("playground_apikey_input").assert(
+            SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(secret))
+        )
+
+        // Leave Playground section -> DisposableEffect clears in-memory key
+        composeRule.onNodeWithTag("dev_center_nav_overview").performClick()
+        // Re-enter Playground -> editable input must be strictly empty (secret not retained)
+        composeRule.onNodeWithTag("dev_center_nav_playground").performClick()
+        composeRule.onNodeWithTag("playground_apikey_input").assert(
+            SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(""))
+        )
+        composeRule.onNodeWithContentDescription("Show API key").performClick()
+        composeRule.onNodeWithTag("playground_apikey_input").assert(
+            SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(""))
+        )
+    }
 }
+

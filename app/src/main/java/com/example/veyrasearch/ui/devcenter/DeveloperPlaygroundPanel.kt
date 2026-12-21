@@ -83,16 +83,38 @@ fun DeveloperPlaygroundPanel(
         }
     }
 
-    val saveLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument(
-            if (responseState.isJson) "application/json" else "text/plain"
-        )
+    val saveJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
         if (uri != null) {
             val content = if (expandPrettyJson) responseState.bodyPretty else responseState.bodyCompact
             runCatching {
                 context.contentResolver.openOutputStream(uri)?.use { out ->
                     out.write((content ?: "").toByteArray(Charsets.UTF_8))
+                }
+            }
+        }
+    }
+    val saveXmlLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/xml")
+    ) { uri ->
+        if (uri != null) {
+            val content = responseState.bodyPretty ?: responseState.bodyCompact.orEmpty()
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(content.toByteArray(Charsets.UTF_8))
+                }
+            }
+        }
+    }
+    val saveTextLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) {
+            val content = responseState.bodyPretty ?: responseState.bodyCompact.orEmpty()
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(content.toByteArray(Charsets.UTF_8))
                 }
             }
         }
@@ -448,8 +470,15 @@ fun DeveloperPlaygroundPanel(
                             }
                             TextButton(
                                 onClick = {
-                                    val ext = if (responseState.isJson) "json" else if (config.endpoint.isXml) "xml" else "txt"
-                                    saveLauncher.launch("veyra-response.$ext")
+                                    val isXml = !responseState.isJson && (
+                                        responseState.contentType?.contains("xml", ignoreCase = true) == true ||
+                                            config.endpoint.isXml
+                                        )
+                                    when {
+                                        responseState.isJson -> saveJsonLauncher.launch("veyra-response.json")
+                                        isXml -> saveXmlLauncher.launch("veyra-response.xml")
+                                        else -> saveTextLauncher.launch("veyra-response.txt")
+                                    }
                                 },
                                 modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                             ) {

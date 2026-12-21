@@ -181,7 +181,7 @@ private fun GettingStartedDoc(
         )
         DevSubHeading(palette, "2. Store your secret safely")
         Text(
-            text = "Save the key in environment variables (server) or AI Studio Secrets / BuildConfig (Android). Never embed keys inside public repositories, URLs, or client-side browser bundles.",
+            text = "Save the key in server environment variables (Node/Python backends) or encrypted runtime storage. Never commit keys to repositories, place them in URLs, expose them in browser JS, or hardcode permanent user API keys into distributed APK BuildConfig/source code.",
             style = MaterialTheme.typography.bodySmall,
             color = palette.textSecondary
         )
@@ -283,21 +283,27 @@ private fun SearchApiDoc(
         DevSubHeading(palette, "Response Schema")
         DevCodeBlock(
             palette = palette,
-            label = "JSON Structure (Delegated from public search handler)",
+            label = "JSON Structure (Delegated from handlePublicSearch)",
             code = """{
   "ok": true,
+  "apiVersion": "v1",
   "query": "privacy",
+  "totalResults": 4,
   "page": 1,
-  "limit": 10,
-  "total": 4,
+  "totalPages": 1,
+  "hasNextPage": false,
   "results": [
     {
+      "id": "page_id",
       "title": "Page Title",
       "url": "https://example.org/page",
-      "canonicalUrl": "https://example.org/page",
-      "domain": "example.org",
       "description": "Meta description text",
-      "snippet": "Relevant matching excerpt..."
+      "snippet": "Relevant matching excerpt...",
+      "domain": "example.org",
+      "canonicalUrl": "https://example.org/page",
+      "wordCount": 320,
+      "score": 14,
+      "lastCrawledAt": "2026-12-20T12:00:00Z"
     }
   ]
 }""",
@@ -356,6 +362,18 @@ private fun SuggestApiDoc(
         )
         DevCodeBlock(
             palette = palette,
+            label = "JSON Response Schema",
+            code = """{
+  "ok": true,
+  "apiVersion": "v1",
+  "query": "au",
+  "suggestions": ["aura community act"]
+}""",
+            language = "json",
+            onCopy = onCopy
+        )
+        DevCodeBlock(
+            palette = palette,
             label = "cURL",
             code = PlaygroundCodeGenerator.generate(
                 PlaygroundRequestConfig(endpoint = PlaygroundEndpoint.SUGGEST, query = "au"),
@@ -402,11 +420,10 @@ private fun OpenSearchXmlDoc(
             code = """<?xml version="1.0" encoding="UTF-8"?>
 <OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">
   <ShortName>VEYRA Search</ShortName>
+  <Description>Independent web search powered by VEYRA Search and AURA COMMUNITY ACT.</Description>
   <InputEncoding>UTF-8</InputEncoding>
-  <Url type="application/json"
-       template="$VEYRA_API_BASE_URL/v1/search?q={searchTerms}&amp;page={startPage?}" />
-  <Url type="application/x-suggestions+json"
-       template="$VEYRA_API_BASE_URL/v1/search/suggest?q={searchTerms}" />
+  <Url type="application/json" template="$VEYRA_API_BASE_URL/v1/search?q={searchTerms}&amp;page={startPage?}" />
+  <Url type="application/x-suggestions+json" template="$VEYRA_API_BASE_URL/v1/search/suggest?q={searchTerms}" />
 </OpenSearchDescription>""",
             language = "xml",
             onCopy = onCopy
@@ -528,13 +545,13 @@ private fun ErrorCodesDoc(
         ErrorCodeRow(palette, "400", "INVALID_JSON / INVALID_LABEL / INVALID_KEY_ID", "Check JSON syntax, label length (2–60), or 16-hex keyId format.")
         ErrorCodeRow(palette, "401", "API_KEY_REQUIRED", "Provide X-API-Key, Authorization: ApiKey, or Authorization: Bearer.")
         ErrorCodeRow(palette, "401", "INVALID_API_KEY / AUTH_REQUIRED", "Key hash did not match or Firebase ID token is invalid/missing.")
-        ErrorCodeRow(palette, "403", "KEY_REVOKED / FORBIDDEN", "Key has been revoked or caller lacks ownership/role.")
+        ErrorCodeRow(palette, "403", "KEY_REVOKED / FORBIDDEN / PERMISSION_DENIED", "Key has been revoked, caller lacks ownership/role, or Firestore denied access.")
         ErrorCodeRow(palette, "404", "KEY_NOT_FOUND", "No API key exists for the given keyId.")
         ErrorCodeRow(palette, "409", "KEY_REVOKED", "Cannot regenerate a key that has already been revoked.")
         ErrorCodeRow(palette, "429", "RATE_LIMIT_EXCEEDED", "Wait Retry-After seconds before retrying (60/min cap).")
         ErrorCodeRow(palette, "429", "QUOTA_EXCEEDED", "Daily 1,000 request cap reached; resets at UTC midnight.")
         ErrorCodeRow(palette, "429", "KEY_LIMIT_REACHED", "Max 10 active keys per account; revoke an unused key first.")
-        ErrorCodeRow(palette, "500", "GATEWAY_AUTH_ERROR / SEARCH_FAILED / SUGGEST_FAILED", "Unexpected backend error; retry with exponential backoff.")
+        ErrorCodeRow(palette, "500", "GATEWAY_AUTH_ERROR / SEARCH_FAILED / SUGGEST_FAILED / USAGE_FETCH_FAILED", "Unexpected backend error; retry with exponential backoff.")
     }
 }
 
@@ -613,9 +630,9 @@ private fun CodeExamplesDoc(
     }
     DevCalloutCard(
         palette = palette,
-        tone = DevCalloutTone.INFO,
-        title = "Android Key Injection",
-        body = "Store your key in AI Studio Secrets and access it via BuildConfig.VEYRA_API_KEY — never hardcode secrets in Kotlin files or local.properties."
+        tone = DevCalloutTone.SECURITY,
+        title = "Android Key Security (No Permanent Keys in APKs)",
+        body = "BuildConfig.VEYRA_API_KEY is shown strictly as a placeholder for private local/CI builds. Because APK bytecode can be decompiled, never ship permanent API keys inside distributed APKs—proxy authenticated requests through your backend server instead."
     )
 }
 
