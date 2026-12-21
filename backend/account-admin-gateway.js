@@ -101,6 +101,17 @@ function parseSuperAdminUids(env) {
   );
 }
 
+function parseAdminEmails(env) {
+  const raw = String(env?.ADMIN_EMAILS || "").trim();
+  if (!raw) return new Set();
+  return new Set(
+    raw
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter((s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s))
+  );
+}
+
 function decodeFirestoreValue(val) {
   if (val == null || typeof val !== "object") return val;
   if ("stringValue" in val) return val.stringValue;
@@ -242,6 +253,7 @@ async function authenticateAndResolveAccount(request, env, deps) {
   const displayName = sanitizeText(claims?.name || email.split("@")[0] || "VEYRA User", 100);
   const emailVerified = Boolean(claims?.email_verified);
   const superAdminUids = parseSuperAdminUids(env);
+  const adminEmails = parseAdminEmails(env);
 
   let existing = null;
   try {
@@ -252,7 +264,14 @@ async function authenticateAndResolveAccount(request, env, deps) {
 
   const ts = nowIso();
   const baseRole = VALID_ROLES.has(existing?.role) ? existing.role : "NORMAL_USER";
-  const resolvedRole = superAdminUids.has(uid) ? "SUPER_ADMIN" : baseRole;
+  const isAllowlistedVerifiedAdmin = emailVerified && email.length > 0 && adminEmails.has(email);
+  const resolvedRole = superAdminUids.has(uid)
+    ? "SUPER_ADMIN"
+    : baseRole === "SUPER_ADMIN"
+      ? "SUPER_ADMIN"
+      : isAllowlistedVerifiedAdmin
+        ? "ADMIN"
+        : baseRole;
   const resolvedStatus = existing?.status === "SUSPENDED" && resolvedRole !== "SUPER_ADMIN"
     ? "SUSPENDED"
     : "ACTIVE";

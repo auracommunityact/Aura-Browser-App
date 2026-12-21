@@ -237,3 +237,84 @@ test("RBAC enforces moderator vs admin vs super-admin and masks API key secrets"
   assert.ok(logsBody.auditLogs.some((l) => l.action === "USER_SUSPENDED"));
   assert.ok(logsBody.auditLogs.some((l) => l.action === "API_KEY_REVOKED_BY_ADMIN"));
 });
+
+test("ADMIN_EMAILS grants ADMIN only when email_verified is true and never downgrades SUPER_ADMIN", async () => {
+  const db = createFakeDb({
+    veyra_accounts: {
+      uid_super_email: {
+        uid: "uid_super_email",
+        email: "support@auracommunityact.me",
+        displayName: "Aura Super",
+        role: "SUPER_ADMIN",
+        status: "ACTIVE",
+        emailVerified: true,
+      },
+    },
+  });
+  const envWithAllowlist = { ADMIN_EMAILS: "support@auracommunityact.me" };
+  const deps = makeDeps(db, {
+    tok_verified: {
+      user_id: "uid_support_verified",
+      email: "Support@AuraCommunityAct.me",
+      name: "Support",
+      email_verified: true,
+    },
+    tok_unverified: {
+      user_id: "uid_support_unverified",
+      email: "support@auracommunityact.me",
+      name: "Unverified",
+      email_verified: false,
+    },
+    tok_super: {
+      user_id: "uid_super_email",
+      email: "support@auracommunityact.me",
+      name: "Aura Super",
+      email_verified: true,
+    },
+  });
+
+  // Verified email matching ADMIN_EMAILS -> ADMIN (200 on dashboard)
+  const verifiedMe = await (
+    await handleGetMyAccount(authedRequest("https://x/v1/account/me", "tok_verified"), envWithAllowlist, deps)
+  ).json();
+  assert.equal(verifiedMe.account.role, "ADMIN");
+  assert.ok(verifiedMe.account.permissions.includes("admin.dashboard.view"));
+  const verifiedDash = await handleAdminDashboard(
+    authedRequest("https://x/v1/admin/dashboard", "tok_verified"),
+    envWithAllowlist,
+    deps
+  );
+  assert.equal(verifiedDash.status, 200);
+
+  // Unverified email matching ADMIN_EMAILS -> NORMAL_USER (403 on dashboard)
+  const unverifiedMe = await (
+    await handleGetMyAccount(authedRequest("https://x/v1/account/me", "tok_unverified"), envWithAllowlist, deps)
+  ).json();
+  assert.equal(unverifiedMe.account.role, "NORMAL_USER");
+  const unverifiedDash = await handleAdminDashboard(
+    authedRequest("https://x/v1/admin/dashboard", "tok_unverified"),
+    envWithAllowlist,
+    deps
+  );
+  assert.equal(unverifiedDash.status, 403);
+
+  // Without ADMIN_EMAILS env configured -> NORMAL_USER (403 on dashboard)
+  const freshDbDeps = makeDeps(createFakeDb(), {
+    tok_verified: {
+      user_id: "uid_support_fresh",
+      email: "support@auracommunityact.me",
+      name: "Support",
+      email_verified: true,
+    },
+  });
+  const noEnvMe = await (
+    await handleGetMyAccount(authedRequest("https://x/v1/account/me", "tok_verified"), {}, freshDbDeps)
+  ).json();
+  assert.equal(noEnvMe.account.role, "NORMAL_USER");
+
+  // Existing SUPER_ADMIN whose email is in ADMIN_EMAILS stays SUPER_ADMIN
+  const superMe = await (
+    await handleGetMyAccount(authedRequest("https://x/v1/account/me", "tok_super"), envWithAllowlist, deps)
+  ).json();
+  assert.equal(superMe.account.role, "SUPER_ADMIN");
+});
