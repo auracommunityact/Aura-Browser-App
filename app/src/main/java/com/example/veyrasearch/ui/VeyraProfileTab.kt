@@ -54,6 +54,7 @@ import com.example.auth.DeviceAccountRegistry
 import com.example.auth.SavedDeviceAccount
 import com.example.veyrasearch.model.VeyraSearchCategory
 import com.example.veyrasearch.model.VeyraSearchUiState
+import com.example.veyrasearch.ui.devcenter.DevCenterSection
 import com.example.veyrasearch.ui.profile.AccountSwitcher
 import com.example.veyrasearch.ui.profile.AdminDashboard
 import com.example.veyrasearch.ui.profile.DeveloperAccountCard
@@ -100,6 +101,7 @@ fun VeyraProfileTab(
     onRevokeAdminApiKey: (String) -> Unit = {},
     onLoadAdminAuditLogs: () -> Unit = {},
     onDismissAccountAdminNotice: () -> Unit = {},
+    onOpenDeveloperCenter: (DevCenterSection) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val palette = rememberProfilePalette()
@@ -436,7 +438,8 @@ fun VeyraProfileTab(
                                 scope.launch { listState.animateScrollToItem(index = devPortalIndex) }
                             },
                             secondaryActions = listOf(
-                                "API Documentation" to onToggleDeveloperDocs,
+                                "API Documentation" to { onOpenDeveloperCenter(DevCenterSection.OVERVIEW) },
+                                "API Playground" to { onOpenDeveloperCenter(DevCenterSection.PLAYGROUND) },
                                 "Refresh Usage" to onRefreshDeveloperPortal
                             )
                         )
@@ -478,6 +481,7 @@ fun VeyraProfileTab(
                 onToggleDocs = onToggleDeveloperDocs,
                 onCopyText = onCopyText,
                 onDismissNotice = onDismissDevPortalNotice,
+                onOpenDeveloperCenter = onOpenDeveloperCenter,
                 modifier = Modifier.widthIn(max = 860.dp)
             )
         }

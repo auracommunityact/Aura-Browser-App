@@ -50,6 +50,10 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -61,6 +65,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.auth.AuthSessionState
 import com.example.designsystem.VeyraLogoMark
+import com.example.veyrasearch.ui.devcenter.DevCenterSection
+import com.example.veyrasearch.ui.devcenter.VeyraDeveloperCenterScreen
 import com.example.veyrasearch.model.VeyraSafeSearchLevel
 import com.example.veyrasearch.model.VeyraSearchCategory
 import com.example.veyrasearch.model.VeyraSearchTab
@@ -144,12 +150,27 @@ fun VeyraSearchShellScreen(
     onDismissAccountAdminNotice: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    var openDevCenterSection by rememberSaveable { mutableStateOf<DevCenterSection?>(null) }
+
     val handleTabSelection: (VeyraSearchTab) -> Unit = { tab ->
         if (tab == VeyraSearchTab.HOME && onOpenBrowserHome != null) {
             onOpenBrowserHome()
         } else {
             onSelectTab(tab)
         }
+    }
+
+    val devCenterTarget = openDevCenterSection
+    if (devCenterTarget != null) {
+        VeyraDeveloperCenterScreen(
+            gatewayState = uiState.developerGateway,
+            isAuthenticated = authSessionState is AuthSessionState.Authenticated,
+            initialSection = devCenterTarget,
+            onCopy = onCopyText,
+            onClose = { openDevCenterSection = null },
+            modifier = modifier
+        )
+        return
     }
 
     BackHandler {
@@ -304,7 +325,8 @@ fun VeyraSearchShellScreen(
                             onLoadAdminApiKeys = onLoadAdminApiKeys,
                             onRevokeAdminApiKey = onRevokeAdminApiKey,
                             onLoadAdminAuditLogs = onLoadAdminAuditLogs,
-                            onDismissAccountAdminNotice = onDismissAccountAdminNotice
+                            onDismissAccountAdminNotice = onDismissAccountAdminNotice,
+                            onOpenDeveloperCenter = { section -> openDevCenterSection = section }
                         )
                     }
                 }

@@ -12,11 +12,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.Button
@@ -40,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.veyrasearch.model.DeveloperApiKeyRecord
 import com.example.veyrasearch.model.DeveloperGatewayUiState
+import com.example.veyrasearch.ui.devcenter.DevCenterSection
 
 @Composable
 fun DeveloperPortalCard(
@@ -56,6 +59,7 @@ fun DeveloperPortalCard(
     onToggleDocs: () -> Unit,
     onCopyText: (String, String) -> Unit,
     onDismissNotice: () -> Unit,
+    onOpenDeveloperCenter: ((DevCenterSection) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -324,8 +328,53 @@ fun DeveloperPortalCard(
                 }
             }
 
-            // Expandable API Documentation & Browser Integration
+            // Expandable API Documentation & Full Developer Center
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            if (onOpenDeveloperCenter != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { onOpenDeveloperCenter(DevCenterSection.OVERVIEW) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("veyra_dev_open_center_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Developer Center",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { onOpenDeveloperCenter(DevCenterSection.PLAYGROUND) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("veyra_dev_open_playground_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "API Playground",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
             OutlinedButton(
                 onClick = onToggleDocs,
                 modifier = Modifier
