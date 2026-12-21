@@ -569,11 +569,15 @@ class VeyraSearchPhase2WebmasterTest {
             .performScrollToNode(hasTestTag("veyra_webmaster_status_pill"))
         composeRule.onNodeWithText("Verification Status: Verification failed").assertIsDisplayed()
         composeRule.onNodeWithText("Verification file returned HTTP 404.").assertIsDisplayed()
+        composeRule.onNodeWithTag("veyra_search_webmaster_tab")
+            .performScrollToNode(hasTestTag("veyra_webmaster_regenerate_token_btn"))
         composeRule.onNodeWithTag("veyra_webmaster_regenerate_token_btn").assertIsDisplayed()
         composeRule.onNodeWithTag("veyra_webmaster_regenerate_token_btn").performClick()
         composeRule.waitForIdle()
 
         // Regenerating token generates local snippet + verify button remains usable
+        composeRule.onNodeWithTag("veyra_search_webmaster_tab")
+            .performScrollToNode(hasTestTag("veyra_webmaster_verify_btn"))
         composeRule.onNodeWithTag("veyra_webmaster_verify_btn").assertIsDisplayed()
         composeRule.onNodeWithTag("veyra_webmaster_verify_btn").performClick()
         composeRule.waitForIdle()

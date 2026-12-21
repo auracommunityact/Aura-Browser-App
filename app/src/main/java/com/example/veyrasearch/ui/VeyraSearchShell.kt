@@ -168,7 +168,7 @@ fun VeyraSearchShellScreen(
                         onSelectTab = handleTabSelection,
                         onBackToBrowser = onOpenBrowserHome ?: onBackToBrowser
                     )
-                } else {
+                } else if (uiState.activeTab != VeyraSearchTab.WEBMASTER) {
                     VeyraSearchMobileTopBar(
                         activeTab = uiState.activeTab,
                         onBack = {
