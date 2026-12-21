@@ -23,6 +23,19 @@ enum class SearchEngineType(
     val homeUrl: String,
     val config: SearchEngineConfig
 ) {
+    VEYRA(
+        displayName = "VEYRA Search",
+        baseSearchUrl = "https://veyra.auracommunityact.me/?q=",
+        homeUrl = "https://veyra.auracommunityact.me",
+        config = SearchEngineConfig(
+            id = "veyra",
+            displayName = "VEYRA Search",
+            authority = "veyra.auracommunityact.me",
+            pathSegments = emptyList(),
+            queryParameter = "q",
+            homeUrl = "https://veyra.auracommunityact.me"
+        )
+    ),
     GOOGLE(
         displayName = "Google",
         baseSearchUrl = "https://www.google.com/search?q=",
@@ -60,6 +73,19 @@ enum class SearchEngineType(
             pathSegments = emptyList(),
             queryParameter = "q",
             homeUrl = "https://duckduckgo.com"
+        )
+    ),
+    YAHOO(
+        displayName = "Yahoo",
+        baseSearchUrl = "https://search.yahoo.com/search?p=",
+        homeUrl = "https://search.yahoo.com",
+        config = SearchEngineConfig(
+            id = "yahoo",
+            displayName = "Yahoo",
+            authority = "search.yahoo.com",
+            pathSegments = listOf("search"),
+            queryParameter = "p",
+            homeUrl = "https://search.yahoo.com"
         )
     ),
     BRAVE(

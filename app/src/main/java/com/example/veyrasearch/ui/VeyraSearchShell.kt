@@ -125,10 +125,22 @@ fun VeyraSearchShellScreen(
     onRunCrawler: () -> Unit = {},
     onRetryFailedJobs: () -> Unit = {},
     onRefreshIndexStatus: () -> Unit = {},
+    onOpenBrowserHome: (() -> Unit)? = null,
+    onOpenUrlInNewTab: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val handleTabSelection: (VeyraSearchTab) -> Unit = { tab ->
+        if (tab == VeyraSearchTab.HOME && onOpenBrowserHome != null) {
+            onOpenBrowserHome()
+        } else {
+            onSelectTab(tab)
+        }
+    }
+
     BackHandler {
-        if (!onHandleInternalBack()) {
+        if (onOpenBrowserHome != null) {
+            onOpenBrowserHome()
+        } else if (!onHandleInternalBack()) {
             onBackToBrowser()
         }
     }
@@ -148,14 +160,16 @@ fun VeyraSearchShellScreen(
                 if (isDesktopLayout) {
                     VeyraSearchDesktopTopBar(
                         activeTab = uiState.activeTab,
-                        onSelectTab = onSelectTab,
-                        onBackToBrowser = onBackToBrowser
+                        onSelectTab = handleTabSelection,
+                        onBackToBrowser = onOpenBrowserHome ?: onBackToBrowser
                     )
                 } else {
                     VeyraSearchMobileTopBar(
                         activeTab = uiState.activeTab,
                         onBack = {
-                            if (!onHandleInternalBack()) {
+                            if (onOpenBrowserHome != null) {
+                                onOpenBrowserHome()
+                            } else if (!onHandleInternalBack()) {
                                 onBackToBrowser()
                             }
                         }
@@ -166,7 +180,7 @@ fun VeyraSearchShellScreen(
                 if (!isDesktopLayout) {
                     VeyraSearchMobileBottomNav(
                         activeTab = uiState.activeTab,
-                        onSelectTab = onSelectTab
+                        onSelectTab = handleTabSelection
                     )
                 }
             }
@@ -208,6 +222,7 @@ fun VeyraSearchShellScreen(
                             onSelectPage = onSelectPage,
                             onToggleSaveSearch = { onToggleSaveSearch(uiState.searchQuery, uiState.activeCategory) },
                             onOpenUrlInBrowser = onOpenUrlInBrowser,
+                            onOpenUrlInNewTab = onOpenUrlInNewTab,
                             onOpenWebmaster = { onSelectTab(VeyraSearchTab.WEBMASTER) },
                             onRefreshSearch = onRefreshSearch
                         )

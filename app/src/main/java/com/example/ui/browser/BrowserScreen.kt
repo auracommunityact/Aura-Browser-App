@@ -186,7 +186,9 @@ fun BrowserScreen(
     onSummarizePageWithAi: (() -> Unit)? = null,
     onAskAiAboutPage: (() -> Unit)? = null,
     onExplainSelectedTextWithAi: (() -> Unit)? = null,
-    onTranslateSelectedTextWithAi: (() -> Unit)? = null
+    onTranslateSelectedTextWithAi: (() -> Unit)? = null,
+    liveSearchSuggestions: List<String> = emptyList(),
+    onLiveSearchQueryChanged: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -760,6 +762,8 @@ fun BrowserScreen(
                 history = history,
                 bookmarks = bookmarks,
                 faviconStates = faviconStates,
+                liveSearchSuggestions = liveSearchSuggestions,
+                onLiveSearchQueryChanged = onLiveSearchQueryChanged,
                 onSubmitQueryOrUrl = { query -> onSubmitUrl(query) },
                 onVoiceSearchClick = onVoiceSearchClick,
                 onRemoveRecentSearch = onRemoveRecentSearch,

@@ -40,10 +40,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.CircularProgressIndicator
@@ -112,6 +115,7 @@ import com.example.ui.browser.ChromeOverflowMenu
 import com.example.ui.browser.OmniboxAutocompleteEngine
 import com.example.ui.theme.VeyraChromeBlue
 import com.example.ui.theme.VeyraErrorRed
+import com.example.veyrasearch.model.VeyraSearchTab
 
 /**
  * VEYRA Homepage V2 — Strict 4-section architecture:
@@ -189,7 +193,9 @@ fun HomeScreen(
     onToggleDiscoverLanguage: (DiscoverLanguage, Boolean) -> Unit = { _, _ -> },
     onResetDiscoverPersonalization: () -> Unit = {},
     onOpenAiAssistant: (() -> Unit)? = null,
-    onOpenVeyraSearch: (() -> Unit)? = null
+    onOpenVeyraSection: ((VeyraSearchTab) -> Unit)? = null,
+    veyraSearchSuggestions: List<String> = emptyList(),
+    onVeyraHomeQueryChanged: (String) -> Unit = {}
 ) {
     val focusManager = LocalFocusManager.current
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -497,14 +503,23 @@ fun HomeScreen(
                                     .widthIn(max = 620.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                val isVeyraDefault = preferences.searchEngine == SearchEngineType.VEYRA
                                 ChromeNtpSearchPill(
                                     query = searchQuery,
                                     inlineAutocompleteSuffix = inlineAutocomplete?.completionSuffix,
                                     isPrivate = false,
                                     isSubmitting = isSearchSubmitting,
+                                    placeholder = if (isVeyraDefault) {
+                                        "Search with VEYRA Search or type URL"
+                                    } else {
+                                        "Search or type URL"
+                                    },
                                     onQueryChange = {
                                         searchQuery = it
                                         if (searchError != null) onClearSearchError()
+                                        if (isVeyraDefault) {
+                                            onVeyraHomeQueryChanged(it)
+                                        }
                                     },
                                     onSubmit = { submitQuery(searchQuery) },
                                     onVoiceSearch = onVoiceSearchClick
@@ -516,9 +531,9 @@ fun HomeScreen(
                                     )
                                 }
 
-                                if (onOpenVeyraSearch != null) {
-                                    HomeVeyraSearchButton(
-                                        onClick = onOpenVeyraSearch
+                                if (onOpenVeyraSection != null) {
+                                    HomeUnifiedNavigationStrip(
+                                        onSelectTab = onOpenVeyraSection
                                     )
                                 }
 
@@ -533,7 +548,12 @@ fun HomeScreen(
                                     )
                                 }
 
-                                if (inlineAutocomplete != null || matchingRecentSearches.isNotEmpty() || liveSiteSuggestions.isNotEmpty()) {
+                                val activeVeyraSuggestions = remember(isVeyraDefault, searchQuery, veyraSearchSuggestions) {
+                                    if (!isVeyraDefault || searchQuery.trim().length < 2) emptyList()
+                                    else veyraSearchSuggestions.filter { it.isNotBlank() }.take(5)
+                                }
+
+                                if (inlineAutocomplete != null || activeVeyraSuggestions.isNotEmpty() || matchingRecentSearches.isNotEmpty() || liveSiteSuggestions.isNotEmpty()) {
                                     Surface(
                                         shape = RoundedCornerShape(20.dp),
                                         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -578,8 +598,42 @@ fun HomeScreen(
                                                 }
                                             }
 
-                                            matchingRecentSearches.forEachIndexed { idx, recentQuery ->
+                                            activeVeyraSuggestions.forEachIndexed { idx, suggestion ->
                                                 if (idx > 0 || inlineAutocomplete != null) {
+                                                    HorizontalDivider(
+                                                        thickness = 0.5.dp,
+                                                        color = MaterialTheme.colorScheme.outlineVariant
+                                                    )
+                                                }
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .defaultMinSize(minHeight = 48.dp)
+                                                        .clickable { submitQuery(suggestion) }
+                                                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                                                        .testTag("ntp_veyra_suggestion_row"),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Search,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(19.dp)
+                                                    )
+                                                    Text(
+                                                        text = suggestion,
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                }
+                                            }
+
+                                            matchingRecentSearches.forEachIndexed { idx, recentQuery ->
+                                                if (idx > 0 || inlineAutocomplete != null || activeVeyraSuggestions.isNotEmpty()) {
                                                     HorizontalDivider(
                                                         thickness = 0.5.dp,
                                                         color = MaterialTheme.colorScheme.outlineVariant
@@ -823,6 +877,7 @@ private fun ChromeNtpSearchPill(
     inlineAutocompleteSuffix: String?,
     isPrivate: Boolean,
     isSubmitting: Boolean,
+    placeholder: String = "Search or type URL",
     onQueryChange: (String) -> Unit,
     onSubmit: () -> Unit,
     onVoiceSearch: () -> Unit
@@ -855,7 +910,7 @@ private fun ChromeNtpSearchPill(
             ) {
                 if (query.isEmpty()) {
                     Text(
-                        text = "Search or type URL",
+                        text = placeholder,
                         style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -1044,60 +1099,77 @@ private fun HomeAiHelperButton(
 }
 
 @Composable
-private fun HomeVeyraSearchButton(
-    onClick: () -> Unit,
+private fun HomeUnifiedNavigationStrip(
+    onSelectTab: (VeyraSearchTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 52.dp)
-            .testTag("home_veyra_search_button")
+            .testTag("home_unified_nav_strip")
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            VeyraLogoMark(
-                size = 34.dp,
-                cornerRadius = 10.dp,
-                showBorder = false
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.veyra_search_home_entry_title),
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = stringResource(R.string.veyra_search_home_entry_subtitle),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                modifier = Modifier.size(30.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                        contentDescription = stringResource(R.string.veyra_search_open_desc),
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
+            VeyraSearchTab.entries.forEach { tab ->
+                val isSelected = tab == VeyraSearchTab.HOME
+                val icon = when (tab) {
+                    VeyraSearchTab.HOME -> Icons.Default.Home
+                    VeyraSearchTab.SEARCH -> Icons.Default.Search
+                    VeyraSearchTab.WEBMASTER -> Icons.Default.Dashboard
+                    VeyraSearchTab.PROFILE -> Icons.Default.Person
+                }
+                Surface(
+                    onClick = { onSelectTab(tab) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        Color.Transparent
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("home_unified_nav_${tab.name.lowercase()}")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = tab.label,
+                            tint = if (isSelected) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = tab.label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }

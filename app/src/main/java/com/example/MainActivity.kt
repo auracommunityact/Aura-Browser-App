@@ -121,13 +121,18 @@ import com.example.ui.splash.VeyraSplashScreen
 import com.example.ui.tabs.TabManagerScreen
 import com.example.ui.theme.VeyraBrowserTheme
 import com.example.BuildConfig
+import com.example.search.SearchEngineType
+import com.example.search.SearchManager
+import com.example.search.SearchResolutionResult
 import com.example.veyrasearch.data.FirestoreWebmasterRepository
 import com.example.veyrasearch.data.HttpVeyraSearchApiClient
 import com.example.veyrasearch.data.Phase1LocalWebmasterRepository
 import com.example.veyrasearch.data.UnconfiguredVeyraSearchApiClient
+import com.example.veyrasearch.model.VeyraSearchCategory
 import com.example.veyrasearch.model.VeyraSearchTab
 import com.example.veyrasearch.ui.VeyraSearchDestinationHost
 import com.example.veyrasearch.viewmodel.VeyraSearchViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -527,7 +532,8 @@ private fun VeyraBrowserApp(
                     cloudWebmasterRepository = FirestoreWebmasterRepository(context.applicationContext),
                     onRecordRecentSearch = { query -> viewModel.recordRecentSearch(query) },
                     onRemoveRecentSearch = { query -> viewModel.removeRecentSearch(query) },
-                    onClearRecentSearches = { viewModel.clearRecentSearches() }
+                    onClearRecentSearches = { viewModel.clearRecentSearches() },
+                    isOnlineCheck = { SearchManager.isNetworkAvailable(context.applicationContext) }
                 )
             }
         }
@@ -579,9 +585,74 @@ private fun VeyraBrowserApp(
     val signedInUser = (authSessionState as? AuthSessionState.Authenticated)?.user
     val premiumUiState by premiumViewModel.uiState.collectAsStateWithLifecycle()
     var returnToVeyraSearchProfileAfterAuth by remember { mutableStateOf(false) }
+    var homeVeyraQuery by remember { mutableStateOf("") }
+    var homeVeyraSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
+    var omniboxVeyraQuery by remember { mutableStateOf("") }
+    var omniboxVeyraSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
 
     LaunchedEffect(recentSearches) {
         veyraSearchViewModel.syncExternalRecentSearches(recentSearches)
+    }
+
+    LaunchedEffect(preferences.searchEngine, homeVeyraQuery) {
+        if (preferences.searchEngine != SearchEngineType.VEYRA || homeVeyraQuery.trim().length < 2) {
+            homeVeyraSuggestions = emptyList()
+        } else {
+            delay(200)
+            homeVeyraSuggestions = veyraSearchViewModel.fetchSuggestionsForOmnibox(homeVeyraQuery)
+        }
+    }
+
+    LaunchedEffect(preferences.searchEngine, omniboxVeyraQuery) {
+        if (preferences.searchEngine != SearchEngineType.VEYRA || omniboxVeyraQuery.trim().length < 2) {
+            omniboxVeyraSuggestions = emptyList()
+        } else {
+            omniboxVeyraSuggestions = veyraSearchViewModel.fetchSuggestionsForOmnibox(omniboxVeyraQuery)
+        }
+    }
+
+    fun routeUnifiedQuery(rawInput: String, openInNewTab: Boolean = false): Boolean {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return false
+        if (preferences.searchEngine == SearchEngineType.VEYRA) {
+            val resolved = SearchManager.resolveSearchOrUrl(
+                rawInput = trimmed,
+                engineConfig = SearchEngineType.VEYRA.config,
+                preferHttps = preferences.httpsOnly
+            )
+            return when (resolved) {
+                is SearchResolutionResult.Empty -> false
+                is SearchResolutionResult.Invalid -> {
+                    viewModel.showMessage(resolved.userMessage)
+                    false
+                }
+                is SearchResolutionResult.Resolved -> {
+                    if (resolved.isDirectUrl) {
+                        viewModel.submitQueryOrUrl(trimmed, openInNewTab = openInNewTab)
+                    } else {
+                        val isIncognito = activeTab?.isIncognito == true
+                        homeVeyraQuery = ""
+                        homeVeyraSuggestions = emptyList()
+                        omniboxVeyraQuery = ""
+                        omniboxVeyraSuggestions = emptyList()
+                        veyraSearchViewModel.submitSearch(
+                            rawQuery = resolved.normalizedInput,
+                            category = VeyraSearchCategory.WEB,
+                            page = 1,
+                            recordHistory = !isIncognito
+                        )
+                        viewModel.navigateTo(
+                            AuraDestination.VeyraSearch(
+                                initialTab = VeyraSearchTab.SEARCH,
+                                initialQuery = resolved.normalizedInput
+                            )
+                        )
+                        true
+                    }
+                }
+            }
+        }
+        return viewModel.submitQueryOrUrl(trimmed, openInNewTab = openInNewTab)
     }
 
     LaunchedEffect(signedInUser?.uid) {
@@ -1052,7 +1123,7 @@ private fun VeyraBrowserApp(
             val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
             val spoken = matches?.firstOrNull()
             if (!spoken.isNullOrBlank()) {
-                viewModel.submitQueryOrUrl(spoken)
+                routeUnifiedQuery(spoken)
             }
         }
     }
@@ -1352,7 +1423,7 @@ private fun VeyraBrowserApp(
                                     onClearSearchError = { viewModel.clearSearchError() },
                                     onSearchEngineSelected = { viewModel.updateSearchEngine(it) },
                                     onOpenAccount = openAccountDestination,
-                                    onSearchSubmit = { viewModel.submitQueryOrUrl(it) },
+                                    onSearchSubmit = { routeUnifiedQuery(it) },
                                     onVoiceSearchClick = ::launchVoiceSearch,
                                     onOpenUrl = { viewModel.openUrl(it) },
                                     onNewTab = { priv -> viewModel.openNewTab(isIncognito = priv) },
@@ -1410,10 +1481,16 @@ private fun VeyraBrowserApp(
                                     onOpenAiAssistant = {
                                         viewModel.navigateTo(AuraDestination.AiAssistant)
                                     },
-                                    onOpenVeyraSearch = {
-                                        veyraSearchViewModel.selectTab(VeyraSearchTab.HOME)
-                                        viewModel.navigateTo(AuraDestination.VeyraSearch())
-                                    }
+                                    onOpenVeyraSection = { tab ->
+                                        if (tab == VeyraSearchTab.HOME) {
+                                            viewModel.navigateTo(AuraDestination.Home)
+                                        } else {
+                                            veyraSearchViewModel.selectTab(tab)
+                                            viewModel.navigateTo(AuraDestination.VeyraSearch(initialTab = tab))
+                                        }
+                                    },
+                                    veyraSearchSuggestions = homeVeyraSuggestions,
+                                    onVeyraHomeQueryChanged = { homeVeyraQuery = it }
                                 )
                             }
 
@@ -1437,7 +1514,7 @@ private fun VeyraBrowserApp(
                                         },
                                         onAttachGeckoView = viewModel::attachGeckoView,
                                         onDetachGeckoView = viewModel::detachGeckoView,
-                                        onSubmitUrl = { viewModel.submitQueryOrUrl(it) },
+                                        onSubmitUrl = { routeUnifiedQuery(it) },
                                         onGoBack = { viewModel.goBack() },
                                         onGoForward = { viewModel.goForward() },
                                         onGoHome = { viewModel.goHomeInActiveTab() },
@@ -1507,7 +1584,9 @@ private fun VeyraBrowserApp(
                                         onSummarizePageWithAi = ::launchSummarizeActivePage,
                                         onAskAiAboutPage = ::launchAskAboutActivePage,
                                         onExplainSelectedTextWithAi = ::launchExplainActiveSelection,
-                                        onTranslateSelectedTextWithAi = ::launchTranslateActiveSelection
+                                        onTranslateSelectedTextWithAi = ::launchTranslateActiveSelection,
+                                        liveSearchSuggestions = omniboxVeyraSuggestions,
+                                        onLiveSearchQueryChanged = { omniboxVeyraQuery = it }
                                     )
                                 }
                             }

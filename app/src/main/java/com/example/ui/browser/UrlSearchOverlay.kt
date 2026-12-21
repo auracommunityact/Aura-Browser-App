@@ -389,6 +389,8 @@ fun ChromeStyleUrlSearchOverlay(
     history: List<HistoryEntity>,
     bookmarks: List<BookmarkEntity>,
     faviconStates: Map<String, FaviconState>,
+    liveSearchSuggestions: List<String> = emptyList(),
+    onLiveSearchQueryChanged: (String) -> Unit = {},
     onSubmitQueryOrUrl: (String) -> Unit,
     onVoiceSearchClick: () -> Unit,
     onRemoveRecentSearch: (String) -> Unit,
@@ -443,6 +445,15 @@ fun ChromeStyleUrlSearchOverlay(
     val trimmedInput = rawInput.trim()
     val isUnmodifiedCurrentUrl = currentUrl.isNotBlank() && trimmedInput.equals(currentUrl.trim(), ignoreCase = true)
     val filterQuery = if (isUnmodifiedCurrentUrl) "" else trimmedInput
+
+    LaunchedEffect(filterQuery) {
+        if (filterQuery.length < 2 || SearchUrlResolver.isLikelyUrl(filterQuery)) {
+            onLiveSearchQueryChanged("")
+        } else {
+            delay(200)
+            onLiveSearchQueryChanged(filterQuery)
+        }
+    }
 
     val inlineAutocomplete = remember(filterQuery, bookmarks, history, isPrivate) {
         if (filterQuery.isBlank()) {
@@ -504,20 +515,28 @@ fun ChromeStyleUrlSearchOverlay(
         results.take(6)
     }
 
-    val quickQuerySuggestions = remember(filterQuery, matchingSites) {
+    val quickQuerySuggestions = remember(filterQuery, matchingSites, liveSearchSuggestions) {
         if (filterQuery.isNotBlank()) {
-            buildList {
-                if (!SearchUrlResolver.isLikelyUrl(filterQuery)) {
-                    val singleWord = !filterQuery.any { it.isWhitespace() } &&
-                        !filterQuery.contains('.') &&
-                        filterQuery.length in 2..30 &&
-                        filterQuery.all { it.isLetterOrDigit() || it == '-' }
-                    if (singleWord) {
-                        add("${filterQuery.lowercase()}.com")
+            val cleanedLive = liveSearchSuggestions
+                .map { it.trim() }
+                .filter { it.isNotBlank() && !it.equals(filterQuery, ignoreCase = true) }
+                .distinctBy { it.lowercase() }
+            if (cleanedLive.isNotEmpty()) {
+                cleanedLive.take(6)
+            } else {
+                buildList {
+                    if (!SearchUrlResolver.isLikelyUrl(filterQuery)) {
+                        val singleWord = !filterQuery.any { it.isWhitespace() } &&
+                            !filterQuery.contains('.') &&
+                            filterQuery.length in 2..30 &&
+                            filterQuery.all { it.isLetterOrDigit() || it == '-' }
+                        if (singleWord) {
+                            add("${filterQuery.lowercase()}.com")
+                        }
+                        add("$filterQuery meaning")
+                        add("$filterQuery news")
+                        add("$filterQuery wikipedia")
                     }
-                    add("$filterQuery meaning")
-                    add("$filterQuery news")
-                    add("$filterQuery wikipedia")
                 }
             }
         } else {

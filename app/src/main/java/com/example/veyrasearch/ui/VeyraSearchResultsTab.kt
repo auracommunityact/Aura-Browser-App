@@ -22,15 +22,18 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -77,6 +80,7 @@ fun VeyraSearchResultsTab(
     onSelectPage: (Int) -> Unit,
     onToggleSaveSearch: () -> Unit,
     onOpenUrlInBrowser: (String) -> Unit,
+    onOpenUrlInNewTab: ((String) -> Unit)? = null,
     onOpenWebmaster: () -> Unit,
     onRefreshSearch: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -330,7 +334,7 @@ fun VeyraSearchResultsTab(
                     SearchStatusCard(
                         icon = Icons.Default.Search,
                         title = "Search the VEYRA Independent Index",
-                        body = "Enter keywords above to query VEYRA Search across Web, Images, and News. " +
+                        body = "Enter keywords above to query VEYRA Search across indexed websites. " +
                             "Results load directly from the VEYRA Search API without third-party engine proxying.$statsLine",
                         primaryActionLabel = null,
                         onPrimaryAction = null,
@@ -338,6 +342,44 @@ fun VeyraSearchResultsTab(
                             .widthIn(max = 820.dp)
                             .testTag("veyra_search_idle_state")
                     )
+                }
+                if (uiState.recentSearches.isNotEmpty()) {
+                    item(key = "search_idle_history") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 820.dp)
+                                .testTag("veyra_search_recent_history"),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.History,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Recent searches",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            VeyraWrapRow(horizontalSpacing = 8.dp, verticalSpacing = 8.dp) {
+                                uiState.recentSearches.take(8).forEach { recent ->
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { onSubmitSearch(recent) },
+                                        label = { Text(recent, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -388,12 +430,19 @@ fun VeyraSearchResultsTab(
 
             is VeyraSearchResultState.Empty -> {
                 item(key = "search_empty") {
+                    val isMediaCategory = state.category != VeyraSearchCategory.WEB
                     SearchStatusCard(
                         icon = Icons.Default.Search,
                         title = "No ${state.category.label} results found",
-                        body = "No indexed entries matched \"${state.query}\". Try broadening your keywords or adjusting search filters.",
-                        primaryActionLabel = "Submit Website",
-                        onPrimaryAction = onOpenWebmaster,
+                        body = if (isMediaCategory) {
+                            "${state.category.label} indexing is not populated yet in the VEYRA index. Switch to Web to search live indexed pages for \"${state.query}\"."
+                        } else {
+                            "No indexed entries matched \"${state.query}\". Try broadening your keywords or adjusting search filters."
+                        },
+                        primaryActionLabel = if (isMediaCategory) "Search Web" else "Submit Website",
+                        onPrimaryAction = {
+                            if (isMediaCategory) onSelectCategory(VeyraSearchCategory.WEB) else onOpenWebmaster()
+                        },
                         modifier = Modifier
                             .widthIn(max = 820.dp)
                             .testTag("veyra_search_empty_state")
@@ -404,15 +453,15 @@ fun VeyraSearchResultsTab(
             is VeyraSearchResultState.Error -> {
                 item(key = "search_error") {
                     SearchStatusCard(
-                        icon = Icons.Default.ErrorOutline,
-                        title = "Search Request Failed",
+                        icon = if (state.isOffline) Icons.Default.WifiOff else Icons.Default.ErrorOutline,
+                        title = if (state.isOffline) "You're Offline" else "Search Request Failed",
                         body = state.message,
                         primaryActionLabel = "Retry",
                         onPrimaryAction = { onSubmitSearch(state.query) },
-                        isError = true,
+                        isError = !state.isOffline,
                         modifier = Modifier
                             .widthIn(max = 820.dp)
-                            .testTag("veyra_search_error_state")
+                            .testTag(if (state.isOffline) "veyra_search_offline_state" else "veyra_search_error_state")
                     )
                 }
             }
@@ -457,6 +506,7 @@ fun VeyraSearchResultsTab(
                             WebResultCard(
                                 result = item,
                                 onClick = { onOpenUrlInBrowser(item.url) },
+                                onOpenInNewTab = onOpenUrlInNewTab?.let { openNew -> { openNew(item.url) } },
                                 modifier = Modifier.widthIn(max = 820.dp)
                             )
                         }
@@ -493,6 +543,39 @@ fun VeyraSearchResultsTab(
                         }
                     }
                 }
+                if (state.relatedSearches.isNotEmpty()) {
+                    item(key = "search_related_queries") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 820.dp)
+                                .testTag("veyra_search_related_section"),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Related searches",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            VeyraWrapRow(horizontalSpacing = 8.dp, verticalSpacing = 8.dp) {
+                                state.relatedSearches.forEach { related ->
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { onSubmitSearch(related) },
+                                        label = {
+                                            Text(
+                                                text = related,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
+                                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -516,6 +599,7 @@ fun VeyraSearchResultsTab(
 private fun WebResultCard(
     result: VeyraWebResult,
     onClick: () -> Unit,
+    onOpenInNewTab: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -558,6 +642,21 @@ private fun WebResultCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1
                     )
+                }
+                if (onOpenInNewTab != null) {
+                    IconButton(
+                        onClick = onOpenInNewTab,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("veyra_result_open_new_tab")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = "Open ${result.title} in new tab",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
             Text(

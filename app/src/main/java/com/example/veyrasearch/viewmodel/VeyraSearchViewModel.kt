@@ -41,7 +41,8 @@ class VeyraSearchViewModel(
     private val cloudWebmasterRepository: CloudWebmasterDataSource? = null,
     private val onRecordRecentSearch: (String) -> Unit = {},
     private val onRemoveRecentSearch: (String) -> Unit = {},
-    private val onClearRecentSearches: () -> Unit = {}
+    private val onClearRecentSearches: () -> Unit = {},
+    private val isOnlineCheck: () -> Boolean = { true }
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -209,16 +210,32 @@ class VeyraSearchViewModel(
     fun applyInitialRoute(tab: VeyraSearchTab, initialQuery: String) {
         val clean = initialQuery.trim()
         if (clean.isNotEmpty()) {
-            _uiState.update {
-                it.copy(
-                    homeDraftQuery = clean,
-                    searchQuery = clean
-                )
+            val current = _uiState.value
+            val alreadyLoadedOrLoading = current.searchQuery.trim().equals(clean, ignoreCase = true) &&
+                (current.resultsState is VeyraSearchResultState.Loading ||
+                    current.resultsState is VeyraSearchResultState.Success)
+            if (!alreadyLoadedOrLoading) {
+                _uiState.update {
+                    it.copy(
+                        homeDraftQuery = clean,
+                        searchQuery = clean
+                    )
+                }
+                submitSearch(clean, category = current.activeCategory, page = 1)
+            } else {
+                _uiState.update { it.copy(activeTab = VeyraSearchTab.SEARCH) }
             }
-            submitSearch(clean, category = _uiState.value.activeCategory, page = 1)
         } else {
             _uiState.update { it.copy(activeTab = tab) }
         }
+    }
+
+    suspend fun fetchSuggestionsForOmnibox(rawQuery: String): List<String> {
+        val clean = rawQuery.trim()
+        if (clean.length < 2 || !searchApiClient.isConfigured || !isOnlineCheck()) {
+            return emptyList()
+        }
+        return runCatching { searchApiClient.suggest(clean) }.getOrDefault(emptyList())
     }
 
     fun selectTab(tab: VeyraSearchTab) {
@@ -440,7 +457,8 @@ class VeyraSearchViewModel(
     fun submitSearch(
         rawQuery: String,
         category: VeyraSearchCategory = _uiState.value.activeCategory,
-        page: Int = 1
+        page: Int = 1,
+        recordHistory: Boolean = true
     ) {
         val cleanQuery = rawQuery.trim()
         if (cleanQuery.isEmpty()) {
@@ -455,7 +473,7 @@ class VeyraSearchViewModel(
         }
 
         val stateSnapshot = _uiState.value
-        val updatedRecent = if (stateSnapshot.saveSearchHistoryEnabled) {
+        val updatedRecent = if (recordHistory && stateSnapshot.saveSearchHistoryEnabled) {
             onRecordRecentSearch(cleanQuery)
             (listOf(cleanQuery) + stateSnapshot.recentSearches.filterNot {
                 it.equals(cleanQuery, ignoreCase = true)
@@ -465,6 +483,27 @@ class VeyraSearchViewModel(
         }
 
         activeSuggestJob?.cancel()
+        if (searchApiClient.isConfigured && !isOnlineCheck()) {
+            _uiState.update {
+                it.copy(
+                    activeTab = VeyraSearchTab.SEARCH,
+                    homeDraftQuery = cleanQuery,
+                    searchQuery = cleanQuery,
+                    activeCategory = category,
+                    currentPage = page.coerceAtLeast(1),
+                    recentSearches = updatedRecent,
+                    searchSuggestions = emptyList(),
+                    resultsState = VeyraSearchResultState.Error(
+                        query = cleanQuery,
+                        category = category,
+                        message = "You're offline. Connect to the internet and tap Retry to search the live VEYRA index.",
+                        isOffline = true
+                    )
+                )
+            }
+            return
+        }
+
         _uiState.update {
             it.copy(
                 activeTab = VeyraSearchTab.SEARCH,
@@ -483,6 +522,7 @@ class VeyraSearchViewModel(
         activeSearchJob = viewModelScope.launch {
             when (val res = searchApiClient.search(cleanQuery, category, filters, page.coerceAtLeast(1))) {
                 is VeyraSearchApiResponse.Success -> {
+                    val related = deriveRelatedSearches(cleanQuery, res.webResults)
                     _uiState.update {
                         it.copy(
                             currentPage = res.page,
@@ -495,7 +535,8 @@ class VeyraSearchViewModel(
                                 totalResults = res.totalResults,
                                 page = res.page,
                                 totalPages = res.totalPages,
-                                hasNextPage = res.hasNextPage
+                                hasNextPage = res.hasNextPage,
+                                relatedSearches = related
                             )
                         )
                     }
@@ -520,18 +561,48 @@ class VeyraSearchViewModel(
                 }
 
                 is VeyraSearchApiResponse.Error -> {
+                    val offlineNow = !isOnlineCheck()
                     _uiState.update {
                         it.copy(
                             resultsState = VeyraSearchResultState.Error(
                                 query = cleanQuery,
                                 category = category,
-                                message = res.message
+                                message = if (offlineNow) {
+                                    "You're offline. Connect to the internet and tap Retry to search the live VEYRA index."
+                                } else {
+                                    res.message
+                                },
+                                isOffline = offlineNow
                             )
                         )
                     }
                 }
             }
         }
+    }
+
+    private fun deriveRelatedSearches(
+        currentQuery: String,
+        webResults: List<com.example.veyrasearch.model.VeyraWebResult>
+    ): List<String> {
+        if (webResults.isEmpty()) return emptyList()
+        val currentLower = currentQuery.trim().lowercase()
+        val candidates = linkedSetOf<String>()
+        for (result in webResults) {
+            // Split real indexed titles on common separators (–, —, |, :)
+            val segments = result.title
+                .split("–", "—", "|", ":")
+                .map { it.trim() }
+                .filter { it.length in 4..42 }
+            for (seg in segments) {
+                val segLower = seg.lowercase()
+                if (segLower != currentLower && !candidates.any { it.equals(seg, ignoreCase = true) }) {
+                    candidates.add(seg)
+                }
+                if (candidates.size >= 6) return candidates.toList()
+            }
+        }
+        return candidates.toList()
     }
 
     fun selectSearchCategory(category: VeyraSearchCategory) {

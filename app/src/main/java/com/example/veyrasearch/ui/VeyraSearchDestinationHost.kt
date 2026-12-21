@@ -64,7 +64,7 @@ fun VeyraSearchDestinationHost(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(destination.initialQuery) {
+    LaunchedEffect(destination.initialQuery, destination.initialTab) {
         if (destination.initialQuery.isNotBlank()) {
             veyraSearchViewModel.applyInitialRoute(
                 tab = destination.initialTab,
@@ -81,6 +81,13 @@ fun VeyraSearchDestinationHost(
         onBackToBrowser = {
             onSetReturnToVeyraSearchProfileAfterAuth(false)
             browserViewModel.returnToMainView()
+        },
+        onOpenBrowserHome = {
+            onSetReturnToVeyraSearchProfileAfterAuth(false)
+            browserViewModel.navigateTo(AuraDestination.Home)
+        },
+        onOpenUrlInNewTab = { targetUrl ->
+            browserViewModel.openUrl(targetUrl, inNewTab = true)
         },
         onSelectTab = veyraSearchViewModel::selectTab,
         onHandleInternalBack = veyraSearchViewModel::handleBackPress,

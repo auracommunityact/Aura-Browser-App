@@ -89,7 +89,8 @@ sealed interface VeyraSearchResultState {
         val totalResults: Int = 0,
         val page: Int = 1,
         val totalPages: Int = 1,
-        val hasNextPage: Boolean = false
+        val hasNextPage: Boolean = false,
+        val relatedSearches: List<String> = emptyList()
     ) : VeyraSearchResultState
 
     data class Empty(val query: String, val category: VeyraSearchCategory) : VeyraSearchResultState
@@ -102,7 +103,8 @@ sealed interface VeyraSearchResultState {
     data class Error(
         val query: String,
         val category: VeyraSearchCategory,
-        val message: String
+        val message: String,
+        val isOffline: Boolean = false
     ) : VeyraSearchResultState
 }
 
