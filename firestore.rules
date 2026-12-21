@@ -288,5 +288,19 @@ service cloud.firestore {
                        existing().ownerUid == request.auth.uid &&
                        existing().status == 'PENDING_REVIEW';
     }
+
+    // Server-only VEYRA Developer Gateway collections (never readable/writable directly by clients;
+    // hashed secrets, usage counters, and access logs are accessed strictly via the Cloudflare Worker).
+    match /developer_api_keys/{keyId} {
+      allow read, write: if false;
+    }
+
+    match /developer_api_usage/{keyId} {
+      allow read, write: if false;
+    }
+
+    match /developer_api_logs/{logId} {
+      allow read, write: if false;
+    }
   }
 }

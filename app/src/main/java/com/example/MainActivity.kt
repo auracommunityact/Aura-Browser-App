@@ -124,6 +124,7 @@ import com.example.BuildConfig
 import com.example.search.SearchEngineType
 import com.example.search.SearchManager
 import com.example.search.SearchResolutionResult
+import com.example.veyrasearch.data.DeveloperGatewayClient
 import com.example.veyrasearch.data.FirestoreWebmasterRepository
 import com.example.veyrasearch.data.HttpVeyraSearchApiClient
 import com.example.veyrasearch.data.Phase1LocalWebmasterRepository
@@ -132,9 +133,11 @@ import com.example.veyrasearch.model.VeyraSearchCategory
 import com.example.veyrasearch.model.VeyraSearchTab
 import com.example.veyrasearch.ui.VeyraSearchDestinationHost
 import com.example.veyrasearch.viewmodel.VeyraSearchViewModel
+import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 import java.util.Locale
 
 class MainActivity : FragmentActivity() {
@@ -533,7 +536,13 @@ private fun VeyraBrowserApp(
                     onRecordRecentSearch = { query -> viewModel.recordRecentSearch(query) },
                     onRemoveRecentSearch = { query -> viewModel.removeRecentSearch(query) },
                     onClearRecentSearches = { viewModel.clearRecentSearches() },
-                    isOnlineCheck = { SearchManager.isNetworkAvailable(context.applicationContext) }
+                    isOnlineCheck = { SearchManager.isNetworkAvailable(context.applicationContext) },
+                    developerGatewayClient = DeveloperGatewayClient(baseUrl = workerBaseUrl),
+                    idTokenProvider = {
+                        runCatching {
+                            FirebaseAuth.getInstance().currentUser?.getIdToken(false)?.await()?.token
+                        }.getOrNull()
+                    }
                 )
             }
         }

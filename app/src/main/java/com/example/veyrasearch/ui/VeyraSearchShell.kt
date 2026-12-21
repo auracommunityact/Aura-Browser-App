@@ -127,6 +127,11 @@ fun VeyraSearchShellScreen(
     onRefreshIndexStatus: () -> Unit = {},
     onOpenBrowserHome: (() -> Unit)? = null,
     onOpenUrlInNewTab: ((String) -> Unit)? = null,
+    onRefreshDeveloperPortal: () -> Unit = {},
+    onRevokeApiKey: (String) -> Unit = {},
+    onRegenerateApiKey: (String) -> Unit = {},
+    onDismissNewApiKeySecret: () -> Unit = {},
+    onToggleDeveloperDocs: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val handleTabSelection: (VeyraSearchTab) -> Unit = { tab ->
@@ -273,7 +278,13 @@ fun VeyraSearchShellScreen(
                             onRemoveSavedSearch = onRemoveSavedSearch,
                             onOpenWebmaster = { onSelectTab(VeyraSearchTab.WEBMASTER) },
                             onRequestApiKey = onRequestApiKey,
-                            onDismissDevPortalNotice = onDismissDevPortalNotice
+                            onDismissDevPortalNotice = onDismissDevPortalNotice,
+                            onRefreshDeveloperPortal = onRefreshDeveloperPortal,
+                            onRevokeApiKey = onRevokeApiKey,
+                            onRegenerateApiKey = onRegenerateApiKey,
+                            onDismissNewApiKeySecret = onDismissNewApiKeySecret,
+                            onToggleDeveloperDocs = onToggleDeveloperDocs,
+                            onCopyText = onCopyText
                         )
                     }
                 }

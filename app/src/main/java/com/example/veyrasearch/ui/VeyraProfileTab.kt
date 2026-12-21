@@ -83,9 +83,16 @@ fun VeyraProfileTab(
     onOpenWebmaster: () -> Unit,
     onRequestApiKey: (String) -> Unit,
     onDismissDevPortalNotice: () -> Unit,
+    onRefreshDeveloperPortal: () -> Unit = {},
+    onRevokeApiKey: (String) -> Unit = {},
+    onRegenerateApiKey: (String) -> Unit = {},
+    onDismissNewApiKeySecret: () -> Unit = {},
+    onToggleDeveloperDocs: () -> Unit = {},
+    onCopyText: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     var apiKeyLabelInput by rememberSaveable { mutableStateOf("") }
+    val isSignedIn = authSessionState is AuthSessionState.Authenticated
 
     LazyColumn(
         modifier = modifier
@@ -476,65 +483,24 @@ fun VeyraProfileTab(
 
         // 5. Developer Portal Access & API Key Management
         item(key = "profile_developer_portal") {
-            ProfileSectionCard(
-                icon = Icons.Default.Code,
-                title = "Developer Portal & API Key Management",
-                modifier = Modifier
-                    .widthIn(max = 860.dp)
-                    .testTag("veyra_profile_developer_portal_card")
-            ) {
-                Text(
-                    text = "Manage VEYRA Search Index API credentials for your apps and services. " +
-                        "Live key issuance and secret storage run strictly server-side once the VEYRA Developer Gateway is deployed.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedTextField(
-                    value = apiKeyLabelInput,
-                    onValueChange = { apiKeyLabelInput = it },
-                    label = { Text("API Key Label (e.g. Production App)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = { onRequestApiKey(apiKeyLabelInput) },
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .testTag("veyra_profile_request_apikey_btn")
-                    ) {
-                        Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(17.dp))
-                        Spacer(modifier = Modifier.size(6.dp))
-                        Text("Create API Key")
-                    }
-                }
-                uiState.developerPortalNotice?.let { notice ->
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = notice,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(
-                                onClick = onDismissDevPortalNotice,
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                            ) {
-                                Text("Dismiss")
-                            }
-                        }
-                    }
-                }
-            }
+            DeveloperPortalCard(
+                apiKeyLabelInput = apiKeyLabelInput,
+                onApiKeyLabelChange = { apiKeyLabelInput = it },
+                isAuthenticated = isSignedIn,
+                gatewayState = uiState.developerGateway,
+                notice = uiState.developerPortalNotice,
+                onCreateApiKey = { label ->
+                    onRequestApiKey(label)
+                },
+                onRefresh = onRefreshDeveloperPortal,
+                onRevokeKey = onRevokeApiKey,
+                onRegenerateKey = onRegenerateApiKey,
+                onDismissNewSecret = onDismissNewApiKeySecret,
+                onToggleDocs = onToggleDeveloperDocs,
+                onCopyText = onCopyText,
+                onDismissNotice = onDismissDevPortalNotice,
+                modifier = Modifier.widthIn(max = 860.dp)
+            )
         }
     }
 }

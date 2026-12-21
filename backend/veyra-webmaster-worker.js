@@ -16,6 +16,18 @@
  * - Never marks pages `INDEXED` solely from sitemap discovery; sitemaps queue `CRAWL_PENDING` jobs.
  */
 
+import {
+  handleCreateDeveloperKey,
+  handleDeveloperDocs,
+  handleDeveloperOpenSearchXml,
+  handleDeveloperSearch,
+  handleDeveloperSuggest,
+  handleDeveloperUsage,
+  handleListDeveloperKeys,
+  handleRegenerateDeveloperKey,
+  handleRevokeDeveloperKey,
+} from "./developer-gateway.js";
+
 const FIREBASE_JWKS_URL =
   "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
 const DEFAULT_PROJECT_ID = "gen-lang-client-0843144820";
@@ -3093,6 +3105,45 @@ export default {
       }
       if (method === "GET" && path === "/v1/webmaster/stats") {
         return await handleWebsiteStats(request, env);
+      }
+
+      // ==================== VEYRA Developer Gateway Routes (Phase 1) ====================
+      const devDeps = {
+        getDb: (runtimeEnv) => createFirestoreRestClient(runtimeEnv),
+        verifyFirebaseIdToken,
+        sha256Hex,
+        timingSafeEqualHex,
+        handlePublicSearch,
+        handleSearchSuggest,
+      };
+      if (method === "GET" && path === "/v1/developer/docs") {
+        return handleDeveloperDocs(request);
+      }
+      if (method === "GET" && path === "/v1/developer/opensearch.xml") {
+        return handleDeveloperOpenSearchXml(request);
+      }
+      if (method === "GET" && path === "/v1/developer/keys") {
+        return await handleListDeveloperKeys(request, env, devDeps);
+      }
+      if (method === "POST" && path === "/v1/developer/keys") {
+        return await handleCreateDeveloperKey(request, env, devDeps);
+      }
+      const revokeMatch = /^\/v1\/developer\/keys\/([a-f0-9]{16})\/revoke$/.exec(path);
+      if (method === "POST" && revokeMatch) {
+        return await handleRevokeDeveloperKey(request, env, revokeMatch[1], devDeps);
+      }
+      const regenerateMatch = /^\/v1\/developer\/keys\/([a-f0-9]{16})\/regenerate$/.exec(path);
+      if (method === "POST" && regenerateMatch) {
+        return await handleRegenerateDeveloperKey(request, env, regenerateMatch[1], devDeps);
+      }
+      if (method === "GET" && path === "/v1/developer/usage") {
+        return await handleDeveloperUsage(request, env, devDeps);
+      }
+      if (method === "GET" && path === "/v1/developer/search") {
+        return await handleDeveloperSearch(request, env, devDeps);
+      }
+      if (method === "GET" && path === "/v1/developer/search/suggest") {
+        return await handleDeveloperSuggest(request, env, devDeps);
       }
 
       return jsonResponse({ error: "Not found" }, 404);

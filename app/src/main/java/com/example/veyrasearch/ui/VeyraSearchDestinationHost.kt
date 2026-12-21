@@ -44,8 +44,10 @@ fun VeyraSearchDestinationHost(
         veyraSearchViewModel.syncIndexIfNeeded(force = true)
     }
 
-    LaunchedEffect(uiState.activeTab) {
-        if (uiState.activeTab == VeyraSearchTab.HOME || uiState.activeTab == VeyraSearchTab.SEARCH) {
+    LaunchedEffect(uiState.activeTab, signedInUser?.uid) {
+        if (uiState.activeTab == VeyraSearchTab.PROFILE) {
+            veyraSearchViewModel.loadDeveloperPortal(force = true)
+        } else if (uiState.activeTab == VeyraSearchTab.HOME || uiState.activeTab == VeyraSearchTab.SEARCH) {
             veyraSearchViewModel.syncIndexIfNeeded(force = false)
             while (true) {
                 delay(60_000L)
@@ -155,6 +157,11 @@ fun VeyraSearchDestinationHost(
         },
         onRequestApiKey = veyraSearchViewModel::requestDeveloperApiKey,
         onDismissDevPortalNotice = veyraSearchViewModel::dismissDeveloperPortalNotice,
+        onRefreshDeveloperPortal = { veyraSearchViewModel.loadDeveloperPortal(force = true) },
+        onRevokeApiKey = veyraSearchViewModel::revokeDeveloperApiKey,
+        onRegenerateApiKey = veyraSearchViewModel::regenerateDeveloperApiKey,
+        onDismissNewApiKeySecret = veyraSearchViewModel::dismissNewlyCreatedApiKey,
+        onToggleDeveloperDocs = veyraSearchViewModel::toggleDeveloperDocsExpanded,
         onVerifyWebsite = veyraSearchViewModel::verifySelectedWebsite,
         onRegenerateToken = veyraSearchViewModel::regenerateTokenForSelectedSite,
         onRetryWebmasterSync = veyraSearchViewModel::retryWebmasterSync,

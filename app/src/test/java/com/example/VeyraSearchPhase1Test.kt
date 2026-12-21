@@ -276,7 +276,7 @@ class VeyraSearchPhase1Test {
             .performScrollToNode(hasTestTag("veyra_profile_developer_portal_card"))
         composeRule.onNodeWithTag("veyra_profile_request_apikey_btn").performClick()
         composeRule.waitForIdle()
-        assertTrue(viewModel.uiState.value.developerPortalNotice?.contains("Phase 1") == true)
+        assertTrue(viewModel.uiState.value.developerPortalNotice?.contains("label") == true)
 
         // Switch back to Search tab -> query and results state preserved without reload
         composeRule.onNodeWithTag("veyra_nav_tab_search").performClick()

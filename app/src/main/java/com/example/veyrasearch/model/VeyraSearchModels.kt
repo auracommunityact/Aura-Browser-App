@@ -352,5 +352,78 @@ data class VeyraSearchUiState(
     val removalReasonInput: String = "",
     val removalFormError: String? = null,
     // Developer portal / API key section notice
-    val developerPortalNotice: String? = null
+    val developerPortalNotice: String? = null,
+    val developerGateway: DeveloperGatewayUiState = DeveloperGatewayUiState()
+)
+
+@Immutable
+data class DeveloperApiKeyRecord(
+    val keyId: String,
+    val label: String,
+    val keyPrefix: String,
+    val status: String,
+    val rateLimitPerMinute: Int = 60,
+    val quotaPerDay: Int = 1000,
+    val secretVersion: Int = 1,
+    val createdAt: String? = null,
+    val lastUsedAt: String? = null,
+    val revokedAt: String? = null,
+    val totalRequests: Int = 0,
+    val requestsThisMinute: Int = 0,
+    val requestsToday: Int = 0
+)
+
+@Immutable
+data class DeveloperUsageSummary(
+    val activeKeysCount: Int = 0,
+    val revokedKeysCount: Int = 0,
+    val totalRequests: Int = 0,
+    val requestsToday: Int = 0,
+    val requestsThisMinute: Int = 0,
+    val dailyQuotaPerKey: Int = 1000,
+    val rateLimitPerMinutePerKey: Int = 60
+)
+
+@Immutable
+data class DeveloperApiLogEntry(
+    val logId: String,
+    val keyId: String,
+    val endpoint: String,
+    val method: String,
+    val statusCode: Int,
+    val queryLength: Int,
+    val resultCount: Int,
+    val latencyMs: Int,
+    val createdAt: String? = null
+)
+
+@Immutable
+data class DeveloperDocsInfo(
+    val baseUrl: String,
+    val searchEndpoint: String,
+    val suggestEndpoint: String,
+    val searchUrlTemplate: String,
+    val openSearchUrl: String,
+    val rateLimitPerMinute: Int = 60,
+    val quotaPerDay: Int = 1000,
+    val curlExample: String = "",
+    val kotlinExample: String = "",
+    val isLiveFromServer: Boolean = false
+)
+
+@Immutable
+data class DeveloperGatewayUiState(
+    val isLoading: Boolean = false,
+    val isMutating: Boolean = false,
+    val keys: List<DeveloperApiKeyRecord> = emptyList(),
+    val usageSummary: DeveloperUsageSummary = DeveloperUsageSummary(),
+    val recentLogs: List<DeveloperApiLogEntry> = emptyList(),
+    val newlyCreatedApiKey: String? = null,
+    val newlyCreatedKeyLabel: String? = null,
+    val oneTimeSecretNotice: String? = null,
+    val docs: DeveloperDocsInfo? = null,
+    val isDocsExpanded: Boolean = false,
+    val errorMessage: String? = null,
+    val maxActiveKeysPerUser: Int = 10,
+    val hasLoadedOnce: Boolean = false
 )

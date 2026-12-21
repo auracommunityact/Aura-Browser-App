@@ -3,6 +3,8 @@ package com.example.veyrasearch.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.veyrasearch.data.CloudWebmasterDataSource
+import com.example.veyrasearch.data.DeveloperGatewayClient
+import com.example.veyrasearch.data.DeveloperGatewayResult
 import com.example.veyrasearch.data.Phase1LocalWebmasterRepository
 import com.example.veyrasearch.data.UnconfiguredVeyraSearchApiClient
 import com.example.veyrasearch.data.VeyraSearchApiClient
@@ -12,6 +14,7 @@ import com.example.veyrasearch.data.WebmasterActionOutcome
 import com.example.veyrasearch.data.WebmasterBackendResult
 import com.example.veyrasearch.data.WebmasterDomainNormalizer
 import com.example.veyrasearch.data.WebmasterRegistrationOutcome
+import com.example.veyrasearch.model.DeveloperGatewayUiState
 import com.example.veyrasearch.model.SavedSearchEntry
 import com.example.veyrasearch.model.SubmittedWebsiteRecord
 import com.example.veyrasearch.model.VeyraSafeSearchLevel
@@ -42,7 +45,9 @@ class VeyraSearchViewModel(
     private val onRecordRecentSearch: (String) -> Unit = {},
     private val onRemoveRecentSearch: (String) -> Unit = {},
     private val onClearRecentSearches: () -> Unit = {},
-    private val isOnlineCheck: () -> Boolean = { true }
+    private val isOnlineCheck: () -> Boolean = { true },
+    private val developerGatewayClient: DeveloperGatewayClient? = null,
+    private val idTokenProvider: (suspend () -> String?)? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -97,7 +102,11 @@ class VeyraSearchViewModel(
                     webmasterIndexedPages = emptyList(),
                     webmasterCrawlJobs = emptyList(),
                     webmasterCrawlLogs = emptyList(),
-                    webmasterRemovalRequests = emptyList()
+                    webmasterRemovalRequests = emptyList(),
+                    developerGateway = DeveloperGatewayUiState(
+                        docs = it.developerGateway.docs
+                    ),
+                    developerPortalNotice = null
                 )
             }
             return
@@ -1345,17 +1354,339 @@ class VeyraSearchViewModel(
         }
     }
 
+    fun loadDeveloperPortal(force: Boolean = false) {
+        val client = developerGatewayClient
+        val currentState = _uiState.value.developerGateway
+        if (!force && currentState.isLoading) return
+
+        // Always populate docs preview safely when unavailable
+        if (currentState.docs == null && client != null) {
+            _uiState.update {
+                it.copy(
+                    developerGateway = it.developerGateway.copy(
+                        docs = DeveloperGatewayClient.buildLocalDocsContract(client.publicBaseUrl)
+                    )
+                )
+            }
+        }
+
+        if (client == null || !client.isConfigured) {
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    developerGateway = it.developerGateway.copy(
+                        isLoading = true,
+                        errorMessage = null
+                    )
+                )
+            }
+
+            // Load public API docs contract first (no auth needed)
+            when (val docsRes = client.fetchDocs()) {
+                is DeveloperGatewayResult.Success -> {
+                    _uiState.update {
+                        it.copy(developerGateway = it.developerGateway.copy(docs = docsRes.data))
+                    }
+                }
+                else -> Unit
+            }
+
+            val token = resolveIdToken()
+            if (token.isNullOrBlank()) {
+                _uiState.update {
+                    it.copy(
+                        developerGateway = it.developerGateway.copy(
+                            isLoading = false,
+                            hasLoadedOnce = true,
+                            keys = emptyList(),
+                            recentLogs = emptyList(),
+                            errorMessage = null
+                        )
+                    )
+                }
+                return@launch
+            }
+
+            val keysRes = client.listKeys(token)
+            val usageRes = client.getUsage(token)
+            _uiState.update { state ->
+                var next = state.developerGateway.copy(isLoading = false, hasLoadedOnce = true)
+                when (keysRes) {
+                    is DeveloperGatewayResult.Success -> {
+                        next = next.copy(
+                            keys = keysRes.data.keys,
+                            maxActiveKeysPerUser = keysRes.data.maxActiveKeysPerUser,
+                            errorMessage = null
+                        )
+                    }
+                    is DeveloperGatewayResult.Failure -> {
+                        next = next.copy(errorMessage = keysRes.message)
+                    }
+                    is DeveloperGatewayResult.WorkerNotConfigured -> {
+                        next = next.copy(errorMessage = keysRes.message)
+                    }
+                }
+                if (usageRes is DeveloperGatewayResult.Success) {
+                    next = next.copy(
+                        usageSummary = usageRes.data.summary,
+                        recentLogs = usageRes.data.recentLogs
+                    )
+                }
+                state.copy(developerGateway = next)
+            }
+        }
+    }
+
     fun requestDeveloperApiKey(label: String) {
-        val clean = label.trim().ifBlank { "Unnamed Key" }
+        val clean = label.trim()
+        if (clean.length < 2 || clean.length > 60) {
+            _uiState.update {
+                it.copy(
+                    developerPortalNotice = "Please enter an API key label between 2 and 60 characters."
+                )
+            }
+            return
+        }
+
+        val client = developerGatewayClient
+        if (client == null || !client.isConfigured) {
+            _uiState.update {
+                it.copy(
+                    developerPortalNotice = "Developer Gateway endpoint is not configured for '$clean'. Check VEYRA_WEBMASTER_API_URL."
+                )
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            val token = resolveIdToken()
+            if (token.isNullOrBlank()) {
+                _uiState.update {
+                    it.copy(
+                        developerPortalNotice = "Sign in with your VEYRA account above to create an API key."
+                    )
+                }
+                return@launch
+            }
+
+            _uiState.update {
+                it.copy(
+                    developerPortalNotice = null,
+                    developerGateway = it.developerGateway.copy(
+                        isMutating = true,
+                        errorMessage = null
+                    )
+                )
+            }
+
+            when (val res = client.createKey(token, clean)) {
+                is DeveloperGatewayResult.Success -> {
+                    _uiState.update { state ->
+                        val updatedKeys = listOf(res.data.key) + state.developerGateway.keys
+                        state.copy(
+                            developerPortalNotice = "API key '${res.data.key.label}' created.",
+                            developerGateway = state.developerGateway.copy(
+                                isMutating = false,
+                                keys = updatedKeys,
+                                newlyCreatedApiKey = res.data.apiKey,
+                                newlyCreatedKeyLabel = res.data.key.label,
+                                oneTimeSecretNotice = res.data.oneTimeSecretNotice,
+                                errorMessage = null
+                            )
+                        )
+                    }
+                    refreshDeveloperUsageSilently(token)
+                }
+                is DeveloperGatewayResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            developerPortalNotice = res.message,
+                            developerGateway = it.developerGateway.copy(
+                                isMutating = false,
+                                errorMessage = res.message
+                            )
+                        )
+                    }
+                }
+                is DeveloperGatewayResult.WorkerNotConfigured -> {
+                    _uiState.update {
+                        it.copy(
+                            developerPortalNotice = res.message,
+                            developerGateway = it.developerGateway.copy(
+                                isMutating = false,
+                                errorMessage = res.message
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun revokeDeveloperApiKey(keyId: String) {
+        val client = developerGatewayClient ?: return
+        viewModelScope.launch {
+            val token = resolveIdToken()
+            if (token.isNullOrBlank()) {
+                _uiState.update {
+                    it.copy(developerPortalNotice = "Sign in with your VEYRA account to revoke API keys.")
+                }
+                return@launch
+            }
+            _uiState.update {
+                it.copy(developerGateway = it.developerGateway.copy(isMutating = true, errorMessage = null))
+            }
+            when (val res = client.revokeKey(token, keyId)) {
+                is DeveloperGatewayResult.Success -> {
+                    _uiState.update { state ->
+                        val updatedKeys = state.developerGateway.keys.map {
+                            if (it.keyId == keyId) res.data else it
+                        }
+                        state.copy(
+                            developerPortalNotice = "API key '${res.data.label}' revoked immediately.",
+                            developerGateway = state.developerGateway.copy(
+                                isMutating = false,
+                                keys = updatedKeys,
+                                errorMessage = null
+                            )
+                        )
+                    }
+                    refreshDeveloperUsageSilently(token)
+                }
+                is DeveloperGatewayResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            developerPortalNotice = res.message,
+                            developerGateway = it.developerGateway.copy(
+                                isMutating = false,
+                                errorMessage = res.message
+                            )
+                        )
+                    }
+                }
+                is DeveloperGatewayResult.WorkerNotConfigured -> {
+                    _uiState.update {
+                        it.copy(
+                            developerPortalNotice = res.message,
+                            developerGateway = it.developerGateway.copy(isMutating = false)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun regenerateDeveloperApiKey(keyId: String) {
+        val client = developerGatewayClient ?: return
+        viewModelScope.launch {
+            val token = resolveIdToken()
+            if (token.isNullOrBlank()) {
+                _uiState.update {
+                    it.copy(developerPortalNotice = "Sign in with your VEYRA account to regenerate API keys.")
+                }
+                return@launch
+            }
+            _uiState.update {
+                it.copy(developerGateway = it.developerGateway.copy(isMutating = true, errorMessage = null))
+            }
+            when (val res = client.regenerateKey(token, keyId)) {
+                is DeveloperGatewayResult.Success -> {
+                    _uiState.update { state ->
+                        val updatedKeys = state.developerGateway.keys.map {
+                            if (it.keyId == keyId) res.data.key else it
+                        }
+                        state.copy(
+                            developerPortalNotice = "New secret generated for '${res.data.key.label}'. Old secret is now invalid.",
+                            developerGateway = state.developerGateway.copy(
+                                isMutating = false,
+                                keys = updatedKeys,
+                                newlyCreatedApiKey = res.data.apiKey,
+                                newlyCreatedKeyLabel = res.data.key.label,
+                                oneTimeSecretNotice = res.data.oneTimeSecretNotice,
+                                errorMessage = null
+                            )
+                        )
+                    }
+                    refreshDeveloperUsageSilently(token)
+                }
+                is DeveloperGatewayResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            developerPortalNotice = res.message,
+                            developerGateway = it.developerGateway.copy(
+                                isMutating = false,
+                                errorMessage = res.message
+                            )
+                        )
+                    }
+                }
+                is DeveloperGatewayResult.WorkerNotConfigured -> {
+                    _uiState.update {
+                        it.copy(
+                            developerPortalNotice = res.message,
+                            developerGateway = it.developerGateway.copy(isMutating = false)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun dismissNewlyCreatedApiKey() {
         _uiState.update {
             it.copy(
-                developerPortalNotice = "Cannot provision key '$clean': VEYRA Developer Gateway & Key Management API is not deployed in Phase 1 yet."
+                developerGateway = it.developerGateway.copy(
+                    newlyCreatedApiKey = null,
+                    newlyCreatedKeyLabel = null,
+                    oneTimeSecretNotice = null
+                )
             )
         }
     }
 
+    fun toggleDeveloperDocsExpanded() {
+        val next = !_uiState.value.developerGateway.isDocsExpanded
+        _uiState.update {
+            val fallbackDocs = it.developerGateway.docs
+                ?: developerGatewayClient?.let { c -> DeveloperGatewayClient.buildLocalDocsContract(c.publicBaseUrl) }
+            it.copy(
+                developerGateway = it.developerGateway.copy(
+                    isDocsExpanded = next,
+                    docs = fallbackDocs
+                )
+            )
+        }
+    }
+
+    private suspend fun resolveIdToken(): String? {
+        return runCatching { idTokenProvider?.invoke() }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
+
+    private suspend fun refreshDeveloperUsageSilently(token: String) {
+        val client = developerGatewayClient ?: return
+        val usageRes = client.getUsage(token)
+        if (usageRes is DeveloperGatewayResult.Success) {
+            _uiState.update {
+                it.copy(
+                    developerGateway = it.developerGateway.copy(
+                        usageSummary = usageRes.data.summary,
+                        recentLogs = usageRes.data.recentLogs
+                    )
+                )
+            }
+        }
+    }
+
     fun dismissDeveloperPortalNotice() {
-        _uiState.update { it.copy(developerPortalNotice = null) }
+        _uiState.update {
+            it.copy(
+                developerPortalNotice = null,
+                developerGateway = it.developerGateway.copy(errorMessage = null)
+            )
+        }
     }
 
     private fun currentSelectedSite(): SubmittedWebsiteRecord? {
