@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -57,6 +56,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -112,8 +112,9 @@ fun DiscoverSectionHeader(
 
         if (isOffline) {
             Surface(
-                shape = RoundedCornerShape(999.dp),
+                shape = RoundedCornerShape(2.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier.testTag("discover_offline_badge")
             ) {
                 Row(
@@ -140,13 +141,15 @@ fun DiscoverSectionHeader(
 
         Surface(
             onClick = onManageInterests,
-            shape = RoundedCornerShape(999.dp),
+            shape = RoundedCornerShape(2.dp),
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.testTag("discover_manage_interests_button")
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("discover_manage_interests_button")
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -167,9 +170,7 @@ fun DiscoverSectionHeader(
         IconButton(
             onClick = onRefresh,
             enabled = !isRefreshing,
-            modifier = Modifier
-                .size(44.dp)
-                .testTag("discover_refresh_button")
+            modifier = Modifier.testTag("discover_refresh_button")
         ) {
             if (isRefreshing) {
                 CircularProgressIndicator(
@@ -208,7 +209,7 @@ fun DiscoverFilterBar(
                 selected = selectedFilter == DiscoverFilter.ForYou,
                 onClick = { onSelectFilter(DiscoverFilter.ForYou) },
                 label = { Text("For you") },
-                shape = RoundedCornerShape(999.dp),
+                shape = RoundedCornerShape(2.dp),
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                     selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
@@ -235,7 +236,7 @@ fun DiscoverFilterBar(
                         modifier = Modifier.size(16.dp)
                     )
                 },
-                shape = RoundedCornerShape(999.dp),
+                shape = RoundedCornerShape(2.dp),
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                     selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
@@ -250,7 +251,7 @@ fun DiscoverFilterBar(
                 selected = selected,
                 onClick = { onSelectFilter(DiscoverFilter.Category(category)) },
                 label = { Text(category.displayName) },
-                shape = RoundedCornerShape(999.dp),
+                shape = RoundedCornerShape(2.dp),
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                     selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
@@ -288,7 +289,7 @@ fun DiscoverNewsCard(
 
     Surface(
         onClick = { onOpenArticle(article) },
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(0.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = modifier
@@ -323,7 +324,7 @@ fun DiscoverNewsCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(16f / 9f)
-                        .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
+                        .clip(RoundedCornerShape(0.dp))
                 )
             } else {
                 EditorialCategoryFallbackBanner(
@@ -332,7 +333,7 @@ fun DiscoverNewsCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(116.dp)
-                        .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
+                        .clip(RoundedCornerShape(0.dp))
                 )
             }
 
@@ -406,9 +407,7 @@ fun DiscoverNewsCard(
 
                     IconButton(
                         onClick = { onToggleSave(article) },
-                        modifier = Modifier
-                            .size(44.dp)
-                            .testTag("discover_save_button_${article.canonicalUrl.hashCode()}")
+                        modifier = Modifier.testTag("discover_save_button_${article.canonicalUrl.hashCode()}")
                     ) {
                         Icon(
                             imageVector = if (article.isSaved) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
@@ -421,9 +420,7 @@ fun DiscoverNewsCard(
                     Box {
                         IconButton(
                             onClick = { menuExpanded = true },
-                            modifier = Modifier
-                                .size(44.dp)
-                                .testTag("discover_card_menu_button")
+                            modifier = Modifier.testTag("discover_card_menu_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.MoreVert,
@@ -436,7 +433,7 @@ fun DiscoverNewsCard(
                         DropdownMenu(
                             expanded = menuExpanded,
                             onDismissRequest = { menuExpanded = false },
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(4.dp),
                             containerColor = MaterialTheme.colorScheme.surfaceContainer,
                             modifier = Modifier.testTag("discover_card_context_menu")
                         ) {
@@ -547,7 +544,7 @@ private fun PublisherMonogramOrFavicon(
     Box(
         modifier = Modifier
             .size(22.dp)
-            .clip(CircleShape)
+            .clip(RoundedCornerShape(2.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh),
         contentAlignment = Alignment.Center
     ) {
@@ -643,7 +640,7 @@ fun DiscoverSkeletonCard(modifier: Modifier = Modifier) {
     val shimmer = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = alpha)
 
     Surface(
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(0.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = modifier
@@ -667,21 +664,21 @@ fun DiscoverSkeletonCard(modifier: Modifier = Modifier) {
                     modifier = Modifier
                         .fillMaxWidth(0.92f)
                         .height(18.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(0.dp))
                         .background(shimmer)
                 )
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(0.68f)
                         .height(18.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(0.dp))
                         .background(shimmer)
                 )
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(0.82f)
                         .height(13.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(0.dp))
                         .background(shimmer)
                 )
                 Row(
@@ -691,14 +688,14 @@ fun DiscoverSkeletonCard(modifier: Modifier = Modifier) {
                     Box(
                         modifier = Modifier
                             .size(20.dp)
-                            .clip(CircleShape)
+                            .clip(RoundedCornerShape(2.dp))
                             .background(shimmer)
                     )
                     Box(
                         modifier = Modifier
                             .width(110.dp)
                             .height(12.dp)
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(RoundedCornerShape(0.dp))
                             .background(shimmer)
                     )
                 }
@@ -718,7 +715,7 @@ fun DiscoverEmptyOrErrorCard(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(0.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = modifier
@@ -755,14 +752,14 @@ fun DiscoverEmptyOrErrorCard(
                 if (secondaryLabel != null && onSecondaryClick != null) {
                     OutlinedButton(
                         onClick = onSecondaryClick,
-                        shape = RoundedCornerShape(999.dp)
+                        shape = RoundedCornerShape(2.dp)
                     ) {
                         Text(secondaryLabel)
                     }
                 }
                 OutlinedButton(
                     onClick = onPrimaryClick,
-                    shape = RoundedCornerShape(999.dp),
+                    shape = RoundedCornerShape(2.dp),
                     modifier = Modifier.testTag("discover_empty_primary_action")
                 ) {
                     Text(primaryLabel)
@@ -810,6 +807,7 @@ fun DiscoverManageInterestsDialog(
                         FilterChip(
                             selected = isSelected,
                             onClick = { onToggleLanguage(lang, !isSelected) },
+                            shape = RoundedCornerShape(2.dp),
                             label = {
                                 Text(
                                     text = "${lang.displayName} (${lang.nativeName})",
@@ -854,6 +852,7 @@ fun DiscoverManageInterestsDialog(
                                 FilterChip(
                                     selected = isSelected,
                                     onClick = { onToggleInterest(category, !isSelected) },
+                                    shape = RoundedCornerShape(2.dp),
                                     label = {
                                         Text(
                                             text = category.displayName,
@@ -892,7 +891,7 @@ fun DiscoverManageInterestsDialog(
 
                 OutlinedButton(
                     onClick = onResetPersonalization,
-                    shape = RoundedCornerShape(999.dp),
+                    shape = RoundedCornerShape(2.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("discover_reset_personalization_button")

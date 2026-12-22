@@ -198,6 +198,441 @@ fun CompactWeatherCard(
     }
 }
 
+/**
+ * Compact Weather tile designed for the single horizontal control row
+ * (AI Helper | Incognito Mode | Weather) directly below the main search bar.
+ * Preserves all real-time weather states, offline caching badge, and callbacks.
+ */
+@Composable
+fun HomeCompactWeatherControl(
+    state: WeatherUiState,
+    onRequestLocationPermission: () -> Unit,
+    onOpenCityPicker: () -> Unit,
+    onRefresh: () -> Unit,
+    compactLayout: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val clickAction: () -> Unit = when (state) {
+        is WeatherUiState.Ready -> onOpenCityPicker
+        is WeatherUiState.Loading -> if (state.cached != null) onOpenCityPicker else onRefresh
+        is WeatherUiState.PermissionRequired -> if (state.cached != null) onOpenCityPicker else onRequestLocationPermission
+        is WeatherUiState.LocationUnavailable -> onOpenCityPicker
+        is WeatherUiState.NetworkError -> if (state.cached != null) onOpenCityPicker else onRefresh
+    }
+
+    Surface(
+        onClick = clickAction,
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier
+            .heightIn(min = if (compactLayout) 62.dp else 56.dp)
+            .testTag("home_weather_card")
+    ) {
+        when (state) {
+            is WeatherUiState.Loading -> {
+                if (state.cached != null) {
+                    CompactRowWeatherReadyContent(
+                        weather = state.cached,
+                        isStaleOffline = false,
+                        isRefreshing = true,
+                        compactLayout = compactLayout
+                    )
+                } else {
+                    CompactRowWeatherLoadingContent(compactLayout = compactLayout)
+                }
+            }
+
+            is WeatherUiState.Ready -> {
+                CompactRowWeatherReadyContent(
+                    weather = state.weather,
+                    isStaleOffline = state.isStaleOffline,
+                    isRefreshing = state.isRefreshing,
+                    compactLayout = compactLayout
+                )
+            }
+
+            is WeatherUiState.PermissionRequired -> {
+                if (state.cached != null) {
+                    CompactRowWeatherReadyContent(
+                        weather = state.cached,
+                        isStaleOffline = true,
+                        isRefreshing = false,
+                        compactLayout = compactLayout
+                    )
+                } else {
+                    CompactRowWeatherStatusContent(
+                        icon = Icons.Default.LocationOn,
+                        iconTint = VeyraChromeBlue,
+                        label = "Weather",
+                        caption = "Allow",
+                        stateTag = "home_weather_permission_state",
+                        compactLayout = compactLayout
+                    )
+                }
+            }
+
+            is WeatherUiState.LocationUnavailable -> {
+                if (state.cached != null) {
+                    CompactRowWeatherReadyContent(
+                        weather = state.cached,
+                        isStaleOffline = true,
+                        isRefreshing = false,
+                        compactLayout = compactLayout
+                    )
+                } else {
+                    CompactRowWeatherStatusContent(
+                        icon = Icons.Default.LocationOff,
+                        iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        label = "Weather",
+                        caption = "Set city",
+                        stateTag = "home_weather_unavailable_state",
+                        compactLayout = compactLayout
+                    )
+                }
+            }
+
+            is WeatherUiState.NetworkError -> {
+                if (state.cached != null) {
+                    CompactRowWeatherReadyContent(
+                        weather = state.cached,
+                        isStaleOffline = true,
+                        isRefreshing = false,
+                        compactLayout = compactLayout
+                    )
+                } else {
+                    CompactRowWeatherStatusContent(
+                        icon = Icons.Default.CloudOff,
+                        iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        label = "Weather",
+                        caption = "Retry",
+                        stateTag = "home_weather_error_state",
+                        compactLayout = compactLayout
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactRowWeatherReadyContent(
+    weather: CachedWeatherEntity,
+    isStaleOffline: Boolean,
+    isRefreshing: Boolean,
+    compactLayout: Boolean
+) {
+    val (_, category) = WmoWeatherMapper.describe(weather.weatherCode)
+    val weatherIcon = resolveWeatherIcon(category, weather.isDay)
+    val iconTint = resolveWeatherTint(category, weather.isDay)
+    val tempLabel = "${weather.temperatureC.roundToInt()}°"
+
+    if (compactLayout) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 7.dp)
+                .testTag("home_weather_ready_state"),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (isRefreshing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(15.dp),
+                        strokeWidth = 2.dp,
+                        color = VeyraChromeBlue
+                    )
+                } else {
+                    Icon(
+                        imageVector = weatherIcon,
+                        contentDescription = weather.conditionLabel,
+                        tint = iconTint,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+                Text(
+                    text = tempLabel,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        lineHeight = 15.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    modifier = Modifier.testTag("home_weather_temperature")
+                )
+                if (isStaleOffline) {
+                    Surface(
+                        shape = RoundedCornerShape(2.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        modifier = Modifier.testTag("home_weather_offline_badge")
+                    ) {
+                        Text(
+                            text = "C",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 8.sp,
+                                lineHeight = 9.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 2.5.dp, vertical = 0.5.dp)
+                        )
+                    }
+                }
+            }
+            Text(
+                text = weather.displayLocation,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.5.sp,
+                    lineHeight = 12.sp
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("home_weather_location")
+            )
+        }
+        return
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .testTag("home_weather_ready_state"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (isRefreshing) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                strokeWidth = 2.dp,
+                color = VeyraChromeBlue
+            )
+        } else {
+            Icon(
+                imageVector = weatherIcon,
+                contentDescription = weather.conditionLabel,
+                tint = iconTint,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(1.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text(
+                    text = tempLabel,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                        lineHeight = 16.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    modifier = Modifier.testTag("home_weather_temperature")
+                )
+                if (isStaleOffline) {
+                    Surface(
+                        shape = RoundedCornerShape(2.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        modifier = Modifier.testTag("home_weather_offline_badge")
+                    ) {
+                        Text(
+                            text = "Cached",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 9.sp,
+                                lineHeight = 10.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+            }
+            Text(
+                text = weather.displayLocation,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.sp,
+                    lineHeight = 13.sp
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("home_weather_location")
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompactRowWeatherStatusContent(
+    icon: ImageVector,
+    iconTint: Color,
+    label: String,
+    caption: String,
+    stateTag: String,
+    compactLayout: Boolean
+) {
+    if (compactLayout) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 7.dp)
+                .testTag(stateTag),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.5.sp,
+                    lineHeight = 13.sp
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        return
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .testTag(stateTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(20.dp)
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(1.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    lineHeight = 15.sp
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = caption,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.sp,
+                    lineHeight = 13.sp
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompactRowWeatherLoadingContent(compactLayout: Boolean) {
+    val transition = rememberInfiniteTransition(label = "compact_weather_shimmer")
+    val alpha by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.75f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "compact_weather_shimmer_alpha"
+    )
+    val shimmerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = alpha)
+
+    if (compactLayout) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 8.dp)
+                .testTag("home_weather_loading"),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(18.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(shimmerColor)
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.7f)
+                    .height(9.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(shimmerColor)
+            )
+        }
+        return
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .testTag("home_weather_loading"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(20.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(shimmerColor)
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.55f)
+                    .height(10.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(shimmerColor)
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.85f)
+                    .height(9.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(shimmerColor)
+            )
+        }
+    }
+}
+
 @Composable
 private fun CompactWeatherReadyRow(
     weather: CachedWeatherEntity,

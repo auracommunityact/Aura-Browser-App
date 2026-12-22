@@ -182,7 +182,7 @@ class VeyraChromeReplicaUiTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("ntp_veyra_brand_header").assertIsDisplayed()
-        composeRule.onNodeWithText("Veyra").assertIsDisplayed()
+        composeRule.onNodeWithText("VEYRA").assertIsDisplayed()
         composeRule.onNodeWithTag("ntp_search_pill").assertIsDisplayed()
         composeRule.onNodeWithTag("home_weather_card").assertIsDisplayed()
         composeRule.onNodeWithTag("home_discover_section").assertIsDisplayed()

@@ -4,6 +4,7 @@ import android.Manifest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
@@ -72,9 +74,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -87,6 +93,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -95,7 +102,6 @@ import com.example.database.HistoryEntity
 import com.example.designsystem.VeyraAIIconBadge
 import com.example.designsystem.VeyraFaviconIcon
 import com.example.designsystem.VeyraIconButton
-import com.example.designsystem.VeyraLogoMark
 import com.example.designsystem.VeyraTabCountButton
 import com.example.favicons.FaviconDomainKey
 import com.example.favicons.FaviconState
@@ -311,51 +317,14 @@ fun HomeScreen(
                     }
                 )
         ) {
-            // Minimal Chrome-style Top Bar (Incognito toggle | Account | Tab Count | 3-Dot Menu)
+            // Minimal Top Bar (Right-aligned Tab Count | 3-Dot Menu; top-left mode toggle removed)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(56.dp)
+                    .height(52.dp)
                     .padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    onClick = { onTogglePrivateMode(!isPrivate) },
-                    shape = RoundedCornerShape(999.dp),
-                    color = if (isPrivate) {
-                        MaterialTheme.colorScheme.surfaceContainerHigh
-                    } else {
-                        MaterialTheme.colorScheme.background
-                    },
-                    modifier = Modifier
-                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                        .testTag("home_private_mode_toggle")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Shield,
-                            contentDescription = if (isPrivate) "Exit Incognito" else "Switch to Incognito",
-                            tint = if (isPrivate) {
-                                MaterialTheme.colorScheme.onSurface
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.size(20.dp)
-                        )
-                        if (isPrivate) {
-                            Text(
-                                text = "Incognito",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                }
-
                 Spacer(modifier = Modifier.weight(1f))
 
                 VeyraTabCountButton(
@@ -406,7 +375,9 @@ fun HomeScreen(
                     .fillMaxWidth()
             ) {
                 val isWide = maxWidth >= 600.dp
-                val horizontalPadding = if (isWide) 32.dp else 16.dp
+                val isCompactControlsRow = maxWidth < 420.dp
+                val horizontalPadding = if (isWide) 20.dp else 10.dp
+                val contentMaxWidth = 760.dp
 
                 if (isPrivate) {
                     LazyColumn(
@@ -446,47 +417,35 @@ fun HomeScreen(
                         contentPadding = PaddingValues(
                             start = horizontalPadding,
                             end = horizontalPadding,
-                            top = if (isWide) 24.dp else 14.dp,
+                            top = if (isWide) 12.dp else 4.dp,
                             bottom = 24.dp
                         ),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        // ==================== 1. VEYRA BRANDING ====================
+                        // ==================== 1. VEYRA HANGING BRANDING ====================
                         item(key = "section_branding") {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            Box(
+                                contentAlignment = Alignment.TopCenter,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .widthIn(max = 620.dp)
-                                    .padding(top = 6.dp, bottom = 4.dp)
+                                    .widthIn(max = contentMaxWidth)
+                                    .padding(bottom = 4.dp)
                                     .testTag("ntp_veyra_brand_header")
                             ) {
-                                VeyraLogoMark(
-                                    size = 52.dp,
-                                    cornerRadius = 15.dp,
-                                    showBorder = false
-                                )
-                                Text(
-                                    text = "Veyra",
-                                    style = MaterialTheme.typography.displaySmall.copy(
-                                        fontSize = 32.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        letterSpacing = (-0.8).sp
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurface
+                                HangingVeyraWordmark(
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                             }
                         }
 
-                        // ==================== 2. GOOGLE-STYLE SEARCH BAR ====================
+                        // ==================== 2. WIDER SEARCH BAR + 3-CONTROL ROW ====================
                         item(key = "section_search") {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .widthIn(max = 620.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    .widthIn(max = contentMaxWidth),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 val isVeyraDefault = preferences.searchEngine == SearchEngineType.VEYRA
                                 ChromeNtpSearchPill(
@@ -510,9 +469,37 @@ fun HomeScreen(
                                     onVoiceSearch = onVoiceSearchClick
                                 )
 
-                                if (onOpenAiAssistant != null) {
-                                    HomeAiHelperButton(
-                                        onClick = onOpenAiAssistant
+                                // Single horizontal row: AI Helper | Incognito Mode | Weather
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("home_primary_controls_row"),
+                                    horizontalArrangement = Arrangement.spacedBy(if (isCompactControlsRow) 6.dp else 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    HomeAiHelperTile(
+                                        onClick = { onOpenAiAssistant?.invoke() },
+                                        enabled = onOpenAiAssistant != null,
+                                        compactLayout = isCompactControlsRow,
+                                        modifier = Modifier.weight(1f)
+                                    )
+
+                                    HomeIncognitoTile(
+                                        isPrivate = isPrivate,
+                                        onClick = { onTogglePrivateMode(!isPrivate) },
+                                        compactLayout = isCompactControlsRow,
+                                        modifier = Modifier.weight(1f)
+                                    )
+
+                                    HomeCompactWeatherControl(
+                                        state = weatherUiState,
+                                        onRequestLocationPermission = {
+                                            approximateLocationLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+                                        },
+                                        onOpenCityPicker = { isCityPickerOpen = true },
+                                        onRefresh = onRefreshWeather,
+                                        compactLayout = isCompactControlsRow,
+                                        modifier = Modifier.weight(1f)
                                     )
                                 }
 
@@ -523,7 +510,7 @@ fun HomeScreen(
                                         color = VeyraErrorRed,
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 12.dp)
+                                            .padding(horizontal = 8.dp)
                                     )
                                 }
 
@@ -534,7 +521,7 @@ fun HomeScreen(
 
                                 if (inlineAutocomplete != null || activeVeyraSuggestions.isNotEmpty() || matchingRecentSearches.isNotEmpty() || liveSiteSuggestions.isNotEmpty()) {
                                     Surface(
-                                        shape = RoundedCornerShape(20.dp),
+                                        shape = RoundedCornerShape(8.dp),
                                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                                         border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
                                         shadowElevation = 2.dp,
@@ -691,26 +678,13 @@ fun HomeScreen(
                             }
                         }
 
-                        // ==================== 3. COMPACT LIVE WEATHER CARD ====================
-                        item(key = "section_weather") {
-                            CompactWeatherCard(
-                                state = weatherUiState,
-                                onRequestLocationPermission = {
-                                    approximateLocationLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
-                                },
-                                onOpenCityPicker = { isCityPickerOpen = true },
-                                onRefresh = onRefreshWeather,
-                                modifier = Modifier.widthIn(max = 620.dp)
-                            )
-                        }
-
-                        // ==================== 4. VEYRA DISCOVER NEWS FEED ====================
+                        // ==================== 3. VEYRA DISCOVER NEWS FEED ====================
                         item(key = "section_discover_header") {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .widthIn(max = 620.dp)
-                                    .padding(top = 4.dp)
+                                    .widthIn(max = contentMaxWidth)
+                                    .padding(top = 6.dp)
                                     .testTag("home_discover_section"),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
@@ -732,7 +706,7 @@ fun HomeScreen(
                             discoverUiState.isInitialLoading -> {
                                 items(3, key = { "skeleton_$it" }) {
                                     DiscoverSkeletonCard(
-                                        modifier = Modifier.widthIn(max = 620.dp)
+                                        modifier = Modifier.widthIn(max = contentMaxWidth)
                                     )
                                 }
                             }
@@ -763,7 +737,7 @@ fun HomeScreen(
                                         onSecondaryClick = if (isSavedTab) null else {
                                             { isManageInterestsOpen = true }
                                         },
-                                        modifier = Modifier.widthIn(max = 620.dp)
+                                        modifier = Modifier.widthIn(max = contentMaxWidth)
                                     )
                                 }
                             }
@@ -785,7 +759,7 @@ fun HomeScreen(
                                         onLessFromSource = onLessFromDiscoverSource,
                                         onMoreFromTopic = onMoreFromDiscoverTopic,
                                         onReportContent = onReportDiscoverContent,
-                                        modifier = Modifier.widthIn(max = 620.dp)
+                                        modifier = Modifier.widthIn(max = contentMaxWidth)
                                     )
                                 }
 
@@ -794,13 +768,13 @@ fun HomeScreen(
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .widthIn(max = 620.dp)
+                                                .widthIn(max = contentMaxWidth)
                                                 .padding(vertical = 8.dp),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             OutlinedButton(
                                                 onClick = onLoadMoreDiscover,
-                                                shape = RoundedCornerShape(999.dp),
+                                                shape = RoundedCornerShape(2.dp),
                                                 modifier = Modifier.testTag("discover_load_more_button")
                                             ) {
                                                 Text("More stories")
@@ -867,13 +841,13 @@ private fun ChromeNtpSearchPill(
         border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
-            .height(54.dp)
+            .height(56.dp)
             .testTag("ntp_search_pill")
     ) {
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = 18.dp, end = 6.dp),
+                .padding(start = 16.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -954,9 +928,7 @@ private fun ChromeNtpSearchPill(
             } else if (query.isNotEmpty()) {
                 IconButton(
                     onClick = { onQueryChange("") },
-                    modifier = Modifier
-                        .size(44.dp)
-                        .testTag("home_search_clear")
+                    modifier = Modifier.testTag("home_search_clear")
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
@@ -967,9 +939,7 @@ private fun ChromeNtpSearchPill(
                 }
                 IconButton(
                     onClick = onSubmit,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .testTag("home_search_submit")
+                    modifier = Modifier.testTag("home_search_submit")
                 ) {
                     Icon(
                         imageVector = Icons.Default.Search,
@@ -994,6 +964,241 @@ private fun ChromeNtpSearchPill(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HomeAiHelperTile(
+    onClick: () -> Unit,
+    enabled: Boolean,
+    compactLayout: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val contentAlpha = if (enabled) 1f else 0.52f
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier
+            .heightIn(min = if (compactLayout) 62.dp else 56.dp)
+            .testTag("home_ai_helper_button")
+    ) {
+        if (compactLayout) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 7.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                VeyraAIIconBadge(
+                    containerSize = 20.dp,
+                    iconSize = 12.dp,
+                    cornerRadius = 5.dp
+                )
+                Text(
+                    text = stringResource(R.string.ai_assistant_title),
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.5.sp,
+                        lineHeight = 13.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = contentAlpha),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                VeyraAIIconBadge(
+                    containerSize = 26.dp,
+                    iconSize = 15.dp,
+                    cornerRadius = 6.dp
+                )
+                Text(
+                    text = stringResource(R.string.ai_assistant_title),
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        lineHeight = 15.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = contentAlpha),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeIncognitoTile(
+    isPrivate: Boolean,
+    onClick: () -> Unit,
+    compactLayout: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val containerColor = if (isPrivate) {
+        MaterialTheme.colorScheme.onSurface
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    val contentColor = if (isPrivate) {
+        MaterialTheme.colorScheme.surface
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    val borderColor = if (isPrivate) {
+        MaterialTheme.colorScheme.onSurface
+    } else {
+        MaterialTheme.colorScheme.outlineVariant
+    }
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(8.dp),
+        color = containerColor,
+        border = BorderStroke(0.75.dp, borderColor),
+        modifier = modifier
+            .heightIn(min = if (compactLayout) 62.dp else 56.dp)
+            .testTag("home_private_mode_toggle")
+    ) {
+        if (compactLayout) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 7.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                IncognitoHatIcon(
+                    tint = contentColor,
+                    size = 19.dp
+                )
+                Text(
+                    text = if (isPrivate) "Incognito On" else "Incognito",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.5.sp,
+                        lineHeight = 13.sp
+                    ),
+                    color = contentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                IncognitoHatIcon(
+                    tint = contentColor,
+                    size = 20.dp
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                ) {
+                    Text(
+                        text = "Incognito",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            lineHeight = 15.sp
+                        ),
+                        color = contentColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (isPrivate) {
+                        Text(
+                            text = "Active",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.5.sp,
+                                lineHeight = 12.sp
+                            ),
+                            color = contentColor.copy(alpha = 0.8f),
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Clean, recognizable Incognito hat-and-glasses icon rendered with Compose Canvas so it stays
+ * razor-sharp at any density and adapts automatically to light, dark, and active states.
+ */
+@Composable
+private fun IncognitoHatIcon(
+    tint: Color,
+    size: Dp = 20.dp,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+
+        // Hat crown
+        val hatPath = Path().apply {
+            moveTo(w * 0.24f, h * 0.45f)
+            lineTo(w * 0.34f, h * 0.16f)
+            quadraticTo(w * 0.50f, h * 0.21f, w * 0.66f, h * 0.16f)
+            lineTo(w * 0.76f, h * 0.45f)
+            close()
+        }
+        drawPath(path = hatPath, color = tint)
+
+        // Hat brim
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.08f, h * 0.49f),
+            end = Offset(w * 0.92f, h * 0.49f),
+            strokeWidth = h * 0.095f,
+            cap = StrokeCap.Round
+        )
+
+        // Glasses lenses & bridge
+        val lensRadius = w * 0.145f
+        val lensY = h * 0.73f
+        val leftX = w * 0.30f
+        val rightX = w * 0.70f
+        val strokeWidth = w * 0.085f
+
+        drawCircle(
+            color = tint,
+            radius = lensRadius,
+            center = Offset(leftX, lensY),
+            style = Stroke(width = strokeWidth)
+        )
+        drawCircle(
+            color = tint,
+            radius = lensRadius,
+            center = Offset(rightX, lensY),
+            style = Stroke(width = strokeWidth)
+        )
+        drawLine(
+            color = tint,
+            start = Offset(leftX + lensRadius, lensY),
+            end = Offset(rightX - lensRadius, lensY),
+            strokeWidth = strokeWidth,
+            cap = StrokeCap.Round
+        )
     }
 }
 
@@ -1242,10 +1447,12 @@ private fun IncognitoNewTabContent(
         }
 
         Surface(
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(8.dp),
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("home_incognito_privacy_card")
         ) {
             Column(
                 modifier = Modifier.padding(18.dp),
@@ -1276,15 +1483,19 @@ private fun IncognitoNewTabContent(
         ) {
             OutlinedButton(
                 onClick = onExitIncognito,
-                shape = RoundedCornerShape(999.dp),
-                modifier = Modifier.weight(1f)
+                shape = RoundedCornerShape(2.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("home_exit_incognito_button")
             ) {
                 Text("Standard tabs")
             }
             OutlinedButton(
                 onClick = onEndIncognitoSession,
-                shape = RoundedCornerShape(999.dp),
-                modifier = Modifier.weight(1f)
+                shape = RoundedCornerShape(2.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("home_close_incognito_tabs_button")
             ) {
                 Text("Close Incognito ($incognitoTabCount)")
             }
