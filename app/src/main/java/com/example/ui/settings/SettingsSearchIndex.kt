@@ -9,13 +9,16 @@ data class SettingsSearchEntry(
     val section: String,
     val title: String,
     val subtitle: String,
-    val keywords: String
+    val keywords: String,
+    val categoryId: String = "",
+    val groupTitle: String = ""
 )
 
 object SettingsSearchMatcher {
 
     /**
-     * Multi-token case-insensitive matching across title, subtitle, section, and synonym keywords.
+     * Multi-token case-insensitive matching across title, subtitle, category/section,
+     * group title, and synonym keywords.
      * All whitespace-separated query tokens must match at least one searchable field.
      */
     fun matches(entry: SettingsSearchEntry, rawQuery: String): Boolean {
@@ -33,6 +36,8 @@ object SettingsSearchMatcher {
             append(entry.subtitle.lowercase())
             append(' ')
             append(entry.section.lowercase())
+            append(' ')
+            append(entry.groupTitle.lowercase())
             append(' ')
             append(entry.keywords.lowercase())
         }

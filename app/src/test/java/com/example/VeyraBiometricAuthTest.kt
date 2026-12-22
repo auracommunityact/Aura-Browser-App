@@ -474,7 +474,11 @@ class VeyraBiometricAuthTest {
         }
 
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_category_basics").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_saved_passwords_vault_row").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_detail_open_passwords_vault_button").performClick()
         assertTrue(vaultOpened)
     }
 }

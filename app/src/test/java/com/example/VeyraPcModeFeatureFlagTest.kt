@@ -209,7 +209,7 @@ class VeyraPcModeFeatureFlagTest {
         composeRule.onNodeWithTag("settings_pc_arrow_size").assertDoesNotExist()
         composeRule.onNodeWithTag("settings_pc_cursor_sensitivity").assertDoesNotExist()
         composeRule.onNodeWithText("PC MODE").assertDoesNotExist()
-        composeRule.onNodeWithText("ACCOUNT").assertIsDisplayed()
+        composeRule.onNodeWithText("Account").assertIsDisplayed()
 
         // Searching Settings for "PC Mode" yields no PC Mode toggle
         composeRule.onNodeWithTag("settings_search_input").performTextInput("PC Mode")

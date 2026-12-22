@@ -307,17 +307,16 @@ class VeyraSiteControllerAndSettingsTest {
         }
         composeRule.waitForIdle()
 
-        // Instant Search: typing "dnt" immediately surfaces the interactive Do Not Track toggle
+        // Instant Search: typing "dnt" surfaces the Do Not Track row; tapping opens its detail page
         composeRule.onNodeWithTag("settings_search_input").performTextInput("dnt")
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("settings_do_not_track_toggle").assertIsDisplayed()
-        composeRule.onNodeWithTag("settings_do_not_track_toggle").performClick()
+        composeRule.onNodeWithTag("settings_do_not_track_row").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_do_not_track_toggle").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         assertEquals(true, dntToggled)
 
         // Clear search and test "clear cache" keyword -> Delete browsing data
-        composeRule.onNodeWithTag("settings_search_clear").performClick()
-        composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_search_input").performTextInput("clear cache")
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_delete_browsing_data_row").assertIsDisplayed()
