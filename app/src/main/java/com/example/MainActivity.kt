@@ -1990,45 +1990,14 @@ private fun VeyraBrowserApp(
                             }
 
                             is AuraDestination.Premium -> {
-                                LaunchedEffect(dest.highlightedFeature) {
-                                    premiumViewModel.setHighlightedFeature(dest.highlightedFeature)
-                                }
-                                VeyraPremiumScreen(
-                                    uiState = premiumUiState,
+                                PremiumDestinationHost(
+                                    highlightedFeature = dest.highlightedFeature,
+                                    premiumUiState = premiumUiState,
+                                    premiumViewModel = premiumViewModel,
+                                    viewModel = viewModel,
+                                    authViewModel = authViewModel,
                                     signedInUser = signedInUser,
-                                    themeMode = preferences.themeMode,
-                                    onThemeModeChange = { mode -> viewModel.updateThemeMode(mode) },
-                                    onBack = { viewModel.returnToMainView() },
-                                    onSelectPlan = { plan -> premiumViewModel.selectPlan(plan) },
-                                    onRequestSubscribe = { plan ->
-                                        premiumViewModel.requestSubscribeConfirmation(plan, signedInUser)
-                                    },
-                                    onConfirmLivePaymentLink = {
-                                        premiumViewModel.confirmAndOpenPaymentLink(signedInUser)
-                                    },
-                                    onDismissSubscribeConfirmation = {
-                                        premiumViewModel.dismissPaymentConfirmation()
-                                    },
-                                    onCheckOrRestoreStatus = {
-                                        premiumViewModel.refreshPremiumStatusAndPlans(
-                                            user = signedInUser,
-                                            userInitiated = true
-                                        )
-                                    },
-                                    onOpenVerifyPaymentId = {
-                                        premiumViewModel.openVerifyPaymentIdDialog()
-                                    },
-                                    onDismissVerifyPaymentId = {
-                                        premiumViewModel.dismissVerifyPaymentIdDialog()
-                                    },
-                                    onSubmitVerifyPaymentId = { paymentId ->
-                                        premiumViewModel.verifyPaymentIdOnServer(paymentId, signedInUser)
-                                    },
-                                    onOpenSignIn = {
-                                        authViewModel.clearFormError()
-                                        viewModel.navigateTo(AuraDestination.Login)
-                                    },
-                                    onClearNotice = { premiumViewModel.clearStatusNotice() }
+                                    themeMode = preferences.themeMode
                                 )
                             }
 
@@ -2203,3 +2172,71 @@ private fun VeyraBrowserApp(
         }
     }
 }
+
+@Composable
+private fun PremiumDestinationHost(
+    highlightedFeature: com.example.premium.PremiumFeature?,
+    premiumUiState: com.example.premium.PremiumUiState,
+    premiumViewModel: PremiumViewModel,
+    viewModel: BrowserViewModel,
+    authViewModel: AuthViewModel,
+    signedInUser: com.example.auth.AuthUserProfile?,
+    themeMode: com.example.settings.ThemeMode
+) {
+    LaunchedEffect(highlightedFeature) {
+        premiumViewModel.setHighlightedFeature(highlightedFeature)
+    }
+    VeyraPremiumScreen(
+        uiState = premiumUiState,
+        signedInUser = signedInUser,
+        themeMode = themeMode,
+        onThemeModeChange = { mode -> viewModel.updateThemeMode(mode) },
+        onBack = { viewModel.returnToMainView() },
+        onSelectPlan = { plan -> premiumViewModel.selectPlan(plan) },
+        onRequestSubscribe = { plan ->
+            premiumViewModel.requestSubscribeConfirmation(plan, signedInUser)
+        },
+        onConfirmLivePaymentLink = {
+            premiumViewModel.confirmAndStartSubscription(signedInUser)
+        },
+        onDismissSubscribeConfirmation = {
+            premiumViewModel.dismissPaymentConfirmation()
+        },
+        onCheckOrRestoreStatus = {
+            premiumViewModel.refreshPremiumStatusAndPlans(
+                user = signedInUser,
+                userInitiated = true
+            )
+        },
+        onOpenVerifyPaymentId = {
+            premiumViewModel.openVerifyPaymentIdDialog()
+        },
+        onDismissVerifyPaymentId = {
+            premiumViewModel.dismissVerifyPaymentIdDialog()
+        },
+        onSubmitVerifyPaymentId = { paymentId ->
+            premiumViewModel.verifyPaymentIdOnServer(paymentId, signedInUser)
+        },
+        onOpenSignIn = {
+            authViewModel.clearFormError()
+            viewModel.navigateTo(AuraDestination.Login)
+        },
+        onClearNotice = { premiumViewModel.clearStatusNotice() },
+        onUpgradeToYearly = {
+            premiumViewModel.requestUpgradeToYearly(signedInUser)
+        },
+        onManageSubscription = {
+            premiumViewModel.manageSubscription(signedInUser)
+        },
+        onRequestCancelSubscription = {
+            premiumViewModel.openCancelConfirmationDialog()
+        },
+        onConfirmCancelSubscription = {
+            premiumViewModel.cancelSubscriptionOnServer(signedInUser)
+        },
+        onDismissCancelSubscription = {
+            premiumViewModel.dismissCancelConfirmationDialog()
+        }
+    )
+}
+

@@ -72,6 +72,7 @@ import com.example.auth.AuthUserProfile
 import com.example.premium.PremiumBillingConfig
 import com.example.premium.PremiumPlanType
 import com.example.premium.PremiumUiState
+import com.example.premium.SubscriptionEntitlementStatus
 import com.example.premium.TrustedPlanPricing
 import com.example.settings.ThemeMode
 import com.example.ui.theme.SpaceGroteskFamily
@@ -95,7 +96,12 @@ fun VeyraPremiumScreen(
     onDismissVerifyPaymentId: () -> Unit,
     onSubmitVerifyPaymentId: (String) -> Unit,
     onOpenSignIn: () -> Unit,
-    onClearNotice: () -> Unit
+    onClearNotice: () -> Unit,
+    onUpgradeToYearly: () -> Unit = {},
+    onManageSubscription: () -> Unit = {},
+    onRequestCancelSubscription: () -> Unit = {},
+    onConfirmCancelSubscription: () -> Unit = {},
+    onDismissCancelSubscription: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
@@ -208,38 +214,23 @@ fun VeyraPremiumScreen(
                     modifier = Modifier.testTag("premium_heading_go_premium")
                 )
 
-                // Compact verified active pill OR highlighted feature context pill
+                // Compact verified status pill covering all 9 canonical lifecycle states
                 if (isActive) {
                     Spacer(modifier = Modifier.height(10.dp))
-                    val activePlanName = uiState.entitlement.activePlan?.displayTitle ?: "Premium"
-                    val expiryText = formattedExpiry?.let { " • Valid until $it" } ?: ""
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = palette.activeBadgeBg.copy(alpha = if (isDark) 0.28f else 0.14f),
-                        border = BorderStroke(1.dp, palette.activeBadgeBg.copy(alpha = 0.55f)),
-                        modifier = Modifier.testTag("premium_active_status_pill")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Verified,
-                                contentDescription = null,
-                                tint = if (isDark) palette.yellowAccent else palette.activeBadgeBg,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "$activePlanName$expiryText",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = palette.headingText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
+                    PremiumStatusChip(
+                        status = SubscriptionEntitlementStatus.ACTIVE,
+                        activePlan = uiState.entitlement.activePlan,
+                        expiryEpochMs = uiState.entitlement.currentPeriodEndEpochMs,
+                        palette = palette
+                    )
+                } else if (uiState.entitlement.status != SubscriptionEntitlementStatus.FREE) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    PremiumStatusChip(
+                        status = uiState.entitlement.status,
+                        activePlan = uiState.entitlement.activePlan,
+                        expiryEpochMs = uiState.entitlement.currentPeriodEndEpochMs,
+                        palette = palette
+                    )
                 } else if (uiState.highlightedFeature != null) {
                     Spacer(modifier = Modifier.height(10.dp))
                     Surface(
@@ -426,7 +417,29 @@ fun VeyraPremiumScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
+                val showManagementCard = signedInUser != null && (
+                    uiState.entitlement.status != SubscriptionEntitlementStatus.FREE ||
+                        !uiState.entitlement.razorpaySubscriptionId.isNullOrBlank() ||
+                        uiState.entitlement.paymentHistory.isNotEmpty()
+                    )
+                if (showManagementCard) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    VeyraPremiumAccountManagementCard(
+                        entitlement = uiState.entitlement,
+                        isBusy = uiState.isBusy,
+                        isRefreshing = uiState.isRefreshingStatus,
+                        isCancelling = uiState.isCancellingSubscription,
+                        palette = palette,
+                        onUpgradeToYearly = onUpgradeToYearly,
+                        onManageSubscription = onManageSubscription,
+                        onRequestCancelSubscription = onRequestCancelSubscription,
+                        onRefreshStatus = onCheckOrRestoreStatus,
+                        onRestoreSubscription = onCheckOrRestoreStatus
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                } else {
+                    Spacer(modifier = Modifier.height(6.dp))
+                }
 
                 // 8. Clean Subscription Terms at the Bottom
                 Column(
@@ -507,7 +520,15 @@ fun VeyraPremiumScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Open the official Razorpay Payment Link for VEYRA ${confirmationPlan.displayTitle}.",
+                        text = if (uiState.backendReadiness.createSubscriptionEndpointAvailable) {
+                            if (uiState.pendingUpgradeConfirmation) {
+                                "Upgrade to VEYRA ${confirmationPlan.displayTitle} via recurring Razorpay Checkout."
+                            } else {
+                                "Start VEYRA ${confirmationPlan.displayTitle} via recurring Razorpay Checkout."
+                            }
+                        } else {
+                            "Open the official Razorpay Payment Link for VEYRA ${confirmationPlan.displayTitle}."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = palette.dialogBody
                     )
@@ -529,12 +550,20 @@ fun VeyraPremiumScreen(
                                 color = palette.dialogTitle
                             )
                             Text(
-                                text = "Billing: One-time payment • Manual renewal only",
+                                text = if (uiState.backendReadiness.createSubscriptionEndpointAvailable) {
+                                    "Billing: ${confirmationPlan.billingCycleSummary}"
+                                } else {
+                                    "Billing: One-time payment • Manual renewal only"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.highlightAccent
                             )
                             Text(
-                                text = "Razorpay Link: ${confirmPricing.paymentLinkUrl}",
+                                text = if (uiState.backendReadiness.createSubscriptionEndpointAvailable) {
+                                    "Razorpay Plan ID: ${confirmPricing.razorpayPlanId}"
+                                } else {
+                                    "Razorpay Link: ${confirmPricing.paymentLinkUrl}"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.dialogMuted
                             )
@@ -546,9 +575,9 @@ fun VeyraPremiumScreen(
                                     color = palette.dialogTitle
                                 )
                             }
-                            if (isActive) {
+                            if (isActive && !uiState.pendingUpgradeConfirmation) {
                                 Text(
-                                    text = "Early Renewal: Extends active expiry to $projectedExpiryLabel once verified.",
+                                    text = "Current cycle ends on $projectedExpiryLabel once renewed.",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = palette.highlightAccent
@@ -662,6 +691,16 @@ fun VeyraPremiumScreen(
                     Text(text = "Cancel", color = palette.highlightAccent)
                 }
             }
+        )
+    }
+
+    if (uiState.showCancelConfirmationDialog) {
+        CancelSubscriptionConfirmDialog(
+            planTitle = uiState.entitlement.activePlan?.displayTitle ?: "VEYRA Premium",
+            expiryEpochMs = uiState.entitlement.currentPeriodEndEpochMs,
+            palette = palette,
+            onConfirmCancel = onConfirmCancelSubscription,
+            onDismiss = onDismissCancelSubscription
         )
     }
 }

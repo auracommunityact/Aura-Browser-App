@@ -41,6 +41,7 @@ class PremiumViewModel(
     private val initiateRequestLock = AtomicBoolean(false)
     private val verifyRequestLock = AtomicBoolean(false)
     private val refreshRequestLock = AtomicBoolean(false)
+    private val cancelRequestLock = AtomicBoolean(false)
 
     @Volatile
     private var activeSignedInUid: String? = null
@@ -58,7 +59,12 @@ class PremiumViewModel(
     }
 
     fun dismissPaymentConfirmation() {
-        _uiState.update { it.copy(pendingConfirmationPlan = null) }
+        _uiState.update {
+            it.copy(
+                pendingConfirmationPlan = null,
+                pendingUpgradeConfirmation = false
+            )
+        }
     }
 
     fun consumePendingPaymentLinkLaunch() {
@@ -71,6 +77,14 @@ class PremiumViewModel(
 
     fun dismissVerifyPaymentIdDialog() {
         _uiState.update { it.copy(showVerifyPaymentIdDialog = false) }
+    }
+
+    fun openCancelConfirmationDialog() {
+        _uiState.update { it.copy(showCancelConfirmationDialog = true) }
+    }
+
+    fun dismissCancelConfirmationDialog() {
+        _uiState.update { it.copy(showCancelConfirmationDialog = false) }
     }
 
     /**
@@ -102,11 +116,15 @@ class PremiumViewModel(
                 it.copy(
                     entitlement = PremiumEntitlementSnapshot(),
                     pendingConfirmationPlan = null,
+                    pendingUpgradeConfirmation = false,
+                    showCancelConfirmationDialog = false,
                     pendingPaymentLinkLaunch = null,
                     awaitingReturnVerificationPlan = null,
+                    awaitingReturnSubscriptionId = null,
                     showVerifyPaymentIdDialog = false,
                     isInitiatingPaymentLink = false,
-                    isVerifyingPayment = false
+                    isVerifyingPayment = false,
+                    isCancellingSubscription = false
                 )
             }
             return
@@ -146,8 +164,205 @@ class PremiumViewModel(
             it.copy(
                 selectedPlan = plan,
                 pendingConfirmationPlan = plan,
+                pendingUpgradeConfirmation = false,
                 statusNotice = null
             )
+        }
+    }
+
+    fun requestUpgradeToYearly(signedInUser: AuthUserProfile?) {
+        if (signedInUser == null) {
+            requestSubscribeConfirmation(PremiumPlanType.YEARLY, null)
+            return
+        }
+        if (_uiState.value.isBusy) return
+        _uiState.update {
+            it.copy(
+                selectedPlan = PremiumPlanType.YEARLY,
+                pendingConfirmationPlan = PremiumPlanType.YEARLY,
+                pendingUpgradeConfirmation = true,
+                statusNotice = null
+            )
+        }
+    }
+
+    /**
+     * Primary recurring Razorpay Subscription checkout flow:
+     * 1. Calls `POST /api/subscriptions/create` with selected plan (`plan_UAhPh8vJKD9Q12` / `plan_UAhRPaNcy1lpQh`).
+     * 2. Launches the server-created allowlisted Razorpay `short_url`.
+     * 3. Never unlocks Premium locally — waits for server signature verification or webhook sync.
+     * 4. If the deployed Worker returns 404 (legacy deployment), falls back cleanly to Payment Link initiation.
+     */
+    fun confirmAndStartSubscription(signedInUser: AuthUserProfile?) {
+        val plan = _uiState.value.pendingConfirmationPlan ?: _uiState.value.selectedPlan
+        val isUpgrade = _uiState.value.pendingUpgradeConfirmation
+        _uiState.update {
+            it.copy(
+                pendingConfirmationPlan = null,
+                pendingUpgradeConfirmation = false
+            )
+        }
+
+        if (signedInUser == null) {
+            _uiState.update {
+                it.copy(
+                    statusNotice = PremiumStatusNotice(
+                        title = "Sign In Required",
+                        message = "Sign in with Google before starting a VEYRA Premium subscription.",
+                        severity = PremiumNoticeSeverity.ERROR
+                    )
+                )
+            }
+            return
+        }
+        if (!networkCheck()) {
+            _uiState.update {
+                it.copy(
+                    statusNotice = PremiumStatusNotice(
+                        title = "You Are Offline",
+                        message = "Connect to the internet to start Razorpay Checkout for VEYRA Premium.",
+                        severity = PremiumNoticeSeverity.ERROR
+                    )
+                )
+            }
+            return
+        }
+        if (!initiateRequestLock.compareAndSet(false, true)) return
+
+        _uiState.update {
+            it.copy(
+                isInitiatingPaymentLink = true,
+                statusNotice = PremiumStatusNotice(
+                    title = if (isUpgrade) "Preparing Yearly Upgrade" else "Creating Razorpay Subscription",
+                    message = "Creating a secure ${plan.displayTitle} checkout session for ${signedInUser.email}...",
+                    severity = PremiumNoticeSeverity.INFO
+                )
+            )
+        }
+
+        viewModelScope.launch {
+            try {
+                val idToken = tokenProvider.getIdToken(forceRefresh = true).getOrElse { err ->
+                    _uiState.update {
+                        it.copy(
+                            isInitiatingPaymentLink = false,
+                            statusNotice = PremiumStatusNotice(
+                                title = "Authentication Required",
+                                message = err.message ?: "Unable to verify your Google sign-in session. Please sign in again.",
+                                severity = PremiumNoticeSeverity.ERROR
+                            )
+                        )
+                    }
+                    return@launch
+                }
+
+                when (val createRes = apiClient.createSubscription(idToken, plan, isUpgrade)) {
+                    is PaymentsApiResult.Success -> {
+                        val data = createRes.data
+                        val checkoutUrl = data.shortUrl?.trim().orEmpty()
+                        val safeUri = RazorpayCheckoutLauncher.resolveSafeSubscriptionCheckoutUri(checkoutUrl)
+                        if (safeUri.isSuccess) {
+                            _uiState.update {
+                                it.copy(
+                                    isInitiatingPaymentLink = false,
+                                    awaitingReturnVerificationPlan = data.plan,
+                                    awaitingReturnSubscriptionId = data.subscriptionId,
+                                    entitlement = if (it.entitlement.isPremiumUnlocked(clockMs())) {
+                                        it.entitlement
+                                    } else {
+                                        it.entitlement.copy(
+                                            status = SubscriptionEntitlementStatus.PENDING,
+                                            activePlan = data.plan,
+                                            razorpaySubscriptionId = data.subscriptionId,
+                                            shortUrl = checkoutUrl,
+                                            verifiedByServer = false
+                                        )
+                                    },
+                                    backendReadiness = it.backendReadiness.copy(
+                                        createSubscriptionEndpointAvailable = true
+                                    ),
+                                    pendingPaymentLinkLaunch = PaymentLinkLaunchRequest(
+                                        plan = data.plan,
+                                        paymentLinkUrl = checkoutUrl,
+                                        subscriptionId = data.subscriptionId,
+                                        isRecurringSubscriptionCheckout = true,
+                                        userEmail = signedInUser.email.takeIf { e -> e.isNotBlank() }
+                                    ),
+                                    statusNotice = null
+                                )
+                            }
+                        } else {
+                            _uiState.update {
+                                it.copy(
+                                    isInitiatingPaymentLink = false,
+                                    statusNotice = PremiumStatusNotice(
+                                        title = "Invalid Checkout Link",
+                                        message = "The payment server did not return a trusted Razorpay checkout URL.",
+                                        severity = PremiumNoticeSeverity.ERROR
+                                    )
+                                )
+                            }
+                        }
+                    }
+
+                    is PaymentsApiResult.EndpointNotImplemented -> {
+                        // Graceful compatibility if live Worker has not yet deployed /api/subscriptions/create
+                        initiateRequestLock.set(false)
+                        _uiState.update {
+                            it.copy(
+                                isInitiatingPaymentLink = false,
+                                pendingConfirmationPlan = plan,
+                                backendReadiness = it.backendReadiness.copy(
+                                    createSubscriptionEndpointAvailable = false
+                                )
+                            )
+                        }
+                        confirmAndOpenPaymentLink(signedInUser)
+                        return@launch
+                    }
+
+                    is PaymentsApiResult.Unauthorized -> {
+                        _uiState.update {
+                            it.copy(
+                                isInitiatingPaymentLink = false,
+                                statusNotice = PremiumStatusNotice(
+                                    title = "Session Expired",
+                                    message = createRes.message,
+                                    severity = PremiumNoticeSeverity.ERROR
+                                )
+                            )
+                        }
+                    }
+
+                    is PaymentsApiResult.NetworkError -> {
+                        _uiState.update {
+                            it.copy(
+                                isInitiatingPaymentLink = false,
+                                statusNotice = PremiumStatusNotice(
+                                    title = "Network Error",
+                                    message = createRes.message,
+                                    severity = PremiumNoticeSeverity.ERROR
+                                )
+                            )
+                        }
+                    }
+
+                    is PaymentsApiResult.ServerError -> {
+                        _uiState.update {
+                            it.copy(
+                                isInitiatingPaymentLink = false,
+                                statusNotice = PremiumStatusNotice(
+                                    title = "Unable to Start Subscription",
+                                    message = createRes.message,
+                                    severity = PremiumNoticeSeverity.ERROR
+                                )
+                            )
+                        }
+                    }
+                }
+            } finally {
+                initiateRequestLock.set(false)
+            }
         }
     }
 
@@ -336,9 +551,11 @@ class PremiumViewModel(
      */
     fun onReturnedFromPaymentLink(signedInUser: AuthUserProfile?) {
         val pendingPlan = _uiState.value.awaitingReturnVerificationPlan ?: return
+        val pendingSubId = _uiState.value.awaitingReturnSubscriptionId
         _uiState.update {
             it.copy(
                 awaitingReturnVerificationPlan = null,
+                awaitingReturnSubscriptionId = null,
                 statusNotice = PremiumStatusNotice(
                     title = "Checking Verified Payment Status",
                     message = "Returned from Razorpay (${pendingPlan.displayTitle}). Checking VEYRA servers for verified payment confirmation — Premium activates only after backend verification.",
@@ -346,11 +563,341 @@ class PremiumViewModel(
                 )
             )
         }
-        refreshPremiumStatusAndPlans(
-            user = signedInUser,
-            userInitiated = false,
-            triggeredByPaymentReturn = true
-        )
+        if (pendingSubId != null && signedInUser != null) {
+            verifySubscriptionPaymentOnServer(
+                subscriptionId = pendingSubId,
+                paymentId = null,
+                signature = null,
+                signedInUser = signedInUser,
+                silentOnPending = true
+            )
+        } else {
+            refreshPremiumStatusAndPlans(
+                user = signedInUser,
+                userInitiated = false,
+                triggeredByPaymentReturn = true
+            )
+        }
+    }
+
+    /**
+     * Verifies a recurring Razorpay Subscription (and optional payment ID + HMAC-SHA256 signature)
+     * strictly on the Cloudflare Worker backend before activating Premium.
+     */
+    fun verifySubscriptionPaymentOnServer(
+        subscriptionId: String,
+        paymentId: String?,
+        signature: String?,
+        signedInUser: AuthUserProfile?,
+        silentOnPending: Boolean = false
+    ) {
+        if (signedInUser == null) {
+            _uiState.update {
+                it.copy(
+                    statusNotice = PremiumStatusNotice(
+                        title = "Sign In Required",
+                        message = "Sign in with Google to verify your subscription.",
+                        severity = PremiumNoticeSeverity.WARNING
+                    )
+                )
+            }
+            return
+        }
+        if (!PremiumBillingConfig.isValidRazorpaySubscriptionId(subscriptionId)) {
+            _uiState.update {
+                it.copy(
+                    statusNotice = PremiumStatusNotice(
+                        title = "Invalid Subscription ID",
+                        message = "Subscription ID must start with sub_.",
+                        severity = PremiumNoticeSeverity.ERROR
+                    )
+                )
+            }
+            return
+        }
+        if (!networkCheck()) {
+            _uiState.update {
+                it.copy(
+                    statusNotice = PremiumStatusNotice(
+                        title = "You Are Offline",
+                        message = "Connect to the internet to verify your subscription on VEYRA servers.",
+                        severity = PremiumNoticeSeverity.ERROR
+                    )
+                )
+            }
+            return
+        }
+        if (!verifyRequestLock.compareAndSet(false, true)) return
+
+        _uiState.update { it.copy(isVerifyingPayment = true) }
+
+        viewModelScope.launch {
+            try {
+                val idToken = tokenProvider.getIdToken(forceRefresh = true).getOrElse { err ->
+                    _uiState.update {
+                        it.copy(
+                            isVerifyingPayment = false,
+                            statusNotice = PremiumStatusNotice(
+                                title = "Authentication Required",
+                                message = err.message ?: "Please sign in with Google again.",
+                                severity = PremiumNoticeSeverity.ERROR
+                            )
+                        )
+                    }
+                    return@launch
+                }
+
+                when (val res = apiClient.verifySubscriptionPayment(idToken, subscriptionId, paymentId, signature)) {
+                    is PaymentsApiResult.Success -> {
+                        val data = res.data
+                        val notice = buildStatusNoticeForEntitlement(
+                            data = data,
+                            fallbackEmail = signedInUser.email,
+                            silentOnPending = silentOnPending
+                        )
+                        applyServerEntitlement(
+                            response = data,
+                            fallbackUid = signedInUser.uid,
+                            successNotice = notice
+                        )
+                        _uiState.update {
+                            it.copy(
+                                isVerifyingPayment = false,
+                                backendReadiness = it.backendReadiness.copy(verificationEndpointAvailable = true)
+                            )
+                        }
+                    }
+
+                    is PaymentsApiResult.EndpointNotImplemented -> {
+                        _uiState.update {
+                            it.copy(
+                                isVerifyingPayment = false,
+                                backendReadiness = it.backendReadiness.copy(verificationEndpointAvailable = false),
+                                statusNotice = PremiumStatusNotice(
+                                    title = "Verification Endpoint Pending",
+                                    message = "POST /api/subscriptions/verify is not yet deployed on the Worker.",
+                                    severity = PremiumNoticeSeverity.WARNING
+                                )
+                            )
+                        }
+                    }
+
+                    is PaymentsApiResult.Unauthorized -> {
+                        _uiState.update {
+                            it.copy(
+                                isVerifyingPayment = false,
+                                statusNotice = PremiumStatusNotice(
+                                    title = "Session Expired",
+                                    message = res.message,
+                                    severity = PremiumNoticeSeverity.ERROR
+                                )
+                            )
+                        }
+                    }
+
+                    is PaymentsApiResult.NetworkError -> {
+                        _uiState.update {
+                            it.copy(
+                                isVerifyingPayment = false,
+                                statusNotice = PremiumStatusNotice(
+                                    title = "Verification Interrupted",
+                                    message = res.message,
+                                    severity = PremiumNoticeSeverity.WARNING
+                                )
+                            )
+                        }
+                    }
+
+                    is PaymentsApiResult.ServerError -> {
+                        _uiState.update {
+                            it.copy(
+                                isVerifyingPayment = false,
+                                statusNotice = PremiumStatusNotice(
+                                    title = "Verification Failed",
+                                    message = res.message,
+                                    severity = PremiumNoticeSeverity.ERROR
+                                )
+                            )
+                        }
+                    }
+                }
+            } finally {
+                verifyRequestLock.set(false)
+            }
+        }
+    }
+
+    /**
+     * Cancels the user's recurring Razorpay subscription strictly through the backend API.
+     * NEVER simulates cancellation locally.
+     */
+    fun cancelSubscriptionOnServer(
+        signedInUser: AuthUserProfile?,
+        cancelAtCycleEnd: Boolean = true
+    ) {
+        _uiState.update { it.copy(showCancelConfirmationDialog = false) }
+        val subId = _uiState.value.entitlement.razorpaySubscriptionId?.trim().orEmpty()
+        if (signedInUser == null) {
+            _uiState.update {
+                it.copy(
+                    statusNotice = PremiumStatusNotice(
+                        title = "Sign In Required",
+                        message = "Sign in with Google to cancel your subscription.",
+                        severity = PremiumNoticeSeverity.WARNING
+                    )
+                )
+            }
+            return
+        }
+        if (!PremiumBillingConfig.isValidRazorpaySubscriptionId(subId)) {
+            _uiState.update {
+                it.copy(
+                    statusNotice = PremiumStatusNotice(
+                        title = "No Active Recurring Subscription",
+                        message = "This account does not have an active recurring Razorpay subscription to cancel.",
+                        severity = PremiumNoticeSeverity.INFO
+                    )
+                )
+            }
+            return
+        }
+        if (!networkCheck()) {
+            _uiState.update {
+                it.copy(
+                    statusNotice = PremiumStatusNotice(
+                        title = "You Are Offline",
+                        message = "Connect to the internet to cancel your subscription with Razorpay.",
+                        severity = PremiumNoticeSeverity.ERROR
+                    )
+                )
+            }
+            return
+        }
+        if (!cancelRequestLock.compareAndSet(false, true)) return
+
+        _uiState.update {
+            it.copy(
+                isCancellingSubscription = true,
+                statusNotice = PremiumStatusNotice(
+                    title = "Cancelling Subscription",
+                    message = "Confirming cancellation with Razorpay servers...",
+                    severity = PremiumNoticeSeverity.INFO
+                )
+            )
+        }
+
+        viewModelScope.launch {
+            try {
+                val idToken = tokenProvider.getIdToken(forceRefresh = true).getOrElse { err ->
+                    _uiState.update {
+                        it.copy(
+                            isCancellingSubscription = false,
+                            statusNotice = PremiumStatusNotice(
+                                title = "Authentication Required",
+                                message = err.message ?: "Please sign in with Google again.",
+                                severity = PremiumNoticeSeverity.ERROR
+                            )
+                        )
+                    }
+                    return@launch
+                }
+
+                when (val res = apiClient.cancelSubscription(idToken, subId, cancelAtCycleEnd)) {
+                    is PaymentsApiResult.Success -> {
+                        val notice = PremiumStatusNotice(
+                            title = "Subscription Cancelled",
+                            message = if (res.data.cancelAtCycleEnd) {
+                                "Auto-renewal is turned off. Your Premium access remains active until the end of your current billing period."
+                            } else {
+                                "Your recurring subscription has been cancelled on Razorpay."
+                            },
+                            severity = PremiumNoticeSeverity.INFO
+                        )
+                        applyServerEntitlement(
+                            response = res.data,
+                            fallbackUid = signedInUser.uid,
+                            successNotice = notice
+                        )
+                        _uiState.update { it.copy(isCancellingSubscription = false) }
+                    }
+
+                    is PaymentsApiResult.EndpointNotImplemented -> {
+                        _uiState.update {
+                            it.copy(
+                                isCancellingSubscription = false,
+                                statusNotice = PremiumStatusNotice(
+                                    title = "Cancellation Endpoint Unavailable",
+                                    message = "POST /api/subscriptions/cancel is not yet deployed on the Worker. Your subscription was NOT cancelled locally.",
+                                    severity = PremiumNoticeSeverity.WARNING
+                                )
+                            )
+                        }
+                    }
+
+                    is PaymentsApiResult.Unauthorized -> {
+                        _uiState.update {
+                            it.copy(
+                                isCancellingSubscription = false,
+                                statusNotice = PremiumStatusNotice(
+                                    title = "Session Expired",
+                                    message = res.message,
+                                    severity = PremiumNoticeSeverity.ERROR
+                                )
+                            )
+                        }
+                    }
+
+                    is PaymentsApiResult.NetworkError -> {
+                        _uiState.update {
+                            it.copy(
+                                isCancellingSubscription = false,
+                                statusNotice = PremiumStatusNotice(
+                                    title = "Cancellation Failed",
+                                    message = res.message,
+                                    severity = PremiumNoticeSeverity.ERROR
+                                )
+                            )
+                        }
+                    }
+
+                    is PaymentsApiResult.ServerError -> {
+                        _uiState.update {
+                            it.copy(
+                                isCancellingSubscription = false,
+                                statusNotice = PremiumStatusNotice(
+                                    title = "Could Not Cancel Subscription",
+                                    message = res.message,
+                                    severity = PremiumNoticeSeverity.ERROR
+                                )
+                            )
+                        }
+                    }
+                }
+            } finally {
+                cancelRequestLock.set(false)
+            }
+        }
+    }
+
+    fun manageSubscription(signedInUser: AuthUserProfile?) {
+        val entitlement = _uiState.value.entitlement
+        val url = entitlement.shortUrl?.trim().orEmpty()
+        val plan = entitlement.activePlan ?: _uiState.value.selectedPlan
+        if (url.isNotEmpty() && RazorpayCheckoutLauncher.resolveSafeSubscriptionCheckoutUri(url).isSuccess) {
+            _uiState.update {
+                it.copy(
+                    pendingPaymentLinkLaunch = PaymentLinkLaunchRequest(
+                        plan = plan,
+                        paymentLinkUrl = url,
+                        subscriptionId = entitlement.razorpaySubscriptionId,
+                        isRecurringSubscriptionCheckout = true,
+                        userEmail = signedInUser?.email
+                    )
+                )
+            }
+        } else {
+            refreshPremiumStatusAndPlans(user = signedInUser, userInitiated = true)
+        }
     }
 
     /**
@@ -653,13 +1200,53 @@ class PremiumViewModel(
                                 data.status == SubscriptionEntitlementStatus.EXPIRED ->
                                     PremiumStatusNotice(
                                         title = "Premium Expired",
-                                        message = "Your previous Premium validity period has ended. Purchase Monthly (30 days) or Yearly (365 days) manually to renew.",
+                                        message = "Your previous Premium validity period has ended. Subscribe again to restore access.",
                                         severity = PremiumNoticeSeverity.WARNING
+                                    )
+                                data.status == SubscriptionEntitlementStatus.AUTHENTICATION_REQUIRED ->
+                                    PremiumStatusNotice(
+                                        title = "Authentication Required",
+                                        message = "Razorpay requires bank or mandate authentication to finish activating your subscription.",
+                                        severity = PremiumNoticeSeverity.WARNING
+                                    )
+                                data.status == SubscriptionEntitlementStatus.PAYMENT_FAILED ->
+                                    PremiumStatusNotice(
+                                        title = "Payment Failed",
+                                        message = "Your latest payment failed. Please retry checkout to activate VEYRA Premium.",
+                                        severity = PremiumNoticeSeverity.ERROR
+                                    )
+                                data.status == SubscriptionEntitlementStatus.HALTED ->
+                                    PremiumStatusNotice(
+                                        title = "Subscription Halted",
+                                        message = "Recurring billing was halted after failed renewal attempts. Please update your payment method.",
+                                        severity = PremiumNoticeSeverity.ERROR
+                                    )
+                                data.status == SubscriptionEntitlementStatus.PAST_DUE ->
+                                    PremiumStatusNotice(
+                                        title = "Payment Past Due",
+                                        message = "Your latest renewal payment is overdue. Complete payment to avoid losing Premium access.",
+                                        severity = PremiumNoticeSeverity.WARNING
+                                    )
+                                data.status == SubscriptionEntitlementStatus.CANCELLED ->
+                                    PremiumStatusNotice(
+                                        title = "Subscription Cancelled",
+                                        message = if (data.verified && data.cancelAtCycleEnd) {
+                                            "Auto-renewal is off. Access stays active until the end of your paid cycle."
+                                        } else {
+                                            "Your subscription has been cancelled."
+                                        },
+                                        severity = PremiumNoticeSeverity.INFO
+                                    )
+                                data.status == SubscriptionEntitlementStatus.PENDING ->
+                                    PremiumStatusNotice(
+                                        title = "Payment Pending",
+                                        message = "Your Razorpay subscription is waiting for payment confirmation.",
+                                        severity = PremiumNoticeSeverity.INFO
                                     )
                                 triggeredByPaymentReturn ->
                                     PremiumStatusNotice(
                                         title = "Awaiting Backend Payment Confirmation",
-                                        message = "No newly verified payment has arrived from Razorpay yet. Wait a few seconds and tap Check Premium Status, or tap Verify with Payment ID.",
+                                        message = "No newly verified payment has arrived from Razorpay yet. Wait a few seconds and tap Refresh Status, or tap Verify with Payment ID.",
                                         severity = PremiumNoticeSeverity.INFO
                                     )
                                 else ->
@@ -748,6 +1335,69 @@ class PremiumViewModel(
         }
     }
 
+    private fun buildStatusNoticeForEntitlement(
+        data: ServerEntitlementResponse,
+        fallbackEmail: String,
+        silentOnPending: Boolean
+    ): PremiumStatusNotice? {
+        return when {
+            data.duplicateIgnored && data.verified ->
+                PremiumStatusNotice(
+                    title = "Payment Already Applied",
+                    message = "This payment was already verified on your account. Duplicate activation was prevented.",
+                    severity = PremiumNoticeSeverity.INFO
+                )
+            data.verified && data.status == SubscriptionEntitlementStatus.ACTIVE ->
+                PremiumStatusNotice(
+                    title = "VEYRA Premium Activated",
+                    message = "Your ${data.plan?.displayTitle ?: "Premium"} subscription is verified and active.",
+                    severity = PremiumNoticeSeverity.SUCCESS
+                )
+            data.status == SubscriptionEntitlementStatus.AUTHENTICATION_REQUIRED ->
+                PremiumStatusNotice(
+                    title = "Authentication Required",
+                    message = "Complete Razorpay mandate/payment authentication to activate Premium.",
+                    severity = PremiumNoticeSeverity.WARNING
+                )
+            data.status == SubscriptionEntitlementStatus.PAYMENT_FAILED ->
+                PremiumStatusNotice(
+                    title = "Payment Failed",
+                    message = "Payment could not be completed. Please retry to activate Premium.",
+                    severity = PremiumNoticeSeverity.ERROR
+                )
+            data.status == SubscriptionEntitlementStatus.HALTED ->
+                PremiumStatusNotice(
+                    title = "Subscription Halted",
+                    message = "Subscription billing is halted. Update payment details to restore Premium.",
+                    severity = PremiumNoticeSeverity.ERROR
+                )
+            data.status == SubscriptionEntitlementStatus.PAST_DUE ->
+                PremiumStatusNotice(
+                    title = "Payment Past Due",
+                    message = "Renewal payment is past due. Complete payment to maintain uninterrupted access.",
+                    severity = PremiumNoticeSeverity.WARNING
+                )
+            data.status == SubscriptionEntitlementStatus.EXPIRED ->
+                PremiumStatusNotice(
+                    title = "Premium Expired",
+                    message = "This subscription has expired. Subscribe again to regain Premium access.",
+                    severity = PremiumNoticeSeverity.WARNING
+                )
+            silentOnPending ->
+                PremiumStatusNotice(
+                    title = "Awaiting Payment Confirmation",
+                    message = "We are waiting for Razorpay server confirmation for ${fallbackEmail.ifBlank { "your account" }}. Tap Refresh Status shortly.",
+                    severity = PremiumNoticeSeverity.INFO
+                )
+            else ->
+                PremiumStatusNotice(
+                    title = "Verification Pending",
+                    message = data.message ?: "Your subscription payment is still awaiting confirmation from Razorpay.",
+                    severity = PremiumNoticeSeverity.WARNING
+                )
+        }
+    }
+
     private fun applyServerEntitlement(
         response: ServerEntitlementResponse,
         fallbackUid: String?,
@@ -759,11 +1409,19 @@ class PremiumViewModel(
             firebaseUid = resolvedUid,
             status = response.status,
             activePlan = response.plan,
+            razorpaySubscriptionId = response.subscriptionId,
+            shortUrl = response.shortUrl,
             lastPaymentId = response.lastPaymentId,
+            lastPaymentStatus = response.lastPaymentStatus,
             razorpayStatusRaw = response.razorpayStatusRaw,
             activatedAtEpochMs = response.activatedAtEpochMs,
+            nextBillingAtEpochMs = response.nextBillingAtEpochMs,
             currentPeriodEndEpochMs = response.currentPeriodEndEpochMs,
-            autoRenewEnabled = false,
+            autoRenewEnabled = response.autoRenewEnabled,
+            cancelAtCycleEnd = response.cancelAtCycleEnd,
+            cancellationStatus = response.cancellationStatus,
+            cancelledAtEpochMs = response.cancelledAtEpochMs,
+            paymentHistory = response.paymentHistory,
             verifiedByServer = response.verified,
             lastSyncedAtEpochMs = now
         ).normalizedForCurrentTime(now)

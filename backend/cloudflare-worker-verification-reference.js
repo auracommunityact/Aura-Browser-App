@@ -40,32 +40,53 @@
  */
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const MAX_HISTORY_ENTRIES = 50;
 const FIREBASE_JWKS_URL =
   "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
 const PAYMENT_ID_PATTERN = /^pay_[A-Za-z0-9]{8,40}$/;
+const SUBSCRIPTION_ID_PATTERN = /^sub_[A-Za-z0-9]{8,40}$/;
+const SIGNATURE_HEX_PATTERN = /^[a-fA-F0-9]{64}$/;
 
 export const PREMIUM_PLANS = {
   monthly: {
     key: "monthly",
     display_name: "Monthly Premium",
+    plan_id: "plan_UAhPh8vJKD9Q12",
     payment_link_url: "https://rzp.io/rzp/r4S9hTKY",
     short_code: "r4S9hTKY",
     validity_days: 30,
     validity_ms: 30 * DAY_MS,
+    interval: "monthly",
+    default_total_count: 120,
     manual_renewal: true,
     auto_renew: false,
   },
   yearly: {
     key: "yearly",
     display_name: "Yearly Premium",
+    plan_id: "plan_UAhRPaNcy1lpQh",
     payment_link_url: "https://rzp.io/rzp/dQdoEXA",
     short_code: "dQdoEXA",
     validity_days: 365,
     validity_ms: 365 * DAY_MS,
+    interval: "yearly",
+    default_total_count: 10,
     manual_renewal: true,
     auto_renew: false,
   },
 };
+
+export const CANONICAL_SUBSCRIPTION_STATUSES = new Set([
+  "free",
+  "pending",
+  "active",
+  "authentication_required",
+  "payment_failed",
+  "cancelled",
+  "expired",
+  "halted",
+  "past_due",
+]);
 
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -109,6 +130,28 @@ async function computeHmacSha256Hex(secret, message) {
   return toHex(sigBuffer);
 }
 
+/**
+ * Verifies Razorpay Subscriptions payment signature:
+ *   HMAC-SHA256(razorpay_payment_id + "|" + razorpay_subscription_id, RAZORPAY_KEY_SECRET)
+ */
+export async function verifySubscriptionSignature({
+  paymentId,
+  subscriptionId,
+  signature,
+  keySecret,
+}) {
+  if (!keySecret || typeof keySecret !== "string") return false;
+  if (!PAYMENT_ID_PATTERN.test(String(paymentId || "").trim())) return false;
+  if (!SUBSCRIPTION_ID_PATTERN.test(String(subscriptionId || "").trim())) return false;
+  if (!SIGNATURE_HEX_PATTERN.test(String(signature || "").trim())) return false;
+
+  const expected = await computeHmacSha256Hex(
+    keySecret,
+    `${String(paymentId).trim()}|${String(subscriptionId).trim()}`
+  );
+  return timingSafeEqualHex(expected, String(signature).trim());
+}
+
 function base64UrlToUint8Array(base64Url) {
   const normalized = base64Url.replace(/-/g, "+").replace(/_/g, "/");
   const padding = normalized.length % 4 === 0 ? "" : "=".repeat(4 - (normalized.length % 4));
@@ -128,8 +171,21 @@ function normalizeEmail(raw) {
 
 function normalizePlanKey(raw) {
   const value = typeof raw === "string" ? raw.trim().toLowerCase() : "";
-  if (value === "monthly" || value === "r4s9htky") return "monthly";
-  if (value === "yearly" || value === "annual" || value === "dqdoexa") return "yearly";
+  if (
+    value === "monthly" ||
+    value === "r4s9htky" ||
+    value === PREMIUM_PLANS.monthly.plan_id.toLowerCase()
+  ) {
+    return "monthly";
+  }
+  if (
+    value === "yearly" ||
+    value === "annual" ||
+    value === "dqdoexa" ||
+    value === PREMIUM_PLANS.yearly.plan_id.toLowerCase()
+  ) {
+    return "yearly";
+  }
   return null;
 }
 
@@ -149,6 +205,8 @@ function getPlanEnvConfig(env, planKey) {
   if (planKey === "monthly") {
     return {
       ...base,
+      planId: (env.RAZORPAY_MONTHLY_PLAN_ID || base.plan_id).trim(),
+      totalCount: parsePositiveIntEnv(env.RAZORPAY_MONTHLY_TOTAL_COUNT) ?? base.default_total_count,
       expectedLinkId: (env.RAZORPAY_MONTHLY_PAYMENT_LINK_ID || "").trim() || null,
       expectedAmountSubunits: parsePositiveIntEnv(env.RAZORPAY_MONTHLY_AMOUNT_SUBUNITS),
       expectedCurrency: getExpectedCurrency(env),
@@ -156,10 +214,64 @@ function getPlanEnvConfig(env, planKey) {
   }
   return {
     ...base,
+    planId: (env.RAZORPAY_YEARLY_PLAN_ID || base.plan_id).trim(),
+    totalCount: parsePositiveIntEnv(env.RAZORPAY_YEARLY_TOTAL_COUNT) ?? base.default_total_count,
     expectedLinkId: (env.RAZORPAY_YEARLY_PAYMENT_LINK_ID || "").trim() || null,
     expectedAmountSubunits: parsePositiveIntEnv(env.RAZORPAY_YEARLY_AMOUNT_SUBUNITS),
     expectedCurrency: getExpectedCurrency(env),
   };
+}
+
+function resolvePlanKeyByPlanId(env, planId) {
+  const clean = String(planId || "").trim();
+  if (!clean) return null;
+  const monthlyCfg = getPlanEnvConfig(env, "monthly");
+  const yearlyCfg = getPlanEnvConfig(env, "yearly");
+  if (clean === monthlyCfg.planId || clean === PREMIUM_PLANS.monthly.plan_id) return "monthly";
+  if (clean === yearlyCfg.planId || clean === PREMIUM_PLANS.yearly.plan_id) return "yearly";
+  return null;
+}
+
+function epochSecToMs(value) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return null;
+  return value > 10_000_000_000 ? Math.floor(value) : Math.floor(value * 1000);
+}
+
+export function mapRazorpaySubscriptionStatus(rawStatus, currentEndMs = null, nowMs = Date.now()) {
+  const s = String(rawStatus || "").trim().toLowerCase();
+  switch (s) {
+    case "active":
+      if (currentEndMs !== null && currentEndMs <= nowMs) return "expired";
+      return "active";
+    case "authenticated":
+      return "authentication_required";
+    case "created":
+    case "pending_verification":
+      return "pending";
+    case "pending":
+      return "past_due";
+    case "halted":
+      return "halted";
+    case "cancelled":
+    case "canceled":
+      return "cancelled";
+    case "completed":
+    case "expired":
+      return "expired";
+    case "paused":
+      return "cancelled";
+    case "payment_failed":
+    case "failed":
+      return "payment_failed";
+    case "past_due":
+      return "past_due";
+    case "authentication_required":
+      return "authentication_required";
+    case "free":
+      return "free";
+    default:
+      return CANONICAL_SUBSCRIPTION_STATUSES.has(s) ? s : "pending";
+  }
 }
 
 function razorpayAuthHeader(env) {
@@ -170,19 +282,24 @@ function razorpayAuthHeader(env) {
   return `Basic ${credentials}`;
 }
 
-async function fetchRazorpayJson(env, path) {
-  const res = await fetch(`https://api.razorpay.com/v1${path}`, {
-    method: "GET",
+async function fetchRazorpayJson(env, path, options = {}) {
+  const method = options.method || "GET";
+  const init = {
+    method,
     headers: {
       Authorization: razorpayAuthHeader(env),
       "Content-Type": "application/json",
     },
-  });
+  };
+  if (options.body !== undefined) {
+    init.body = JSON.stringify(options.body);
+  }
+  const res = await fetch(`https://api.razorpay.com/v1${path}`, init);
   const text = await res.text();
   if (!res.ok) {
-    throw new Error(`Razorpay API error (${res.status}): ${text.slice(0, 200)}`);
+    throw new Error(`Razorpay API error (${res.status}): ${text.slice(0, 180)}`);
   }
-  return JSON.parse(text);
+  return text ? JSON.parse(text) : {};
 }
 
 /**
@@ -254,6 +371,23 @@ export async function verifyFirebaseIdToken(request, env) {
   }
 }
 
+async function appendPaymentHistory(env, uid, entry) {
+  if (!env.SUBSCRIPTIONS_KV || !uid || !entry?.payment_id) return [];
+  const key = `sub_history:${uid}`;
+  const existing = (await env.SUBSCRIPTIONS_KV.get(key, "json")) || [];
+  const list = Array.isArray(existing) ? existing : [];
+  const filtered = list.filter((item) => item?.payment_id !== entry.payment_id);
+  const updated = [entry, ...filtered].slice(0, MAX_HISTORY_ENTRIES);
+  await env.SUBSCRIPTIONS_KV.put(key, JSON.stringify(updated));
+  return updated;
+}
+
+async function getPaymentHistory(env, uid) {
+  if (!env.SUBSCRIPTIONS_KV || !uid) return [];
+  const existing = await env.SUBSCRIPTIONS_KV.get(`sub_history:${uid}`, "json");
+  return Array.isArray(existing) ? existing : [];
+}
+
 /**
  * Pure helper computing new Premium activation & expiry timestamps.
  * - Monthly: +30 days
@@ -291,6 +425,83 @@ export function computePremiumValidityWindow(existingRecord, planKey, nowMs = Da
     last_renewed_at: nowMs,
     expires_at: nowMs + plan.validity_ms,
     extended_from_existing_expiry: false,
+  };
+}
+
+export function validateSubscriptionAgainstPlan({
+  subscription,
+  payment = null,
+  planMeta = null,
+  env,
+  expectedPlanHint = null,
+}) {
+  if (!subscription || typeof subscription !== "object") {
+    return { ok: false, reason: "Missing Razorpay subscription object." };
+  }
+  const subId = String(subscription.id || "").trim();
+  if (!SUBSCRIPTION_ID_PATTERN.test(subId)) {
+    return { ok: false, reason: "Invalid Razorpay subscription ID." };
+  }
+
+  const planId = String(subscription.plan_id || "").trim();
+  const matchedPlanKey = resolvePlanKeyByPlanId(env, planId);
+  if (!matchedPlanKey) {
+    return {
+      ok: false,
+      reason: "Subscription does not belong to an authorized VEYRA Monthly or Yearly plan.",
+    };
+  }
+  if (expectedPlanHint && matchedPlanKey !== expectedPlanHint) {
+    return {
+      ok: false,
+      reason: `Subscription belongs to '${matchedPlanKey}', not '${expectedPlanHint}'.`,
+    };
+  }
+
+  const cfg = getPlanEnvConfig(env, matchedPlanKey);
+
+  if (payment) {
+    const payStatus = String(payment.status || "").trim().toLowerCase();
+    if (payStatus !== "captured") {
+      return {
+        ok: false,
+        reason: `Payment status is '${payStatus || "unknown"}'; only captured payments can activate Premium.`,
+      };
+    }
+
+    const expectedCurrency = String(planMeta?.item?.currency || cfg.expectedCurrency).toUpperCase();
+    const actualCurrency = String(payment.currency || "").trim().toUpperCase();
+    if (!actualCurrency || actualCurrency !== expectedCurrency) {
+      return {
+        ok: false,
+        reason: `Currency mismatch: expected ${expectedCurrency}, got ${actualCurrency || "none"}.`,
+      };
+    }
+
+    const planAmount =
+      typeof planMeta?.item?.amount === "number" && planMeta.item.amount > 0
+        ? planMeta.item.amount
+        : cfg.expectedAmountSubunits;
+    const actualAmount = Number(payment.amount);
+    if (!planAmount || !Number.isFinite(actualAmount) || actualAmount !== planAmount) {
+      return {
+        ok: false,
+        reason: "Payment amount could not be verified against the configured plan price.",
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    planKey: matchedPlanKey,
+    planId: cfg.planId,
+    subscriptionId: subId,
+    amountSubunits: payment
+      ? Number(payment.amount)
+      : planMeta?.item?.amount ?? cfg.expectedAmountSubunits ?? null,
+    currency: payment
+      ? String(payment.currency).toUpperCase()
+      : String(planMeta?.item?.currency || cfg.expectedCurrency).toUpperCase(),
   };
 }
 
@@ -394,7 +605,7 @@ export function validatePaymentAgainstPlan({ payment, paymentLink, env, expected
   };
 }
 
-function buildEntitlementPayload(uid, record, nowMs = Date.now()) {
+function buildEntitlementPayload(uid, record, nowMs = Date.now(), paymentHistory = null) {
   if (!record) {
     return {
       uid,
@@ -402,53 +613,88 @@ function buildEntitlementPayload(uid, record, nowMs = Date.now()) {
       is_premium: false,
       status: "free",
       auto_renew: false,
-      renewal_mode: "manual",
+      renewal_mode: "automatic",
+      payment_history: Array.isArray(paymentHistory) ? paymentHistory : [],
     };
   }
 
   const expiresAtMs =
     typeof record.expires_at === "number"
       ? record.expires_at
-      : typeof record.current_end === "number"
-        ? record.current_end * 1000
-        : null;
+      : epochSecToMs(record.current_end);
   const activatedAtMs =
     typeof record.activated_at === "number"
       ? record.activated_at
-      : typeof record.current_start === "number"
-        ? record.current_start * 1000
-        : null;
+      : epochSecToMs(record.current_start);
+  const nextBillingAtMs =
+    typeof record.next_billing_at === "number"
+      ? record.next_billing_at
+      : epochSecToMs(record.charge_at) ?? (record.auto_renew ? expiresAtMs : null);
 
-  let status = String(record.status || "free").toLowerCase();
+  let status = mapRazorpaySubscriptionStatus(record.status || "free", expiresAtMs, nowMs);
   if (status === "active" && expiresAtMs !== null && expiresAtMs <= nowMs) {
     status = "expired";
   }
-  const verified = Boolean(record.verified) && status === "active";
+
+  const isCancelAtCycleEnd =
+    Boolean(record.cancel_at_cycle_end) ||
+    String(record.cancellation_status || "").toLowerCase() === "scheduled_at_cycle_end";
+
+  const withinPaidGraceWindow =
+    status === "cancelled" &&
+    isCancelAtCycleEnd &&
+    Boolean(record.verified) &&
+    expiresAtMs !== null &&
+    expiresAtMs > nowMs;
+
+  const verified = Boolean(record.verified) && (status === "active" || withinPaidGraceWindow);
   const planKey = normalizePlanKey(record.plan);
   const planMeta = planKey ? PREMIUM_PLANS[planKey] : null;
+  const isRecurring =
+    record.renewal_mode === "automatic" ||
+    (typeof record.subscription_id === "string" && record.subscription_id.startsWith("sub_"));
+  const autoRenew =
+    isRecurring &&
+    Boolean(record.auto_renew) &&
+    !isCancelAtCycleEnd &&
+    status === "active";
 
   return {
     uid,
     verified,
     is_premium: verified,
     status,
-    razorpay_status: record.razorpay_status || (verified ? "captured" : status),
+    razorpay_status: record.razorpay_status || (verified ? "active" : status),
     plan: planKey,
+    plan_id: record.plan_id || planMeta?.plan_id || null,
+    subscription_id: record.subscription_id || null,
+    short_url: record.short_url || null,
     payment_link_url: record.payment_link_url || planMeta?.payment_link_url || null,
     payment_link_id: record.payment_link_id || null,
     last_payment_id: record.last_payment_id || null,
+    last_payment_status: record.last_payment_status || null,
     activated_at: activatedAtMs,
+    next_billing_at: autoRenew ? nextBillingAtMs : null,
     expires_at: expiresAtMs,
     current_period_end: expiresAtMs,
-    auto_renew: false,
-    renewal_mode: "manual",
+    auto_renew: autoRenew,
+    renewal_mode: isRecurring ? "automatic" : "manual",
+    cancel_at_cycle_end: isCancelAtCycleEnd,
+    cancellation_status:
+      record.cancellation_status ||
+      (status === "cancelled"
+        ? isCancelAtCycleEnd
+          ? "scheduled_at_cycle_end"
+          : "cancelled"
+        : "none"),
+    cancelled_at: typeof record.cancelled_at === "number" ? record.cancelled_at : null,
     updated_at: record.updated_at || nowMs,
+    payment_history: Array.isArray(paymentHistory) ? paymentHistory : [],
   };
 }
 
 /**
  * Atomically applies a verified, captured Razorpay Payment Link payment to a user's entitlement.
- * Prevents duplicate payment processing via `payment_processed:<paymentId>` in SUBSCRIPTIONS_KV.
  */
 async function applyVerifiedPaymentForUser({ env, uid, payment, validation }) {
   const paymentId = String(payment.id).trim();
@@ -479,20 +725,25 @@ async function applyVerifiedPaymentForUser({ env, uid, payment, validation }) {
     status: "active",
     razorpay_status: "captured",
     plan: validation.planKey,
+    plan_id: getPlanEnvConfig(env, validation.planKey)?.planId || null,
+    subscription_id: existingRecord?.subscription_id || null,
     payment_link_id: validation.paymentLinkId,
     payment_link_url: validation.paymentLinkUrl,
     last_payment_id: paymentId,
+    last_payment_status: "captured",
     last_amount_subunits: validation.amountSubunits,
     last_currency: validation.currency,
     activated_at: window.activated_at,
     last_renewed_at: window.last_renewed_at,
     expires_at: window.expires_at,
+    next_billing_at: null,
     auto_renew: false,
     renewal_mode: "manual",
+    cancel_at_cycle_end: false,
+    cancellation_status: "none",
     updated_at: nowMs,
   };
 
-  // Persist idempotency marker + updated user entitlement in the existing KV store
   await Promise.all([
     env.SUBSCRIPTIONS_KV.put(
       processedKey,
@@ -503,10 +754,21 @@ async function applyVerifiedPaymentForUser({ env, uid, payment, validation }) {
         amount: validation.amountSubunits,
         currency: validation.currency,
         processed_at: nowMs,
+        source: "payment_link",
       })
     ),
     env.SUBSCRIPTIONS_KV.put(`user_sub:${uid}`, JSON.stringify(updatedRecord)),
     env.SUBSCRIPTIONS_KV.delete(`user_pending_intent:${uid}`),
+    appendPaymentHistory(env, uid, {
+      payment_id: paymentId,
+      subscription_id: null,
+      plan: validation.planKey,
+      amount: validation.amountSubunits,
+      currency: validation.currency,
+      status: "captured",
+      paid_at: epochSecToMs(payment.created_at) || nowMs,
+      source: "payment_link",
+    }),
   ]);
 
   return {
@@ -516,64 +778,259 @@ async function applyVerifiedPaymentForUser({ env, uid, payment, validation }) {
   };
 }
 
-/**
- * 1. GET /api/subscriptions/plans (and /api/payment-links/plans)
- * Returns canonical Razorpay Payment Links, validity durations (30 / 365 days), manual renewal flag,
- * and authoritative server pricing fetched from Razorpay Payment Links API (or env vars).
- */
-export async function handleGetPlans(env) {
-  const cacheKey = "cache:razorpay_payment_link_plans_v2";
-  if (env.SUBSCRIPTIONS_KV) {
-    const cached = await env.SUBSCRIPTIONS_KV.get(cacheKey, "json");
-    if (cached) {
-      return jsonResponse({ plans: cached, payment_mode: "LIVE", renewal_mode: "manual" });
+async function applyAuthoritativeSubscriptionState({
+  env,
+  uid,
+  subscription,
+  payment = null,
+  planKey,
+  planId,
+  eventReason = "sync",
+}) {
+  const nowMs = Date.now();
+  const subId = String(subscription.id).trim();
+  const existingRecord = (await env.SUBSCRIPTIONS_KV.get(`user_sub:${uid}`, "json")) || null;
+
+  const paymentId = payment?.id ? String(payment.id).trim() : null;
+  if (paymentId) {
+    const processedKey = `payment_processed:${paymentId}`;
+    const already = await env.SUBSCRIPTIONS_KV.get(processedKey, "json");
+    if (already && already.uid && already.uid !== uid) {
+      return {
+        conflict: true,
+        error: "This payment has already been associated with a different account.",
+      };
+    }
+    if (already && eventReason === "verify") {
+      return {
+        duplicate: true,
+        record: existingRecord,
+      };
     }
   }
 
-  const fetchLinkPricing = async (planKey) => {
+  const rawStatus = String(subscription.status || "").trim().toLowerCase();
+  const currentEndMs =
+    epochSecToMs(subscription.current_end) ??
+    epochSecToMs(subscription.end_at) ??
+    (existingRecord?.subscription_id === subId ? existingRecord?.expires_at ?? null : null);
+  const currentStartMs =
+    epochSecToMs(subscription.current_start) ??
+    epochSecToMs(subscription.start_at) ??
+    (existingRecord?.subscription_id === subId ? existingRecord?.activated_at ?? null : null);
+  const chargeAtMs = epochSecToMs(subscription.charge_at) ?? currentEndMs;
+
+  let canonicalStatus = mapRazorpaySubscriptionStatus(rawStatus, currentEndMs, nowMs);
+  if (eventReason === "payment_failed") {
+    canonicalStatus = "payment_failed";
+  }
+
+  const isPaymentCaptured = String(payment?.status || "").toLowerCase() === "captured";
+  const isActivated = canonicalStatus === "active" || isPaymentCaptured;
+  const effectiveStatus =
+    isPaymentCaptured && canonicalStatus === "pending" ? "active" : canonicalStatus;
+
+  const planMeta = PREMIUM_PLANS[planKey];
+  const resolvedExpiresAt =
+    currentEndMs ??
+    (isActivated ? (currentStartMs || nowMs) + (planMeta?.validity_ms || 30 * DAY_MS) : null);
+
+  const isCancelled = effectiveStatus === "cancelled";
+  const cancelAtCycleEnd = Boolean(
+    subscription.cancel_at_cycle_end ||
+      (isCancelled && existingRecord?.cancel_at_cycle_end) ||
+      (isCancelled &&
+        resolvedExpiresAt !== null &&
+        resolvedExpiresAt > nowMs &&
+        subscription.ended_at == null)
+  );
+  const autoRenew = effectiveStatus === "active" && !cancelAtCycleEnd;
+
+  const updatedRecord = {
+    ...(existingRecord || {}),
+    uid,
+    verified:
+      isActivated &&
+      (effectiveStatus === "active" ||
+        (isCancelled && cancelAtCycleEnd && resolvedExpiresAt !== null && resolvedExpiresAt > nowMs)),
+    status: effectiveStatus,
+    razorpay_status: rawStatus || effectiveStatus,
+    plan: planKey,
+    plan_id: planId,
+    subscription_id: subId,
+    short_url: subscription.short_url || existingRecord?.short_url || null,
+    last_payment_id: paymentId || existingRecord?.last_payment_id || null,
+    last_payment_status: payment?.status
+      ? String(payment.status).toLowerCase()
+      : eventReason === "payment_failed"
+        ? "failed"
+        : existingRecord?.last_payment_status || null,
+    last_amount_subunits:
+      typeof payment?.amount === "number"
+        ? payment.amount
+        : existingRecord?.last_amount_subunits ?? null,
+    last_currency: payment?.currency
+      ? String(payment.currency).toUpperCase()
+      : existingRecord?.last_currency || getExpectedCurrency(env),
+    activated_at: isActivated
+      ? currentStartMs || existingRecord?.activated_at || nowMs
+      : existingRecord?.activated_at || null,
+    last_renewed_at: isPaymentCaptured ? nowMs : existingRecord?.last_renewed_at || null,
+    next_billing_at: autoRenew ? chargeAtMs : null,
+    expires_at: resolvedExpiresAt,
+    auto_renew: autoRenew,
+    renewal_mode: "automatic",
+    cancel_at_cycle_end: cancelAtCycleEnd,
+    cancellation_status: isCancelled
+      ? cancelAtCycleEnd
+        ? "scheduled_at_cycle_end"
+        : "cancelled"
+      : existingRecord?.cancellation_status === "scheduled_at_cycle_end" &&
+          effectiveStatus === "active"
+        ? "none"
+        : existingRecord?.cancellation_status || "none",
+    cancelled_at: isCancelled
+      ? existingRecord?.cancelled_at || epochSecToMs(subscription.ended_at) || nowMs
+      : null,
+    previous_subscription_id:
+      existingRecord?.subscription_id && existingRecord.subscription_id !== subId
+        ? existingRecord.subscription_id
+        : existingRecord?.previous_subscription_id || null,
+    updated_at: nowMs,
+  };
+
+  const writes = [
+    env.SUBSCRIPTIONS_KV.put(`user_sub:${uid}`, JSON.stringify(updatedRecord)),
+    env.SUBSCRIPTIONS_KV.put(
+      `sub_owner:${subId}`,
+      JSON.stringify({
+        uid,
+        plan: planKey,
+        plan_id: planId,
+        email: normalizeEmail(subscription?.notes?.email || payment?.email) || null,
+        updated_at: nowMs,
+      })
+    ),
+  ];
+
+  if (paymentId && payment) {
+    if (isPaymentCaptured) {
+      writes.push(
+        env.SUBSCRIPTIONS_KV.put(
+          `payment_processed:${paymentId}`,
+          JSON.stringify({
+            payment_id: paymentId,
+            subscription_id: subId,
+            uid,
+            plan: planKey,
+            amount: payment.amount ?? null,
+            currency: payment.currency
+              ? String(payment.currency).toUpperCase()
+              : getExpectedCurrency(env),
+            processed_at: nowMs,
+            source: "subscription",
+          })
+        )
+      );
+    }
+    writes.push(
+      appendPaymentHistory(env, uid, {
+        payment_id: paymentId,
+        subscription_id: subId,
+        plan: planKey,
+        amount: typeof payment.amount === "number" ? payment.amount : null,
+        currency: payment.currency
+          ? String(payment.currency).toUpperCase()
+          : getExpectedCurrency(env),
+        status: String(payment.status || "unknown").toLowerCase(),
+        paid_at: epochSecToMs(payment.created_at) || nowMs,
+        source: "subscription",
+      })
+    );
+  }
+
+  await Promise.all(writes);
+
+  return {
+    duplicate: false,
+    record: updatedRecord,
+  };
+}
+
+/**
+ * 1. GET /api/subscriptions/plans (and /api/payment-links/plans)
+ */
+export async function handleGetPlans(env) {
+  const cacheKey = "cache:razorpay_plans_v3";
+  if (env.SUBSCRIPTIONS_KV) {
+    const cached = await env.SUBSCRIPTIONS_KV.get(cacheKey, "json");
+    if (cached) {
+      return jsonResponse({ plans: cached, payment_mode: "LIVE", renewal_mode: "automatic" });
+    }
+  }
+
+  const fetchPlanPricing = async (planKey) => {
     const cfg = getPlanEnvConfig(env, planKey);
     let amount = cfg.expectedAmountSubunits;
     let currency = cfg.expectedCurrency;
+    let billingPeriod = cfg.interval;
 
-    if (cfg.expectedLinkId && env.RAZORPAY_KEY_ID && env.RAZORPAY_KEY_SECRET) {
+    if (env.RAZORPAY_KEY_ID && env.RAZORPAY_KEY_SECRET) {
       try {
-        const plink = await fetchRazorpayJson(
-          env,
-          `/payment_links/${encodeURIComponent(cfg.expectedLinkId)}`
-        );
-        if (typeof plink?.amount === "number" && plink.amount > 0) {
-          amount = plink.amount;
+        const planApi = await fetchRazorpayJson(env, `/plans/${encodeURIComponent(cfg.planId)}`);
+        if (typeof planApi?.item?.amount === "number" && planApi.item.amount > 0) {
+          amount = planApi.item.amount;
         }
-        if (typeof plink?.currency === "string" && plink.currency.trim()) {
-          currency = plink.currency.trim().toUpperCase();
+        if (typeof planApi?.item?.currency === "string" && planApi.item.currency.trim()) {
+          currency = planApi.item.currency.trim().toUpperCase();
+        }
+        if (typeof planApi?.period === "string" && planApi.period.trim()) {
+          billingPeriod = planApi.period.trim().toLowerCase();
         }
       } catch {
-        // Keep configured env pricing if Razorpay metadata lookup transiently fails
+        if (cfg.expectedLinkId) {
+          try {
+            const plink = await fetchRazorpayJson(
+              env,
+              `/payment_links/${encodeURIComponent(cfg.expectedLinkId)}`
+            );
+            if (typeof plink?.amount === "number" && plink.amount > 0) {
+              amount = plink.amount;
+            }
+            if (typeof plink?.currency === "string" && plink.currency.trim()) {
+              currency = plink.currency.trim().toUpperCase();
+            }
+          } catch {
+            // Keep configured env pricing or null — never invent prices
+          }
+        }
       }
     }
 
     return {
       plan: planKey,
+      plan_id: cfg.planId,
+      billing_period: billingPeriod,
       payment_link_url: cfg.payment_link_url,
       payment_link_id: cfg.expectedLinkId,
       validity_days: cfg.validity_days,
-      manual_renewal: true,
-      auto_renew: false,
+      manual_renewal: false,
+      auto_renew: true,
       amount: amount ?? null,
       currency: amount ? currency : null,
     };
   };
 
   const [monthly, yearly] = await Promise.all([
-    fetchLinkPricing("monthly"),
-    fetchLinkPricing("yearly"),
+    fetchPlanPricing("monthly"),
+    fetchPlanPricing("yearly"),
   ]);
   const plans = { monthly, yearly };
 
   if (env.SUBSCRIPTIONS_KV) {
     await env.SUBSCRIPTIONS_KV.put(cacheKey, JSON.stringify(plans), { expirationTtl: 600 });
   }
-  return jsonResponse({ plans, payment_mode: "LIVE", renewal_mode: "manual" });
+  return jsonResponse({ plans, payment_mode: "LIVE", renewal_mode: "automatic" });
 }
 
 /**
@@ -759,17 +1216,393 @@ export async function handleVerifyPaymentLinkPayment(
     return jsonResponse({ error: result.error, verified: false }, 409);
   }
 
+  const history = await getPaymentHistory(env, verifiedUser.uid);
   return jsonResponse({
-    ...buildEntitlementPayload(verifiedUser.uid, result.record),
+    ...buildEntitlementPayload(verifiedUser.uid, result.record, Date.now(), history),
     duplicate_ignored: Boolean(result.duplicate),
     extended_from_existing_expiry: Boolean(result.extended),
   });
 }
 
 /**
+ * POST /api/subscriptions/create
+ * Creates a recurring Razorpay Subscription bound to the authenticated Firebase UID.
+ */
+export async function handleCreateSubscription(request, env, authVerifier = verifyFirebaseIdToken) {
+  const verifiedUser = await authVerifier(request, env);
+  if (!verifiedUser?.uid) {
+    return jsonResponse({ error: "Unauthorized" }, 401);
+  }
+
+  const body = await request.json().catch(() => null);
+  const planKey = normalizePlanKey(body?.plan || body?.plan_id);
+  if (!planKey) {
+    return jsonResponse({ error: "Invalid plan. Choose 'monthly' or 'yearly'." }, 400);
+  }
+  const isUpgrade = Boolean(body?.upgrade);
+
+  const planCfg = getPlanEnvConfig(env, planKey);
+  if (!env.RAZORPAY_KEY_ID || !env.RAZORPAY_KEY_SECRET) {
+    return jsonResponse({ error: "Payment service is not configured on the server." }, 503);
+  }
+
+  const existingRecord = env.SUBSCRIPTIONS_KV
+    ? await env.SUBSCRIPTIONS_KV.get(`user_sub:${verifiedUser.uid}`, "json")
+    : null;
+
+  let planMeta = null;
+  try {
+    planMeta = await fetchRazorpayJson(env, `/plans/${encodeURIComponent(planCfg.planId)}`);
+  } catch {
+    planMeta = null;
+  }
+
+  const createPayload = {
+    plan_id: planCfg.planId,
+    total_count: planCfg.totalCount,
+    quantity: 1,
+    customer_notify: 1,
+    notes: {
+      firebase_uid: verifiedUser.uid,
+      plan: planKey,
+      ...(verifiedUser.email ? { email: verifiedUser.email } : {}),
+      ...(isUpgrade ? { upgrade_from_plan: existingRecord?.plan || "unknown" } : {}),
+    },
+  };
+
+  let razorpaySub;
+  try {
+    razorpaySub = await fetchRazorpayJson(env, "/subscriptions", {
+      method: "POST",
+      body: createPayload,
+    });
+  } catch {
+    return jsonResponse(
+      { error: "Unable to create Razorpay subscription right now. Please try again." },
+      502
+    );
+  }
+
+  const subId = String(razorpaySub?.id || "").trim();
+  if (!SUBSCRIPTION_ID_PATTERN.test(subId)) {
+    return jsonResponse({ error: "Unexpected response from payment provider." }, 502);
+  }
+
+  const nowMs = Date.now();
+  if (env.SUBSCRIPTIONS_KV) {
+    const writes = [
+      env.SUBSCRIPTIONS_KV.put(
+        `sub_owner:${subId}`,
+        JSON.stringify({
+          uid: verifiedUser.uid,
+          email: verifiedUser.email || null,
+          plan: planKey,
+          plan_id: planCfg.planId,
+          created_at: nowMs,
+          upgrade_from_subscription_id: isUpgrade ? existingRecord?.subscription_id || null : null,
+        })
+      ),
+    ];
+    if (verifiedUser.email) {
+      writes.push(
+        env.SUBSCRIPTIONS_KV.put(
+          `email_to_uid:${verifiedUser.email}`,
+          JSON.stringify({
+            uid: verifiedUser.uid,
+            email: verifiedUser.email,
+            updated_at: nowMs,
+          })
+        )
+      );
+    }
+
+    const currentIsActive =
+      Boolean(existingRecord?.verified) &&
+      String(existingRecord?.status || "").toLowerCase() === "active" &&
+      (typeof existingRecord?.expires_at !== "number" || existingRecord.expires_at > nowMs);
+
+    if (!currentIsActive) {
+      writes.push(
+        env.SUBSCRIPTIONS_KV.put(
+          `user_sub:${verifiedUser.uid}`,
+          JSON.stringify({
+            uid: verifiedUser.uid,
+            verified: false,
+            status: "pending",
+            razorpay_status: String(razorpaySub.status || "created").toLowerCase(),
+            plan: planKey,
+            plan_id: planCfg.planId,
+            subscription_id: subId,
+            short_url: razorpaySub.short_url || null,
+            auto_renew: true,
+            renewal_mode: "automatic",
+            cancel_at_cycle_end: false,
+            cancellation_status: "none",
+            updated_at: nowMs,
+          })
+        )
+      );
+    }
+    await Promise.all(writes);
+  }
+
+  const amount =
+    typeof planMeta?.item?.amount === "number" && planMeta.item.amount > 0
+      ? planMeta.item.amount
+      : planCfg.expectedAmountSubunits ?? null;
+  const currency = amount
+    ? String(planMeta?.item?.currency || planCfg.expectedCurrency).toUpperCase()
+    : null;
+
+  return jsonResponse({
+    subscription_id: subId,
+    short_url: razorpaySub.short_url || null,
+    key_id: env.RAZORPAY_KEY_ID,
+    plan: planKey,
+    plan_id: planCfg.planId,
+    status: mapRazorpaySubscriptionStatus(razorpaySub.status || "created"),
+    validity_days: planCfg.validity_days,
+    auto_renew: true,
+    renewal_mode: "automatic",
+    amount,
+    currency,
+    upgrade: isUpgrade,
+  });
+}
+
+/**
+ * POST /api/subscriptions/verify
+ * Independently verifies HMAC signature (when provided), ownership, and authoritative Razorpay state.
+ */
+export async function handleVerifySubscriptionPayment(
+  request,
+  env,
+  authVerifier = verifyFirebaseIdToken
+) {
+  const verifiedUser = await authVerifier(request, env);
+  if (!verifiedUser?.uid) {
+    return jsonResponse({ error: "Unauthorized" }, 401);
+  }
+
+  const body = await request.json().catch(() => null);
+  const paymentId = String(body?.razorpay_payment_id || body?.payment_id || "").trim();
+  const subscriptionId = String(body?.razorpay_subscription_id || body?.subscription_id || "").trim();
+  const signature = String(body?.razorpay_signature || body?.signature || "").trim();
+
+  if (!SUBSCRIPTION_ID_PATTERN.test(subscriptionId)) {
+    return jsonResponse({ error: "Invalid Razorpay Subscription ID." }, 400);
+  }
+  if (paymentId && !PAYMENT_ID_PATTERN.test(paymentId)) {
+    return jsonResponse({ error: "Invalid Razorpay Payment ID." }, 400);
+  }
+
+  if (signature) {
+    if (!paymentId) {
+      return jsonResponse({ error: "Payment ID is required to verify payment signature." }, 400);
+    }
+    const validSig = await verifySubscriptionSignature({
+      paymentId,
+      subscriptionId,
+      signature,
+      keySecret: env.RAZORPAY_KEY_SECRET,
+    });
+    if (!validSig) {
+      return jsonResponse({ error: "Invalid payment signature.", verified: false }, 403);
+    }
+  }
+
+  const ownerRecord = env.SUBSCRIPTIONS_KV
+    ? await env.SUBSCRIPTIONS_KV.get(`sub_owner:${subscriptionId}`, "json")
+    : null;
+  if (ownerRecord?.uid && ownerRecord.uid !== verifiedUser.uid) {
+    return jsonResponse(
+      { error: "This subscription belongs to a different account.", verified: false },
+      403
+    );
+  }
+
+  let subscription;
+  let payment = null;
+  let planMeta = null;
+  try {
+    subscription = await fetchRazorpayJson(
+      env,
+      `/subscriptions/${encodeURIComponent(subscriptionId)}`
+    );
+    if (paymentId) {
+      payment = await fetchRazorpayJson(env, `/payments/${encodeURIComponent(paymentId)}`);
+    }
+    if (subscription?.plan_id) {
+      planMeta = await fetchRazorpayJson(
+        env,
+        `/plans/${encodeURIComponent(subscription.plan_id)}`
+      ).catch(() => null);
+    }
+  } catch {
+    return jsonResponse(
+      { error: "Unable to verify subscription with Razorpay right now.", verified: false },
+      502
+    );
+  }
+
+  const noteUid = String(subscription?.notes?.firebase_uid || "").trim() || null;
+  const ownerEmail = normalizeEmail(subscription?.notes?.email || payment?.email);
+  const ownsByKv = ownerRecord?.uid === verifiedUser.uid;
+  const ownsByNote = noteUid !== null && noteUid === verifiedUser.uid;
+  const ownsByEmail =
+    verifiedUser.email !== null && ownerEmail !== null && ownerEmail === verifiedUser.email;
+
+  if (!ownsByKv && !ownsByNote && !ownsByEmail) {
+    return jsonResponse(
+      { error: "This subscription does not match your signed-in account.", verified: false },
+      403
+    );
+  }
+
+  if (payment?.subscription_id && payment.subscription_id !== subscriptionId) {
+    return jsonResponse({ error: "Payment does not belong to this subscription.", verified: false }, 403);
+  }
+
+  const validation = validateSubscriptionAgainstPlan({
+    subscription,
+    payment,
+    planMeta,
+    env,
+  });
+  if (!validation.ok) {
+    return jsonResponse({ error: validation.reason, verified: false }, 403);
+  }
+
+  const result = await applyAuthoritativeSubscriptionState({
+    env,
+    uid: verifiedUser.uid,
+    subscription,
+    payment,
+    planKey: validation.planKey,
+    planId: validation.planId,
+    eventReason: "verify",
+  });
+
+  if (result.conflict) {
+    return jsonResponse({ error: result.error, verified: false }, 409);
+  }
+
+  if (
+    ownerRecord?.upgrade_from_subscription_id &&
+    ownerRecord.upgrade_from_subscription_id !== subscriptionId &&
+    result.record?.verified
+  ) {
+    await fetchRazorpayJson(
+      env,
+      `/subscriptions/${encodeURIComponent(ownerRecord.upgrade_from_subscription_id)}/cancel`,
+      { method: "POST", body: { cancel_at_cycle_end: 1 } }
+    ).catch(() => null);
+  }
+
+  const history = await getPaymentHistory(env, verifiedUser.uid);
+  return jsonResponse({
+    ...buildEntitlementPayload(verifiedUser.uid, result.record, Date.now(), history),
+    duplicate_ignored: Boolean(result.duplicate),
+    signature_verified: Boolean(signature),
+  });
+}
+
+/**
+ * POST /api/subscriptions/cancel
+ * Cancels subscription via authoritative Razorpay API (never simulated locally).
+ */
+export async function handleCancelSubscription(request, env, authVerifier = verifyFirebaseIdToken) {
+  const verifiedUser = await authVerifier(request, env);
+  if (!verifiedUser?.uid) {
+    return jsonResponse({ error: "Unauthorized" }, 401);
+  }
+
+  const body = await request.json().catch(() => ({}));
+  const cancelAtCycleEnd = body?.cancel_at_cycle_end !== false;
+
+  const record = await env.SUBSCRIPTIONS_KV.get(`user_sub:${verifiedUser.uid}`, "json");
+  const subId = String(body?.subscription_id || record?.subscription_id || "").trim();
+
+  if (!SUBSCRIPTION_ID_PATTERN.test(subId)) {
+    return jsonResponse(
+      { error: "No recurring Razorpay subscription found to cancel for this account." },
+      400
+    );
+  }
+
+  const owner = await env.SUBSCRIPTIONS_KV.get(`sub_owner:${subId}`, "json");
+  if (
+    (owner?.uid && owner.uid !== verifiedUser.uid) ||
+    (record?.subscription_id && record.subscription_id !== subId && !owner)
+  ) {
+    return jsonResponse({ error: "You do not own this subscription." }, 403);
+  }
+
+  let cancelledSub;
+  try {
+    cancelledSub = await fetchRazorpayJson(
+      env,
+      `/subscriptions/${encodeURIComponent(subId)}/cancel`,
+      {
+        method: "POST",
+        body: { cancel_at_cycle_end: cancelAtCycleEnd ? 1 : 0 },
+      }
+    );
+  } catch {
+    return jsonResponse(
+      { error: "Unable to cancel subscription with Razorpay right now. Please try again." },
+      502
+    );
+  }
+
+  const nowMs = Date.now();
+  const planKey = resolvePlanKeyByPlanId(env, cancelledSub?.plan_id) || normalizePlanKey(record?.plan);
+  const expiresAtMs =
+    epochSecToMs(cancelledSub?.current_end) ??
+    epochSecToMs(cancelledSub?.end_at) ??
+    record?.expires_at ??
+    null;
+
+  const updatedRecord = {
+    ...(record || {}),
+    uid: verifiedUser.uid,
+    subscription_id: subId,
+    plan: planKey,
+    plan_id: cancelledSub?.plan_id || record?.plan_id || null,
+    status: "cancelled",
+    razorpay_status: String(cancelledSub?.status || "cancelled").toLowerCase(),
+    auto_renew: false,
+    cancel_at_cycle_end: cancelAtCycleEnd,
+    cancellation_status: cancelAtCycleEnd ? "scheduled_at_cycle_end" : "cancelled",
+    cancelled_at: nowMs,
+    expires_at: expiresAtMs,
+    verified: Boolean(record?.verified) && cancelAtCycleEnd && expiresAtMs !== null && expiresAtMs > nowMs,
+    updated_at: nowMs,
+  };
+
+  await env.SUBSCRIPTIONS_KV.put(`user_sub:${verifiedUser.uid}`, JSON.stringify(updatedRecord));
+  const history = await getPaymentHistory(env, verifiedUser.uid);
+
+  return jsonResponse({
+    ...buildEntitlementPayload(verifiedUser.uid, updatedRecord, nowMs, history),
+    cancelled: true,
+  });
+}
+
+/**
+ * GET /api/subscriptions/history
+ */
+export async function handleGetPaymentHistory(request, env, authVerifier = verifyFirebaseIdToken) {
+  const verifiedUser = await authVerifier(request, env);
+  if (!verifiedUser?.uid) {
+    return jsonResponse({ error: "Unauthorized" }, 401);
+  }
+  const history = await getPaymentHistory(env, verifiedUser.uid);
+  return jsonResponse({ uid: verifiedUser.uid, payment_history: history });
+}
+
+/**
  * 5. GET /api/subscriptions/status (and /api/premium/status)
- * Returns the authenticated user's authoritative entitlement and automatically expires
- * Premium when `expires_at <= now`.
  */
 export async function handleGetPremiumStatus(request, env, authVerifier = verifyFirebaseIdToken) {
   const verifiedUser = await authVerifier(request, env);
@@ -789,19 +1622,20 @@ export async function handleGetPremiumStatus(request, env, authVerifier = verify
   }
 
   let record = await env.SUBSCRIPTIONS_KV.get(`user_sub:${verifiedUser.uid}`, "json");
+  const history = await getPaymentHistory(env, verifiedUser.uid);
   if (!record) {
-    return jsonResponse(buildEntitlementPayload(verifiedUser.uid, null));
+    return jsonResponse(buildEntitlementPayload(verifiedUser.uid, null, Date.now(), history));
   }
 
   const nowMs = Date.now();
-  const payload = buildEntitlementPayload(verifiedUser.uid, record, nowMs);
+  const payload = buildEntitlementPayload(verifiedUser.uid, record, nowMs, history);
 
-  // Automatically persist expired status once the expiry timestamp has passed
   if (record.status === "active" && payload.status === "expired") {
     record = {
       ...record,
       status: "expired",
       verified: false,
+      auto_renew: false,
       updated_at: nowMs,
     };
     await env.SUBSCRIPTIONS_KV.put(`user_sub:${verifiedUser.uid}`, JSON.stringify(record));
@@ -810,18 +1644,36 @@ export async function handleGetPremiumStatus(request, env, authVerifier = verify
   return jsonResponse(payload);
 }
 
+async function resolveWebhookOwnerUid(env, { subscriptionId, notes, email }) {
+  if (subscriptionId && env.SUBSCRIPTIONS_KV) {
+    const owner = await env.SUBSCRIPTIONS_KV.get(`sub_owner:${subscriptionId}`, "json");
+    if (owner?.uid) return owner.uid;
+  }
+  const noteUid = String(notes?.firebase_uid || "").trim();
+  if (noteUid) return noteUid;
+  const cleanEmail = normalizeEmail(email);
+  if (cleanEmail && env.SUBSCRIPTIONS_KV) {
+    const mapped = await env.SUBSCRIPTIONS_KV.get(`email_to_uid:${cleanEmail}`, "json");
+    if (mapped?.uid) return mapped.uid;
+  }
+  return null;
+}
+
+const SUBSCRIPTION_WEBHOOK_EVENTS = new Set([
+  "subscription.authenticated",
+  "subscription.activated",
+  "subscription.charged",
+  "subscription.pending",
+  "subscription.halted",
+  "subscription.cancelled",
+  "subscription.completed",
+  "subscription.paused",
+  "subscription.resumed",
+]);
+
 /**
  * 6. POST /api/webhooks/razorpay
- * Authoritative Razorpay Webhook Handler for regular Payment Links.
- *
- * Safeguards:
- *   - Verifies `X-Razorpay-Signature` HMAC-SHA256 over raw body using `env.RAZORPAY_WEBHOOK_SECRET`.
- *   - Deduplicates webhook deliveries (`webhook_seen:<event_id>`) AND individual payment IDs
- *     (`payment_processed:<payment_id>`) so replayed or overlapping events (`payment_link.paid`
- *     + `payment.captured`) never double-grant Premium days.
- *   - Re-fetches authoritative payment & payment-link state from Razorpay REST API before activation.
- *   - Strictly validates payment status, amount, currency, and Payment Link identity.
- *   - Extends existing active expiry timestamp on early renewals.
+ * Authoritative Razorpay Webhook Handler for Subscriptions & Payment Links.
  */
 export async function handleRazorpayWebhook(request, env) {
   const rawBody = await request.text();
@@ -854,70 +1706,190 @@ export async function handleRazorpayWebhook(request, env) {
   const eventName = String(payload?.event || "").trim();
   const webhookPayment = payload?.payload?.payment?.entity || null;
   const webhookPaymentLink = payload?.payload?.payment_link?.entity || null;
+  const webhookSubscription = payload?.payload?.subscription?.entity || null;
 
-  if (eventName === "payment_link.paid" || eventName === "payment.captured") {
-    const paymentId = String(webhookPayment?.id || "").trim();
-    if (PAYMENT_ID_PATTERN.test(paymentId)) {
-      // Re-fetch authoritative state from Razorpay API instead of blindly trusting webhook payload fields
-      const authoritativePayment = await fetchRazorpayJson(
+  if (SUBSCRIPTION_WEBHOOK_EVENTS.has(eventName) && webhookSubscription?.id) {
+    const subId = String(webhookSubscription.id).trim();
+    if (SUBSCRIPTION_ID_PATTERN.test(subId)) {
+      const authoritativeSub = await fetchRazorpayJson(
         env,
-        `/payments/${encodeURIComponent(paymentId)}`
+        `/subscriptions/${encodeURIComponent(subId)}`
       );
-      const plinkId =
-        webhookPaymentLink?.id ||
-        authoritativePayment?.payment_link_id ||
-        authoritativePayment?.notes?.payment_link_id ||
-        null;
-      const authoritativeLink = plinkId
-        ? await fetchRazorpayJson(env, `/payment_links/${encodeURIComponent(plinkId)}`)
-        : webhookPaymentLink;
+      let authoritativePayment = null;
+      const paymentId = String(webhookPayment?.id || "").trim();
+      if (PAYMENT_ID_PATTERN.test(paymentId)) {
+        authoritativePayment = await fetchRazorpayJson(
+          env,
+          `/payments/${encodeURIComponent(paymentId)}`
+        ).catch(() => null);
+      }
 
-      const validation = validatePaymentAgainstPlan({
+      const planMeta = authoritativeSub?.plan_id
+        ? await fetchRazorpayJson(
+            env,
+            `/plans/${encodeURIComponent(authoritativeSub.plan_id)}`
+          ).catch(() => null)
+        : null;
+
+      const validation = validateSubscriptionAgainstPlan({
+        subscription: authoritativeSub,
         payment: authoritativePayment,
-        paymentLink: authoritativeLink,
+        planMeta,
         env,
       });
 
       if (validation.ok) {
-        // Resolve the authenticated Firebase UID from notes or verified email mapping
-        let uid =
-          String(
-            authoritativePayment?.notes?.firebase_uid ||
-              authoritativeLink?.notes?.firebase_uid ||
-              ""
-          ).trim() || null;
-
-        if (!uid) {
-          const email = normalizeEmail(
-            authoritativePayment?.email || authoritativeLink?.customer?.email
-          );
-          if (email) {
-            const mapped = await env.SUBSCRIPTIONS_KV.get(`email_to_uid:${email}`, "json");
-            uid = mapped?.uid || null;
-          }
-        }
-
+        const uid = await resolveWebhookOwnerUid(env, {
+          subscriptionId: subId,
+          notes: authoritativeSub?.notes || webhookSubscription?.notes,
+          email: authoritativePayment?.email || authoritativeSub?.notes?.email,
+        });
         if (uid) {
-          await applyVerifiedPaymentForUser({
+          await applyAuthoritativeSubscriptionState({
             env,
             uid,
+            subscription: authoritativeSub,
             payment: authoritativePayment,
-            validation,
+            planKey: validation.planKey,
+            planId: validation.planId,
+            eventReason: eventName,
           });
-        } else {
-          // Hold unmapped verified payment metadata for later manual verification by the authenticated owner
-          await env.SUBSCRIPTIONS_KV.put(
-            `unclaimed_payment:${paymentId}`,
-            JSON.stringify({
-              payment_id: paymentId,
-              plan: validation.planKey,
-              email: normalizeEmail(
-                authoritativePayment?.email || authoritativeLink?.customer?.email
-              ),
-              received_at: Date.now(),
-            }),
-            { expirationTtl: 86400 * 30 }
-          );
+        }
+      }
+    }
+  } else if (eventName === "payment.failed") {
+    const paymentId = String(webhookPayment?.id || "").trim();
+    const subId = String(webhookPayment?.subscription_id || webhookSubscription?.id || "").trim();
+    const uid = await resolveWebhookOwnerUid(env, {
+      subscriptionId: SUBSCRIPTION_ID_PATTERN.test(subId) ? subId : null,
+      notes: webhookPayment?.notes,
+      email: webhookPayment?.email,
+    });
+    if (uid && env.SUBSCRIPTIONS_KV) {
+      const existing = (await env.SUBSCRIPTIONS_KV.get(`user_sub:${uid}`, "json")) || {};
+      const nowMs = Date.now();
+      const stillActive =
+        Boolean(existing.verified) &&
+        String(existing.status || "").toLowerCase() === "active" &&
+        typeof existing.expires_at === "number" &&
+        existing.expires_at > nowMs;
+
+      const updated = {
+        ...existing,
+        uid,
+        status: stillActive ? "past_due" : "payment_failed",
+        last_payment_id: PAYMENT_ID_PATTERN.test(paymentId) ? paymentId : existing.last_payment_id || null,
+        last_payment_status: "failed",
+        razorpay_status: "failed",
+        updated_at: nowMs,
+      };
+      const writes = [env.SUBSCRIPTIONS_KV.put(`user_sub:${uid}`, JSON.stringify(updated))];
+      if (PAYMENT_ID_PATTERN.test(paymentId)) {
+        writes.push(
+          appendPaymentHistory(env, uid, {
+            payment_id: paymentId,
+            subscription_id: SUBSCRIPTION_ID_PATTERN.test(subId) ? subId : null,
+            plan: normalizePlanKey(existing.plan),
+            amount: typeof webhookPayment?.amount === "number" ? webhookPayment.amount : null,
+            currency: webhookPayment?.currency
+              ? String(webhookPayment.currency).toUpperCase()
+              : getExpectedCurrency(env),
+            status: "failed",
+            paid_at: epochSecToMs(webhookPayment?.created_at) || nowMs,
+            source: SUBSCRIPTION_ID_PATTERN.test(subId) ? "subscription" : "payment_link",
+          })
+        );
+      }
+      await Promise.all(writes);
+    }
+  } else if (eventName === "payment_link.paid" || eventName === "payment.captured") {
+    const paymentId = String(webhookPayment?.id || "").trim();
+    if (PAYMENT_ID_PATTERN.test(paymentId)) {
+      const authoritativePayment = await fetchRazorpayJson(
+        env,
+        `/payments/${encodeURIComponent(paymentId)}`
+      );
+
+      const linkedSubId = String(authoritativePayment?.subscription_id || "").trim();
+      if (SUBSCRIPTION_ID_PATTERN.test(linkedSubId)) {
+        const authoritativeSub = await fetchRazorpayJson(
+          env,
+          `/subscriptions/${encodeURIComponent(linkedSubId)}`
+        );
+        const planMeta = authoritativeSub?.plan_id
+          ? await fetchRazorpayJson(
+              env,
+              `/plans/${encodeURIComponent(authoritativeSub.plan_id)}`
+            ).catch(() => null)
+          : null;
+        const subValidation = validateSubscriptionAgainstPlan({
+          subscription: authoritativeSub,
+          payment: authoritativePayment,
+          planMeta,
+          env,
+        });
+        if (subValidation.ok) {
+          const uid = await resolveWebhookOwnerUid(env, {
+            subscriptionId: linkedSubId,
+            notes: authoritativeSub?.notes || authoritativePayment?.notes,
+            email: authoritativePayment?.email,
+          });
+          if (uid) {
+            await applyAuthoritativeSubscriptionState({
+              env,
+              uid,
+              subscription: authoritativeSub,
+              payment: authoritativePayment,
+              planKey: subValidation.planKey,
+              planId: subValidation.planId,
+              eventReason: eventName,
+            });
+          }
+        }
+      } else {
+        const plinkId =
+          webhookPaymentLink?.id ||
+          authoritativePayment?.payment_link_id ||
+          authoritativePayment?.notes?.payment_link_id ||
+          null;
+        const authoritativeLink = plinkId
+          ? await fetchRazorpayJson(env, `/payment_links/${encodeURIComponent(plinkId)}`)
+          : webhookPaymentLink;
+
+        const validation = validatePaymentAgainstPlan({
+          payment: authoritativePayment,
+          paymentLink: authoritativeLink,
+          env,
+        });
+
+        if (validation.ok) {
+          const uid = await resolveWebhookOwnerUid(env, {
+            subscriptionId: null,
+            notes: authoritativePayment?.notes || authoritativeLink?.notes,
+            email: authoritativePayment?.email || authoritativeLink?.customer?.email,
+          });
+
+          if (uid) {
+            await applyVerifiedPaymentForUser({
+              env,
+              uid,
+              payment: authoritativePayment,
+              validation,
+            });
+          } else {
+            await env.SUBSCRIPTIONS_KV.put(
+              `unclaimed_payment:${paymentId}`,
+              JSON.stringify({
+                payment_id: paymentId,
+                plan: validation.planKey,
+                email: normalizeEmail(
+                  authoritativePayment?.email || authoritativeLink?.customer?.email
+                ),
+                received_at: Date.now(),
+              }),
+              { expirationTtl: 86400 * 30 }
+            );
+          }
         }
       }
     }
@@ -932,9 +1904,6 @@ export async function handleRazorpayWebhook(request, env) {
   return jsonResponse({ received: true, event: eventName });
 }
 
-/**
- * Default Cloudflare Worker entrypoint routing all VEYRA Payment Link endpoints.
- */
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -945,8 +1914,8 @@ export default {
       return jsonResponse({
         ok: true,
         service: "veyra-payments-api",
-        mode: "payment_links",
-        renewal_mode: "manual",
+        mode: "subscriptions_and_payment_links",
+        renewal_mode: "automatic",
       });
     }
     if (method === "POST" && path === "/api/auth/verify") {
@@ -957,6 +1926,18 @@ export default {
       (path === "/api/subscriptions/plans" || path === "/api/payment-links/plans")
     ) {
       return handleGetPlans(env);
+    }
+    if (method === "POST" && path === "/api/subscriptions/create") {
+      return handleCreateSubscription(request, env);
+    }
+    if (method === "POST" && path === "/api/subscriptions/verify") {
+      return handleVerifySubscriptionPayment(request, env);
+    }
+    if (method === "POST" && path === "/api/subscriptions/cancel") {
+      return handleCancelSubscription(request, env);
+    }
+    if (method === "GET" && path === "/api/subscriptions/history") {
+      return handleGetPaymentHistory(request, env);
     }
     if (method === "POST" && path === "/api/payment-links/initiate") {
       return handleInitiatePaymentLink(request, env);
