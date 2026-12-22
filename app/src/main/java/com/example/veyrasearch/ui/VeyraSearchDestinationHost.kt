@@ -12,6 +12,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -19,7 +22,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.auth.AuthSessionState
 import com.example.auth.AuthViewModel
+import com.example.network.ConnectionStatus
 import com.example.navigation.AuraDestination
+import com.example.search.ProviderSearchUrlResult
+import com.example.search.SearchEngineType
+import com.example.search.SearchProviderCategoryResolver
+import com.example.search.SearchResultCategory
 import com.example.ui.BrowserViewModel
 import com.example.veyrasearch.model.VeyraSearchTab
 import com.example.veyrasearch.viewmodel.VeyraSearchViewModel
@@ -40,7 +48,82 @@ fun VeyraSearchDestinationHost(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val uiState by veyraSearchViewModel.uiState.collectAsStateWithLifecycle()
+    val preferences by browserViewModel.preferences.collectAsStateWithLifecycle()
+    val activeTab by browserViewModel.activeTab.collectAsStateWithLifecycle()
+    val networkSnapshot by browserViewModel.networkSnapshot.collectAsStateWithLifecycle()
     val signedInUser = (authSessionState as? AuthSessionState.Authenticated)?.user
+
+    val selectedEngine = preferences.searchEngine
+    val customSearchUrl = preferences.customSearchEngineUrl
+    val isExternalEngine = selectedEngine != SearchEngineType.VEYRA
+
+    var activeProviderCategoryName by rememberSaveable(selectedEngine) {
+        mutableStateOf(SearchResultCategory.ALL.name)
+    }
+    val activeProviderCategory = runCatching {
+        SearchResultCategory.valueOf(activeProviderCategoryName)
+    }.getOrDefault(SearchResultCategory.ALL)
+    var providerResultsUrl by rememberSaveable(selectedEngine, customSearchUrl) { mutableStateOf<String?>(null) }
+    var providerErrorMessage by rememberSaveable(selectedEngine, customSearchUrl) { mutableStateOf<String?>(null) }
+    var lastSubmittedProviderKey by rememberSaveable(selectedEngine, customSearchUrl) { mutableStateOf<String?>(null) }
+    var hasObservedProviderPage by rememberSaveable(providerResultsUrl) { mutableStateOf(false) }
+
+    val executeProviderSearch: (String, SearchResultCategory) -> Unit = { rawQuery, requestedCategory ->
+        val cleanQuery = rawQuery.trim()
+        if (cleanQuery.isNotEmpty()) {
+            val resolved = SearchProviderCategoryResolver.buildCategorySearchUrl(
+                rawQuery = cleanQuery,
+                engine = selectedEngine,
+                requestedCategory = requestedCategory,
+                customUrlTemplate = customSearchUrl
+            )
+            when (resolved) {
+                is ProviderSearchUrlResult.InvalidConfiguration -> {
+                    providerResultsUrl = null
+                    providerErrorMessage = resolved.message
+                    lastSubmittedProviderKey = null
+                    hasObservedProviderPage = false
+                }
+                is ProviderSearchUrlResult.Resolved -> {
+                    val dedupKey = "${selectedEngine.name}|${resolved.category.name}|$cleanQuery"
+                    activeProviderCategoryName = resolved.category.name
+                    providerErrorMessage = null
+                    providerResultsUrl = resolved.url
+                    if (dedupKey != lastSubmittedProviderKey) {
+                        lastSubmittedProviderKey = dedupKey
+                        hasObservedProviderPage = false
+                        val isIncognito = activeTab?.isIncognito == true
+                        if (!isIncognito) {
+                            browserViewModel.recordSearchHistory(cleanQuery)
+                        }
+                        browserViewModel.loadUrlInActiveTabWithoutLeaving(resolved.url)
+                    }
+                }
+            }
+        }
+    }
+
+    // If the user clicked a result link inside the embedded GeckoView and navigated off
+    // the search results page, transition cleanly into VEYRA's full Browser view without
+    // bouncing back when returning from Browser.
+    LaunchedEffect(activeTab?.url, providerResultsUrl, selectedEngine, customSearchUrl) {
+        val tabUrl = activeTab?.url.orEmpty()
+        val hasActiveProviderSession = isExternalEngine && !providerResultsUrl.isNullOrBlank()
+        if (!hasActiveProviderSession || tabUrl.isBlank() || tabUrl.equals("about:blank", ignoreCase = true)) {
+            return@LaunchedEffect
+        }
+        val onProviderResultsSurface =
+            tabUrl.equals(providerResultsUrl, ignoreCase = true) ||
+                SearchProviderCategoryResolver.isSearchResultsUrlForEngine(tabUrl, selectedEngine, customSearchUrl)
+        if (onProviderResultsSurface) {
+            hasObservedProviderPage = true
+        } else if (hasObservedProviderPage) {
+            hasObservedProviderPage = false
+            providerResultsUrl = null
+            lastSubmittedProviderKey = null
+            browserViewModel.navigateTo(AuraDestination.Browser)
+        }
+    }
 
     LaunchedEffect(signedInUser?.uid) {
         veyraSearchViewModel.bindAuthenticatedUser(signedInUser?.uid)
@@ -73,12 +156,18 @@ fun VeyraSearchDestinationHost(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(destination.initialQuery, destination.initialTab) {
+    LaunchedEffect(destination.initialQuery, destination.initialTab, selectedEngine) {
         if (destination.initialQuery.isNotBlank()) {
-            veyraSearchViewModel.applyInitialRoute(
-                tab = destination.initialTab,
-                initialQuery = destination.initialQuery
-            )
+            if (isExternalEngine) {
+                veyraSearchViewModel.selectTab(VeyraSearchTab.SEARCH)
+                veyraSearchViewModel.updateSearchQuery(destination.initialQuery)
+                executeProviderSearch(destination.initialQuery, activeProviderCategory)
+            } else {
+                veyraSearchViewModel.applyInitialRoute(
+                    tab = destination.initialTab,
+                    initialQuery = destination.initialQuery
+                )
+            }
         }
     }
 
@@ -91,11 +180,16 @@ fun VeyraSearchDestinationHost(
                 ?.firstOrNull()
                 ?.trim()
             if (!spoken.isNullOrEmpty()) {
-                veyraSearchViewModel.submitSearch(
-                    rawQuery = spoken,
-                    category = uiState.activeCategory,
-                    page = 1
-                )
+                if (isExternalEngine) {
+                    veyraSearchViewModel.updateSearchQuery(spoken)
+                    executeProviderSearch(spoken, activeProviderCategory)
+                } else {
+                    veyraSearchViewModel.submitSearch(
+                        rawQuery = spoken,
+                        category = uiState.activeCategory,
+                        page = 1
+                    )
+                }
             }
         }
     }
@@ -133,7 +227,15 @@ fun VeyraSearchDestinationHost(
         onHandleInternalBack = veyraSearchViewModel::handleBackPress,
         onHomeQueryChange = veyraSearchViewModel::updateHomeDraftQuery,
         onSearchQueryChange = veyraSearchViewModel::updateSearchQuery,
-        onSubmitSearch = veyraSearchViewModel::submitSearch,
+        onSubmitSearch = { query, category, page ->
+            if (isExternalEngine) {
+                val mappedCat = SearchResultCategory.fromVeyraCategory(category)
+                veyraSearchViewModel.updateSearchQuery(query)
+                executeProviderSearch(query, mappedCat)
+            } else {
+                veyraSearchViewModel.submitSearch(query, category, page)
+            }
+        },
         onSelectCategory = veyraSearchViewModel::selectSearchCategory,
         onToggleFiltersPanel = veyraSearchViewModel::toggleFiltersPanel,
         onUpdateSafeSearch = veyraSearchViewModel::updateSafeSearch,
@@ -221,6 +323,39 @@ fun VeyraSearchDestinationHost(
         onRevokeAdminApiKey = veyraSearchViewModel::revokeAdminApiKey,
         onLoadAdminAuditLogs = veyraSearchViewModel::loadAdminAuditLogs,
         onDismissAccountAdminNotice = veyraSearchViewModel::dismissAccountAdminNotice,
-        onVoiceSearchClick = launchVoiceSearch
+        onVoiceSearchClick = launchVoiceSearch,
+        selectedSearchEngine = selectedEngine,
+        customSearchEngineUrl = customSearchUrl,
+        activeProviderCategory = activeProviderCategory,
+        providerResultsUrl = providerResultsUrl,
+        providerResultsTabId = activeTab?.id,
+        providerLoadingProgress = activeTab?.progress ?: 0,
+        providerIsLoading = activeTab?.isLoading == true,
+        providerIsOffline = networkSnapshot.status == ConnectionStatus.OFFLINE,
+        providerErrorMessage = providerErrorMessage,
+        onSubmitProviderSearch = executeProviderSearch,
+        onSelectProviderCategory = { cat ->
+            val q = uiState.searchQuery.trim()
+            if (q.isNotEmpty()) {
+                executeProviderSearch(q, cat)
+            } else {
+                activeProviderCategoryName = cat.name
+            }
+        },
+        onAttachGeckoView = browserViewModel::attachGeckoView,
+        onDetachGeckoView = browserViewModel::detachGeckoView,
+        onReloadProviderResults = {
+            val url = providerResultsUrl
+            if (!url.isNullOrBlank()) {
+                providerErrorMessage = null
+                browserViewModel.loadUrlInActiveTabWithoutLeaving(url)
+            }
+        },
+        onOpenProviderInFullBrowser = {
+            val url = providerResultsUrl
+            if (!url.isNullOrBlank()) {
+                browserViewModel.openUrl(url, inNewTab = false)
+            }
+        }
     )
 }

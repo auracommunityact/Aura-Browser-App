@@ -851,6 +851,38 @@ class BrowserViewModel(
         }
     }
 
+    /**
+     * Records a search query in local recent search history only when the active tab is not Incognito.
+     */
+    fun recordSearchHistory(query: String) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return
+        if (tabManager.getActiveTab()?.isIncognito == true) return
+        viewModelScope.launch(Dispatchers.IO) {
+            recentSearchesStore.recordSearch(clean)
+        }
+    }
+
+    /**
+     * Loads a URL (such as the selected search engine's results page) inside the active GeckoView
+     * tab session without leaving the current destination. Preserves cookies, auth state, and
+     * Incognito isolation via TabManager.
+     */
+    fun loadUrlInActiveTabWithoutLeaving(url: String) {
+        val clean = url.trim()
+        if (clean.isEmpty()) return
+        try {
+            val activeTabNow = tabManager.getActiveTab()
+            val isPrivate = activeTabNow?.isIncognito == true
+            preconnectManager.preconnectForUrl(rawUrl = clean, isIncognito = isPrivate)
+            val targetTab = activeTabNow ?: tabManager.createTab(isIncognito = isPrivate)
+            tabManager.loadUrlInTab(targetTab.id, clean)
+        } catch (e: Throwable) {
+            Log.e("VeyraBrowserVM", "loadUrlInActiveTabWithoutLeaving failed safely", e)
+            showMessage("Unable to load search results right now.")
+        }
+    }
+
     fun retryActivePageWithConnectivityCheck() {
         connectivityMonitor.triggerVerificationProbe("user_retry")
         val active = tabManager.getActiveTab() ?: return

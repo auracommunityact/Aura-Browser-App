@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,22 +25,18 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.WifiOff
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -52,42 +47,46 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
-import com.example.veyrasearch.model.VeyraImageResult
-import com.example.veyrasearch.model.VeyraNewsResult
+import com.example.search.SearchEngineType
+import com.example.search.SearchProviderCategoryResolver
+import com.example.search.SearchResultCategory
 import com.example.veyrasearch.model.VeyraSafeSearchLevel
 import com.example.veyrasearch.model.VeyraSearchCategory
 import com.example.veyrasearch.model.VeyraSearchResultState
 import com.example.veyrasearch.model.VeyraSearchUiState
 import com.example.veyrasearch.model.VeyraSortOrder
 import com.example.veyrasearch.model.VeyraTimeRange
-import com.example.veyrasearch.model.VeyraWebResult
+import org.mozilla.geckoview.GeckoView
 
 /**
- * Minimalist Google-style Search Tab for VEYRA Search.
- * - Starts directly from the top with no header, back button, or toolbar.
- * - Pinned full-width search bar containing only: Search icon, text input ("Search"), and Voice Search mic.
- * - Empty input displays recent search history as a clean vertical list (no rounded cards per item).
- * - Typing replaces history with live debounced suggestions from the existing VEYRA Search Suggestions API.
- * - Submitting displays live VEYRA Search results below the pinned search bar.
+ * Google-inspired mobile-first Search & Results Tab for VEYRA.
+ * - Starts directly from the top with NO header, NO back button, NO Save/Filter controls.
+ * - Pinned top search bar: Search icon left, editable query input, Voice Search mic right.
+ * - Empty input displays clean vertical recent search history.
+ * - Typing displays live debounced suggestions.
+ * - Active results display horizontally scrollable provider-supported category tabs with a
+ *   thin underline indicator directly beneath the search bar.
+ * - Strictly respects the selected default Search Engine from Settings:
+ *   - `VEYRA`: native Google-inspired organic results (optional real AI Overview, favicons,
+ *     URLs, 3-dot menu, light-blue titles, snippets, genuine expandable details, thin dividers).
+ *   - `Google` / `Bing` / `DuckDuckGo` / `Yandex` / `Brave` / `Yahoo` / `Custom`: renders the
+ *     selected engine's real HTML results page directly inside VEYRA's GeckoView session.
  */
 @Composable
 fun VeyraSearchResultsTab(
@@ -108,6 +107,23 @@ fun VeyraSearchResultsTab(
     onOpenWebmaster: () -> Unit,
     onRefreshSearch: () -> Unit = {},
     onVoiceSearchClick: () -> Unit = {},
+    // Default search engine & live GeckoView integration (optional defaults keep existing tests clean)
+    selectedSearchEngine: SearchEngineType = SearchEngineType.VEYRA,
+    customSearchEngineUrl: String = "",
+    activeProviderCategory: SearchResultCategory = SearchResultCategory.ALL,
+    providerResultsUrl: String? = null,
+    providerResultsTabId: String? = null,
+    providerLoadingProgress: Int = 0,
+    providerIsLoading: Boolean = false,
+    providerIsOffline: Boolean = false,
+    providerErrorMessage: String? = null,
+    onSubmitProviderSearch: ((String, SearchResultCategory) -> Unit)? = null,
+    onSelectProviderCategory: ((SearchResultCategory) -> Unit)? = null,
+    onAttachGeckoView: ((String, GeckoView) -> Unit)? = null,
+    onDetachGeckoView: ((GeckoView) -> Unit)? = null,
+    onReloadProviderResults: (() -> Unit)? = null,
+    onOpenProviderInFullBrowser: (() -> Unit)? = null,
+    onPlayAiOverviewAudio: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val focusManager = LocalFocusManager.current
@@ -115,10 +131,27 @@ fun VeyraSearchResultsTab(
     var isInputFocused by remember { mutableStateOf(false) }
     var isEditingQuery by rememberSaveable { mutableStateOf(false) }
 
+    val isExternalEngine = selectedSearchEngine != SearchEngineType.VEYRA && onSubmitProviderSearch != null
+    val hasProviderResults = isExternalEngine && (!providerResultsUrl.isNullOrBlank() || !providerErrorMessage.isNullOrBlank())
+    val hasVeyraResults = uiState.resultsState !is VeyraSearchResultState.Idle
+    val hasActiveResults = hasProviderResults || hasVeyraResults
+
     val cleanQuery = uiState.searchQuery.trim()
-    val hasActiveResults = uiState.resultsState !is VeyraSearchResultState.Idle
+    val showHistory = cleanQuery.isEmpty() && !hasProviderResults
     val showLiveSuggestions = cleanQuery.isNotEmpty() && (isEditingQuery || !hasActiveResults)
-    val showHistory = cleanQuery.isEmpty()
+    val showCategoryStrip = hasActiveResults && !showLiveSuggestions && !showHistory
+
+    val supportedCategories = remember(selectedSearchEngine) {
+        SearchProviderCategoryResolver.supportedCategories(selectedSearchEngine)
+    }
+    val effectiveSelectedCategory = remember(selectedSearchEngine, activeProviderCategory, uiState.activeCategory) {
+        val candidate = if (isExternalEngine) {
+            activeProviderCategory
+        } else {
+            SearchResultCategory.fromVeyraCategory(uiState.activeCategory)
+        }
+        SearchProviderCategoryResolver.normalizeCategory(selectedSearchEngine, candidate)
+    }
 
     val matchingLocalHistory = remember(cleanQuery, uiState.recentSearches) {
         if (cleanQuery.isEmpty()) emptyList()
@@ -131,7 +164,24 @@ fun VeyraSearchResultsTab(
         isEditingQuery = false
         focusManager.clearFocus()
         keyboardController?.hide()
-        onSubmitSearch(target)
+        if (isExternalEngine && onSubmitProviderSearch != null) {
+            onQueryChange(target)
+            onSubmitProviderSearch(target, effectiveSelectedCategory)
+        } else {
+            onSubmitSearch(target)
+        }
+    }
+
+    fun handleCategorySelection(category: SearchResultCategory) {
+        isEditingQuery = false
+        focusManager.clearFocus()
+        keyboardController?.hide()
+        if (isExternalEngine && onSelectProviderCategory != null) {
+            onSelectProviderCategory(category)
+        } else {
+            val mapped = category.toVeyraCategoryOrNull()
+            if (mapped != null) onSelectCategory(mapped)
+        }
     }
 
     val horizontalPadding = if (isDesktopLayout) 24.dp else 16.dp
@@ -145,7 +195,7 @@ fun VeyraSearchResultsTab(
             .imePadding()
             .testTag("veyra_search_results_tab")
     ) {
-        // Pinned top search bar (NO header, NO back button, NO Save/Filter/Menu controls)
+        // Pinned Top Search Bar (NO header, NO back button, NO Save/Filter controls)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -153,10 +203,10 @@ fun VeyraSearchResultsTab(
             contentAlignment = Alignment.Center
         ) {
             Surface(
-                shape = RoundedCornerShape(26.dp),
+                shape = RoundedCornerShape(24.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 border = BorderStroke(
-                    width = if (isInputFocused) 1.25.dp else 1.dp,
+                    width = if (isInputFocused) 1.25.dp else 0.9.dp,
                     color = if (isInputFocused) {
                         MaterialTheme.colorScheme.primary
                     } else {
@@ -166,7 +216,7 @@ fun VeyraSearchResultsTab(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = maxContentWidth)
-                    .height(52.dp)
+                    .height(50.dp)
                     .testTag("veyra_search_bar_container")
             ) {
                 Row(
@@ -251,8 +301,16 @@ fun VeyraSearchResultsTab(
             }
         }
 
-        // Subtle loading indicator while live suggestions are being fetched
-        if (showLiveSuggestions && uiState.isSuggestionsLoading) {
+        // Horizontally scrollable provider-specific category tabs with thin underline indicator
+        if (showCategoryStrip) {
+            SearchCategoryTabStrip(
+                categories = supportedCategories,
+                selectedCategory = effectiveSelectedCategory,
+                onSelectCategory = ::handleCategorySelection,
+                horizontalPadding = horizontalPadding,
+                maxContentWidth = maxContentWidth
+            )
+        } else if (showLiveSuggestions && uiState.isSuggestionsLoading) {
             LinearProgressIndicator(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -266,7 +324,7 @@ fun VeyraSearchResultsTab(
             )
         }
 
-        // Independently scrollable body area below pinned search bar
+        // Independently scrollable body below pinned search bar & categories
         when {
             showHistory -> {
                 SearchHistoryList(
@@ -296,6 +354,27 @@ fun VeyraSearchResultsTab(
                 )
             }
 
+            isExternalEngine -> {
+                ProviderGeckoResultsPane(
+                    providerName = if (selectedSearchEngine == SearchEngineType.CUSTOM && customSearchEngineUrl.isNotBlank()) {
+                        SearchEngineType.resolveConfig(selectedSearchEngine, customSearchEngineUrl).displayName
+                    } else {
+                        selectedSearchEngine.displayName
+                    },
+                    resolvedUrl = providerResultsUrl.orEmpty(),
+                    tabId = providerResultsTabId,
+                    progress = providerLoadingProgress,
+                    isLoading = providerIsLoading,
+                    isOffline = providerIsOffline,
+                    errorMessage = providerErrorMessage,
+                    onAttachGeckoView = onAttachGeckoView ?: { _, _ -> },
+                    onDetachGeckoView = onDetachGeckoView ?: {},
+                    onReload = onReloadProviderResults ?: {},
+                    onOpenInFullBrowser = onOpenProviderInFullBrowser ?: {},
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
             else -> {
                 SearchResultsList(
                     uiState = uiState,
@@ -309,6 +388,7 @@ fun VeyraSearchResultsTab(
                     onOpenUrlInNewTab = onOpenUrlInNewTab,
                     onOpenWebmaster = onOpenWebmaster,
                     onRefreshSearch = onRefreshSearch,
+                    onPlayAiOverviewAudio = onPlayAiOverviewAudio,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -319,8 +399,8 @@ fun VeyraSearchResultsTab(
 @Composable
 private fun SearchHistoryList(
     recentSearches: List<String>,
-    horizontalPadding: androidx.compose.ui.unit.Dp,
-    maxContentWidth: androidx.compose.ui.unit.Dp,
+    horizontalPadding: Dp,
+    maxContentWidth: Dp,
     onSelectQuery: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -366,8 +446,8 @@ private fun LiveSuggestionsList(
     suggestions: List<String>,
     isLoading: Boolean,
     errorMessage: String?,
-    horizontalPadding: androidx.compose.ui.unit.Dp,
-    maxContentWidth: androidx.compose.ui.unit.Dp,
+    horizontalPadding: Dp,
+    maxContentWidth: Dp,
     onSelectSuggestion: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -470,8 +550,8 @@ private fun LiveSuggestionsList(
 @Composable
 private fun SearchQueryRow(
     text: String,
-    horizontalPadding: androidx.compose.ui.unit.Dp,
-    maxContentWidth: androidx.compose.ui.unit.Dp,
+    horizontalPadding: Dp,
+    maxContentWidth: Dp,
     onClick: () -> Unit,
     rowTag: String
 ) {
@@ -517,8 +597,8 @@ private fun SearchQueryRow(
 private fun SearchResultsList(
     uiState: VeyraSearchUiState,
     isDesktopLayout: Boolean,
-    horizontalPadding: androidx.compose.ui.unit.Dp,
-    maxContentWidth: androidx.compose.ui.unit.Dp,
+    horizontalPadding: Dp,
+    maxContentWidth: Dp,
     onSubmitSearch: (String) -> Unit,
     onSelectCategory: (VeyraSearchCategory) -> Unit,
     onSelectPage: (Int) -> Unit,
@@ -526,105 +606,117 @@ private fun SearchResultsList(
     onOpenUrlInNewTab: ((String) -> Unit)?,
     onOpenWebmaster: () -> Unit,
     onRefreshSearch: () -> Unit,
+    onPlayAiOverviewAudio: (() -> Unit)?,
     modifier: Modifier = Modifier
 ) {
     val cleanQuery = uiState.searchQuery.trim()
     LazyColumn(
-        modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(
-            horizontal = horizontalPadding,
-            vertical = 12.dp
-        ),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("veyra_search_results_list"),
+        contentPadding = PaddingValues(horizontal = horizontalPadding, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
         when (val state = uiState.resultsState) {
             VeyraSearchResultState.Idle -> Unit
 
             is VeyraSearchResultState.Loading -> {
                 item(key = "search_loading") {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .widthIn(max = maxContentWidth)
-                            .testTag("veyra_search_loading_state")
+                            .padding(vertical = 24.dp)
+                            .testTag("veyra_search_loading_state"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(20.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.4.dp)
-                            Text(
-                                text = "Searching VEYRA ${state.category.label} for \"${state.query}\"…",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.2.dp)
+                        Text(
+                            text = "Searching ${state.category.label} for \"${state.query}\"…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
 
             is VeyraSearchResultState.BackendNotConfigured -> {
                 item(key = "search_not_configured") {
-                    SearchStatusCard(
-                        icon = Icons.Default.Public,
-                        title = "VEYRA Search API Ready (Not Connected Yet)",
-                        body = "${state.detail}\n\nQuery: \"${state.query}\" • Category: ${state.category.label} • " +
-                            "SafeSearch: ${uiState.filters.safeSearch.label} • Page ${uiState.currentPage}",
-                        primaryActionLabel = "Open Webmaster Console",
-                        onPrimaryAction = onOpenWebmaster,
-                        secondaryActionLabel = "Retry",
-                        onSecondaryAction = { onSubmitSearch(state.query) },
-                        modifier = Modifier
-                            .widthIn(max = maxContentWidth)
-                            .testTag("veyra_search_unconfigured_state")
-                    )
+                    Box(modifier = Modifier.padding(top = 8.dp)) {
+                        SearchStatusBlock(
+                            icon = Icons.Default.Public,
+                            title = "VEYRA Search API Ready (Not Connected Yet)",
+                            body = "${state.detail}\n\nQuery: \"${state.query}\" • Category: ${state.category.label} • " +
+                                "SafeSearch: ${uiState.filters.safeSearch.label} • Page ${uiState.currentPage}",
+                            primaryActionLabel = "Open Webmaster Console",
+                            onPrimaryAction = onOpenWebmaster,
+                            secondaryActionLabel = "Retry",
+                            onSecondaryAction = { onSubmitSearch(state.query) },
+                            modifier = Modifier
+                                .widthIn(max = maxContentWidth)
+                                .testTag("veyra_search_unconfigured_state")
+                        )
+                    }
                 }
             }
 
             is VeyraSearchResultState.Empty -> {
                 item(key = "search_empty") {
                     val isMediaCategory = state.category != VeyraSearchCategory.WEB
-                    SearchStatusCard(
-                        icon = Icons.Default.Search,
-                        title = "No ${state.category.label} results found",
-                        body = if (isMediaCategory) {
-                            "${state.category.label} indexing is not populated yet in the VEYRA index. Switch to Web to search live indexed pages for \"${state.query}\"."
-                        } else {
-                            "No indexed entries matched \"${state.query}\". Try broadening your keywords."
-                        },
-                        primaryActionLabel = if (isMediaCategory) "Search Web" else "Submit Website",
-                        onPrimaryAction = {
-                            if (isMediaCategory) onSelectCategory(VeyraSearchCategory.WEB) else onOpenWebmaster()
-                        },
-                        modifier = Modifier
-                            .widthIn(max = maxContentWidth)
-                            .testTag("veyra_search_empty_state")
-                    )
+                    Box(modifier = Modifier.padding(top = 8.dp)) {
+                        SearchStatusBlock(
+                            icon = Icons.Default.Search,
+                            title = "No ${state.category.label} results found",
+                            body = if (isMediaCategory) {
+                                "${state.category.label} indexing is not populated yet in the VEYRA index. Switch to All to search live indexed pages for \"${state.query}\"."
+                            } else {
+                                "No indexed entries matched \"${state.query}\". Try broadening your keywords."
+                            },
+                            primaryActionLabel = if (isMediaCategory) "Show All" else "Submit Website",
+                            onPrimaryAction = {
+                                if (isMediaCategory) onSelectCategory(VeyraSearchCategory.WEB) else onOpenWebmaster()
+                            },
+                            modifier = Modifier
+                                .widthIn(max = maxContentWidth)
+                                .testTag("veyra_search_empty_state")
+                        )
+                    }
                 }
             }
 
             is VeyraSearchResultState.Error -> {
                 item(key = "search_error") {
-                    SearchStatusCard(
-                        icon = if (state.isOffline) Icons.Default.WifiOff else Icons.Default.ErrorOutline,
-                        title = if (state.isOffline) "You're Offline" else "Search Request Failed",
-                        body = state.message,
-                        primaryActionLabel = "Retry",
-                        onPrimaryAction = { onSubmitSearch(state.query) },
-                        isError = !state.isOffline,
-                        modifier = Modifier
-                            .widthIn(max = maxContentWidth)
-                            .testTag(if (state.isOffline) "veyra_search_offline_state" else "veyra_search_error_state")
-                    )
+                    Box(modifier = Modifier.padding(top = 8.dp)) {
+                        SearchStatusBlock(
+                            icon = if (state.isOffline) Icons.Default.WifiOff else Icons.Default.ErrorOutline,
+                            title = if (state.isOffline) "You're Offline" else "Search Request Failed",
+                            body = state.message,
+                            primaryActionLabel = "Retry",
+                            onPrimaryAction = { onSubmitSearch(state.query) },
+                            isError = !state.isOffline,
+                            modifier = Modifier
+                                .widthIn(max = maxContentWidth)
+                                .testTag(if (state.isOffline) "veyra_search_offline_state" else "veyra_search_error_state")
+                        )
+                    }
                 }
             }
 
             is VeyraSearchResultState.Success -> {
+                // Optional AI Overview — rendered ONLY when a real provider supplies non-blank content
+                val aiOverview = state.aiOverview
+                if (aiOverview != null && aiOverview.summary.isNotBlank() && state.category == VeyraSearchCategory.WEB) {
+                    item(key = "search_ai_overview") {
+                        AiOverviewSection(
+                            overview = aiOverview,
+                            onOpenSource = onOpenUrlInBrowser,
+                            onPlayAudio = onPlayAiOverviewAudio,
+                            modifier = Modifier.widthIn(max = maxContentWidth)
+                        )
+                    }
+                }
+
                 item(key = "search_results_summary") {
                     val resultNoun = if (state.totalResults == 1) "result" else "results"
                     val indexSuffix = uiState.searchIndexStats?.let { " • ${it.indexedPagesCount} pages indexed" }.orEmpty()
@@ -637,7 +729,7 @@ private fun SearchResultsList(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "${state.totalResults} indexed $resultNoun for \"${state.query}\"$indexSuffix",
+                            text = "${state.totalResults} $resultNoun for \"${state.query}\"$indexSuffix",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2,
@@ -653,15 +745,17 @@ private fun SearchResultsList(
                             Icon(
                                 imageVector = Icons.Default.Refresh,
                                 contentDescription = "Refresh live search results",
-                                tint = MaterialTheme.colorScheme.primary
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
                 }
+
                 when (state.category) {
                     VeyraSearchCategory.WEB -> {
                         items(state.webResults, key = { it.id }) { item ->
-                            WebResultCard(
+                            GoogleStyleWebResultRow(
                                 result = item,
                                 onClick = { onOpenUrlInBrowser(item.url) },
                                 onOpenInNewTab = onOpenUrlInNewTab?.let { openNew -> { openNew(item.url) } },
@@ -675,11 +769,12 @@ private fun SearchResultsList(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .widthIn(max = maxContentWidth),
+                                    .widthIn(max = maxContentWidth)
+                                    .padding(vertical = 6.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 rowItems.forEach { img ->
-                                    ImageResultCard(
+                                    GoogleStyleImageResultTile(
                                         result = img,
                                         onClick = { onOpenUrlInBrowser(img.sourcePageUrl) },
                                         modifier = Modifier.weight(1f)
@@ -693,7 +788,7 @@ private fun SearchResultsList(
 
                     VeyraSearchCategory.NEWS -> {
                         items(state.newsResults, key = { it.id }) { news ->
-                            NewsResultCard(
+                            GoogleStyleNewsResultRow(
                                 result = news,
                                 onClick = { onOpenUrlInBrowser(news.url) },
                                 modifier = Modifier.widthIn(max = maxContentWidth)
@@ -701,20 +796,22 @@ private fun SearchResultsList(
                         }
                     }
                 }
+
                 if (state.relatedSearches.isNotEmpty()) {
                     item(key = "search_related_queries") {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .widthIn(max = maxContentWidth)
+                                .padding(top = 14.dp)
                                 .testTag("veyra_search_related_section"),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Text(
                                 text = "Related searches",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(top = 6.dp, bottom = 4.dp)
+                                modifier = Modifier.padding(bottom = 4.dp)
                             )
                             state.relatedSearches.forEach { related ->
                                 SearchQueryRow(
@@ -734,344 +831,13 @@ private fun SearchResultsList(
         val successState = uiState.resultsState as? VeyraSearchResultState.Success
         if (cleanQuery.isNotEmpty() && successState != null) {
             item(key = "search_pagination") {
-                SearchPaginationBar(
+                SearchPaginationRow(
                     currentPage = successState.page,
                     totalPages = successState.totalPages,
                     hasNextPage = successState.hasNextPage,
                     onSelectPage = onSelectPage,
                     modifier = Modifier.widthIn(max = maxContentWidth)
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun WebResultCard(
-    result: VeyraWebResult,
-    onClick: () -> Unit,
-    onOpenInNewTab: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 48.dp)
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Language,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = result.displayDomain,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                val dateLabel = result.lastCrawledAt?.take(10)
-                if (!dateLabel.isNullOrBlank()) {
-                    Text(
-                        text = dateLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
-                    )
-                }
-                if (onOpenInNewTab != null) {
-                    IconButton(
-                        onClick = onOpenInNewTab,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("veyra_result_open_new_tab")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                            contentDescription = "Open ${result.title} in new tab",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-            Text(
-                text = result.title,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = result.url,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            val cleanDesc = result.description.trim()
-            val cleanSnippet = result.snippet.trim()
-            val hasDistinctSnippet = cleanSnippet.isNotBlank() &&
-                !cleanSnippet.equals(cleanDesc, ignoreCase = true)
-            if (cleanDesc.isNotBlank()) {
-                Text(
-                    text = cleanDesc,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (hasDistinctSnippet) {
-                Text(
-                    text = cleanSnippet,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
-                )
-            } else if (cleanDesc.isBlank() && cleanSnippet.isNotBlank()) {
-                Text(
-                    text = cleanSnippet,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ImageResultCard(
-    result: VeyraImageResult,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = modifier.defaultMinSize(minHeight = 48.dp)
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            AsyncImage(
-                model = result.imageUrl,
-                contentDescription = result.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(4f / 3f)
-                    .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
-            )
-            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-                Text(
-                    text = result.title,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = result.sourceDomain,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun NewsResultCard(
-    result: VeyraNewsResult,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 48.dp)
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = result.publisherName,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.primary
-                )
-                if (result.publishedAt.isNotBlank()) {
-                    Text(
-                        text = result.publishedAt,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-            Text(
-                text = result.headline,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (result.summary.isNotBlank()) {
-                Text(
-                    text = result.summary,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun SearchPaginationBar(
-    currentPage: Int,
-    totalPages: Int,
-    hasNextPage: Boolean,
-    onSelectPage: (Int) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("veyra_search_pagination_bar")
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            OutlinedButton(
-                onClick = { onSelectPage((currentPage - 1).coerceAtLeast(1)) },
-                enabled = currentPage > 1,
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-            ) {
-                Text("Previous")
-            }
-            Text(
-                text = "Page $currentPage of ${totalPages.coerceAtLeast(currentPage)}",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            OutlinedButton(
-                onClick = { onSelectPage(currentPage + 1) },
-                enabled = hasNextPage,
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-            ) {
-                Text("Next")
-            }
-        }
-    }
-}
-
-@Composable
-private fun SearchStatusCard(
-    icon: ImageVector,
-    title: String,
-    body: String,
-    primaryActionLabel: String?,
-    onPrimaryAction: (() -> Unit)?,
-    secondaryActionLabel: String? = null,
-    onSecondaryAction: (() -> Unit)? = null,
-    isError: Boolean = false,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = if (isError) {
-            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
-        },
-        border = BorderStroke(
-            0.75.dp,
-            if (isError) MaterialTheme.colorScheme.error.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant
-        ),
-        modifier = modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp)
-                )
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
-            Text(
-                text = body,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (primaryActionLabel != null || secondaryActionLabel != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (primaryActionLabel != null && onPrimaryAction != null) {
-                        Button(
-                            onClick = onPrimaryAction,
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Text(primaryActionLabel)
-                        }
-                    }
-                    if (secondaryActionLabel != null && onSecondaryAction != null) {
-                        OutlinedButton(
-                            onClick = onSecondaryAction,
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Text(secondaryActionLabel)
-                        }
-                    }
-                }
             }
         }
     }

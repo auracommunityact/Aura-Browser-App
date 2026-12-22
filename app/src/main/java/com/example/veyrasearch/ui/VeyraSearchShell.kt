@@ -73,7 +73,10 @@ import com.example.veyrasearch.model.VeyraSearchTab
 import com.example.veyrasearch.model.VeyraSearchUiState
 import com.example.veyrasearch.model.VeyraSortOrder
 import com.example.veyrasearch.model.VeyraTimeRange
+import com.example.search.SearchEngineType
+import com.example.search.SearchResultCategory
 import com.example.veyrasearch.model.WebmasterVerificationMethod
+import org.mozilla.geckoview.GeckoView
 
 @Composable
 fun VeyraSearchShellScreen(
@@ -149,6 +152,21 @@ fun VeyraSearchShellScreen(
     onLoadAdminAuditLogs: () -> Unit = {},
     onDismissAccountAdminNotice: () -> Unit = {},
     onVoiceSearchClick: () -> Unit = {},
+    selectedSearchEngine: SearchEngineType = SearchEngineType.VEYRA,
+    customSearchEngineUrl: String = "",
+    activeProviderCategory: SearchResultCategory = SearchResultCategory.ALL,
+    providerResultsUrl: String? = null,
+    providerResultsTabId: String? = null,
+    providerLoadingProgress: Int = 0,
+    providerIsLoading: Boolean = false,
+    providerIsOffline: Boolean = false,
+    providerErrorMessage: String? = null,
+    onSubmitProviderSearch: ((String, SearchResultCategory) -> Unit)? = null,
+    onSelectProviderCategory: ((SearchResultCategory) -> Unit)? = null,
+    onAttachGeckoView: ((String, GeckoView) -> Unit)? = null,
+    onDetachGeckoView: ((GeckoView) -> Unit)? = null,
+    onReloadProviderResults: (() -> Unit)? = null,
+    onOpenProviderInFullBrowser: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var openDevCenterSection by rememberSaveable { mutableStateOf<DevCenterSection?>(null) }
@@ -262,7 +280,22 @@ fun VeyraSearchShellScreen(
                             onOpenUrlInBrowser = onOpenUrlInBrowser,
                             onOpenUrlInNewTab = onOpenUrlInNewTab,
                             onOpenWebmaster = { onSelectTab(VeyraSearchTab.WEBMASTER) },
-                            onRefreshSearch = onRefreshSearch
+                            onRefreshSearch = onRefreshSearch,
+                            selectedSearchEngine = selectedSearchEngine,
+                            customSearchEngineUrl = customSearchEngineUrl,
+                            activeProviderCategory = activeProviderCategory,
+                            providerResultsUrl = providerResultsUrl,
+                            providerResultsTabId = providerResultsTabId,
+                            providerLoadingProgress = providerLoadingProgress,
+                            providerIsLoading = providerIsLoading,
+                            providerIsOffline = providerIsOffline,
+                            providerErrorMessage = providerErrorMessage,
+                            onSubmitProviderSearch = onSubmitProviderSearch,
+                            onSelectProviderCategory = onSelectProviderCategory,
+                            onAttachGeckoView = onAttachGeckoView,
+                            onDetachGeckoView = onDetachGeckoView,
+                            onReloadProviderResults = onReloadProviderResults,
+                            onOpenProviderInFullBrowser = onOpenProviderInFullBrowser
                         )
 
                         VeyraSearchTab.WEBMASTER -> VeyraWebmasterTab(

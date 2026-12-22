@@ -77,6 +77,21 @@ data class VeyraNewsResult(
     val publishedAt: String
 )
 
+@Immutable
+data class VeyraAiOverviewSource(
+    val title: String,
+    val url: String,
+    val domain: String
+)
+
+@Immutable
+data class VeyraAiOverview(
+    val summary: String,
+    val emphasizedPhrases: List<String> = emptyList(),
+    val sources: List<VeyraAiOverviewSource> = emptyList(),
+    val supportsAudioPlayback: Boolean = false
+)
+
 sealed interface VeyraSearchResultState {
     data object Idle : VeyraSearchResultState
     data class Loading(val query: String, val category: VeyraSearchCategory) : VeyraSearchResultState
@@ -90,7 +105,8 @@ sealed interface VeyraSearchResultState {
         val page: Int = 1,
         val totalPages: Int = 1,
         val hasNextPage: Boolean = false,
-        val relatedSearches: List<String> = emptyList()
+        val relatedSearches: List<String> = emptyList(),
+        val aiOverview: VeyraAiOverview? = null
     ) : VeyraSearchResultState
 
     data class Empty(val query: String, val category: VeyraSearchCategory) : VeyraSearchResultState
