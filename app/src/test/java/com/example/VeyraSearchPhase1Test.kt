@@ -243,12 +243,11 @@ class VeyraSearchPhase1Test {
         composeRule.onNodeWithTag("veyra_search_results_tab").assertIsDisplayed()
         composeRule.onNodeWithTag("veyra_search_unconfigured_state").assertIsDisplayed()
 
-        // Switch categories & open filters
-        composeRule.onNodeWithTag("veyra_search_category_images").performClick()
-        composeRule.onNodeWithTag("veyra_search_filters_toggle").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("veyra_search_filters_panel").assertIsDisplayed()
-        assertEquals(VeyraSearchCategory.IMAGES, viewModel.uiState.value.activeCategory)
+        // Redesigned Search Tab removes header/toolbar and filter/save controls
+        composeRule.onNodeWithTag("veyra_search_mobile_top_bar").assertDoesNotExist()
+        composeRule.onNodeWithTag("veyra_search_voice_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("veyra_search_filters_toggle").assertDoesNotExist()
+        composeRule.onNodeWithTag("veyra_search_save_query_btn").assertDoesNotExist()
 
         // Switch to Webmaster & add website
         composeRule.onNodeWithTag("veyra_nav_tab_webmaster").performClick()

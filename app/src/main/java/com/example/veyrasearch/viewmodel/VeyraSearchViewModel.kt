@@ -279,19 +279,60 @@ class VeyraSearchViewModel(
         activeSuggestJob?.cancel()
         val clean = rawValue.trim()
         if (clean.length < 2 || !searchApiClient.isConfigured) {
-            _uiState.update { it.copy(searchSuggestions = emptyList()) }
+            _uiState.update {
+                it.copy(
+                    searchSuggestions = emptyList(),
+                    isSuggestionsLoading = false,
+                    suggestionsError = null
+                )
+            }
             return
+        }
+        if (!isOnlineCheck()) {
+            _uiState.update {
+                it.copy(
+                    searchSuggestions = emptyList(),
+                    isSuggestionsLoading = false,
+                    suggestionsError = "Offline — suggestions unavailable"
+                )
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                isSuggestionsLoading = true,
+                suggestionsError = null
+            )
         }
         activeSuggestJob = viewModelScope.launch {
             kotlinx.coroutines.delay(220L)
-            val list = runCatching { searchApiClient.suggest(clean) }.getOrDefault(emptyList())
+            val result = runCatching { searchApiClient.suggest(clean) }
             _uiState.update { current ->
                 val matches = if (forHome) {
                     current.homeDraftQuery.trim() == clean
                 } else {
                     current.searchQuery.trim() == clean
                 }
-                if (matches) current.copy(searchSuggestions = list) else current
+                if (!matches) {
+                    current
+                } else {
+                    result.fold(
+                        onSuccess = { list ->
+                            current.copy(
+                                searchSuggestions = list,
+                                isSuggestionsLoading = false,
+                                suggestionsError = null
+                            )
+                        },
+                        onFailure = {
+                            current.copy(
+                                searchSuggestions = emptyList(),
+                                isSuggestionsLoading = false,
+                                suggestionsError = "Suggestions unavailable right now"
+                            )
+                        }
+                    )
+                }
             }
         }
     }
@@ -506,6 +547,8 @@ class VeyraSearchViewModel(
                     currentPage = page.coerceAtLeast(1),
                     recentSearches = updatedRecent,
                     searchSuggestions = emptyList(),
+                    isSuggestionsLoading = false,
+                    suggestionsError = null,
                     resultsState = VeyraSearchResultState.Error(
                         query = cleanQuery,
                         category = category,
@@ -526,6 +569,8 @@ class VeyraSearchViewModel(
                 currentPage = page.coerceAtLeast(1),
                 recentSearches = updatedRecent,
                 searchSuggestions = emptyList(),
+                isSuggestionsLoading = false,
+                suggestionsError = null,
                 resultsState = VeyraSearchResultState.Loading(cleanQuery, category)
             )
         }

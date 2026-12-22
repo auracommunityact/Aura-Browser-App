@@ -148,6 +148,7 @@ fun VeyraSearchShellScreen(
     onRevokeAdminApiKey: (String) -> Unit = {},
     onLoadAdminAuditLogs: () -> Unit = {},
     onDismissAccountAdminNotice: () -> Unit = {},
+    onVoiceSearchClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var openDevCenterSection by rememberSaveable { mutableStateOf<DevCenterSection?>(null) }
@@ -199,7 +200,7 @@ fun VeyraSearchShellScreen(
                         onSelectTab = handleTabSelection,
                         onBackToBrowser = onOpenBrowserHome ?: onBackToBrowser
                     )
-                } else if (uiState.activeTab != VeyraSearchTab.WEBMASTER) {
+                } else if (uiState.activeTab != VeyraSearchTab.WEBMASTER && uiState.activeTab != VeyraSearchTab.SEARCH) {
                     VeyraSearchMobileTopBar(
                         activeTab = uiState.activeTab,
                         onBack = {
@@ -249,6 +250,7 @@ fun VeyraSearchShellScreen(
                             isDesktopLayout = isDesktopLayout,
                             onQueryChange = onSearchQueryChange,
                             onSubmitSearch = { query -> onSubmitSearch(query, uiState.activeCategory, 1) },
+                            onVoiceSearchClick = onVoiceSearchClick,
                             onSelectCategory = onSelectCategory,
                             onToggleFiltersPanel = onToggleFiltersPanel,
                             onUpdateSafeSearch = onUpdateSafeSearch,

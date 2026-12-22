@@ -316,6 +316,8 @@ data class VeyraSearchUiState(
     val showFiltersPanel: Boolean = false,
     val isSearchBackendConnected: Boolean = false,
     val searchSuggestions: List<String> = emptyList(),
+    val isSuggestionsLoading: Boolean = false,
+    val suggestionsError: String? = null,
     val searchIndexStats: VeyraIndexStats? = null,
     // Webmaster state (Phase 2 Firestore + Server Verification Worker)
     val isWebmasterCloudConnected: Boolean = false,

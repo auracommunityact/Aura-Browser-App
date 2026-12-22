@@ -1,8 +1,13 @@
 package com.example.veyrasearch.ui
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.speech.RecognizerIntent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -19,6 +24,7 @@ import com.example.ui.BrowserViewModel
 import com.example.veyrasearch.model.VeyraSearchTab
 import com.example.veyrasearch.viewmodel.VeyraSearchViewModel
 import kotlinx.coroutines.delay
+import java.util.Locale
 
 @Composable
 fun VeyraSearchDestinationHost(
@@ -73,6 +79,37 @@ fun VeyraSearchDestinationHost(
                 tab = destination.initialTab,
                 initialQuery = destination.initialQuery
             )
+        }
+    }
+
+    val voiceSearchLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+            if (!spoken.isNullOrEmpty()) {
+                veyraSearchViewModel.submitSearch(
+                    rawQuery = spoken,
+                    category = uiState.activeCategory,
+                    page = 1
+                )
+            }
+        }
+    }
+
+    val launchVoiceSearch: () -> Unit = {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_WEB_SEARCH)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Search")
+        }
+        try {
+            voiceSearchLauncher.launch(intent)
+        } catch (_: Exception) {
+            browserViewModel.showMessage("Voice search is not available on this device")
         }
     }
 
@@ -183,6 +220,7 @@ fun VeyraSearchDestinationHost(
         onLoadAdminApiKeys = veyraSearchViewModel::loadAdminApiKeys,
         onRevokeAdminApiKey = veyraSearchViewModel::revokeAdminApiKey,
         onLoadAdminAuditLogs = veyraSearchViewModel::loadAdminAuditLogs,
-        onDismissAccountAdminNotice = veyraSearchViewModel::dismissAccountAdminNotice
+        onDismissAccountAdminNotice = veyraSearchViewModel::dismissAccountAdminNotice,
+        onVoiceSearchClick = launchVoiceSearch
     )
 }

@@ -40,12 +40,19 @@ object PrivacyManager {
     const val DESKTOP_USER_AGENT =
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 AuraBrowser/1.0"
 
+    // VEYRA runs on Mozilla GeckoView, not Android System WebView. Track whether any legacy
+    // android.webkit.WebView was ever attached so we never boot Chromium singletons (CookieManager,
+    // WebStorage, WebViewDatabase) unnecessarily during lifecycle or cleanup calls.
+    @Volatile
+    private var isLegacyWebViewInitialized: Boolean = false
+
     fun applySecureWebViewSettings(
         webView: WebView,
         preferences: BrowserPreferences,
         isIncognito: Boolean,
         isDesktopMode: Boolean
     ) {
+        isLegacyWebViewInitialized = true
         val settings = webView.settings
 
         // Core web compatibility required for login, signup, OTP, and SPA auth flows
@@ -120,6 +127,7 @@ object PrivacyManager {
      * Persists in-memory WebView cookies to disk so normal login sessions survive app restarts.
      */
     fun flushCookies() {
+        if (!isLegacyWebViewInitialized) return
         try {
             CookieManager.getInstance().flush()
         } catch (e: Exception) {
@@ -136,6 +144,7 @@ object PrivacyManager {
         webView: WebView,
         permissions: Map<WebsitePermissionType, PermissionState>
     ) {
+        isLegacyWebViewInitialized = true
         val settings = webView.settings
         val jsState = permissions[WebsitePermissionType.JAVASCRIPT]
             ?: WebsitePermissionType.JAVASCRIPT.defaultState
@@ -154,6 +163,7 @@ object PrivacyManager {
      * Clears cookies scoped specifically to the target origin without wiping unrelated websites.
      */
     fun clearSiteCookiesForOrigin(origin: String) {
+        if (!isLegacyWebViewInitialized) return
         val normalized = OriginNormalizer.normalizeOrigin(origin) ?: return
         val host = OriginNormalizer.extractDisplayHost(normalized)
         val cookieManager = CookieManager.getInstance()
@@ -175,11 +185,13 @@ object PrivacyManager {
      * Clears WebStorage (localStorage, IndexedDB, WebSQL) scoped strictly to the target origin.
      */
     fun clearSiteDataForOrigin(origin: String) {
+        if (!isLegacyWebViewInitialized) return
         val normalized = OriginNormalizer.normalizeOrigin(origin) ?: return
         WebStorage.getInstance().deleteOrigin(normalized)
     }
 
     fun clearIncognitoWebView(context: Context, webView: WebView) {
+        isLegacyWebViewInitialized = true
         webView.stopLoading()
         webView.clearCache(true)
         @Suppress("DEPRECATION")
@@ -193,6 +205,7 @@ object PrivacyManager {
     }
 
     fun endIncognitoSession(context: Context) {
+        if (!isLegacyWebViewInitialized) return
         try {
             val cookieManager = CookieManager.getInstance()
             cookieManager.removeSessionCookies(null)
@@ -211,7 +224,8 @@ object PrivacyManager {
         activeWebViews: Collection<WebView>,
         options: ClearDataOptions
     ) {
-        if (options.clearCookies) {
+        val shouldTouchWebViewSingletons = isLegacyWebViewInitialized || activeWebViews.isNotEmpty()
+        if (options.clearCookies && shouldTouchWebViewSingletons) {
             val cookieManager = CookieManager.getInstance()
             cookieManager.removeAllCookies(null)
             cookieManager.flush()
@@ -227,7 +241,7 @@ object PrivacyManager {
             } catch (_: Exception) {
             }
         }
-        if (options.clearSiteStorage) {
+        if (options.clearSiteStorage && shouldTouchWebViewSingletons) {
             WebStorage.getInstance().deleteAllData()
             @Suppress("DEPRECATION")
             WebViewDatabase.getInstance(context).clearFormData()
