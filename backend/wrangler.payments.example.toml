@@ -1,33 +1,30 @@
-
-# VEYRA Payments Worker - Production Configuration
-# Worker: veyra-payments-api
-# Keep separate from the Webmaster Worker configuration.
+# Reference Wrangler configuration for VEYRA Payments Worker (`veyra-payments-api`)
+# Do NOT replace `wrangler.toml` (which configures `veyra-webmaster-api`).
+# Configure secrets via `wrangler secret put` — never commit secret values.
 
 name = "veyra-payments-api"
-main = "backend/cloudflare-worker-verification-reference.js"
+main = "cloudflare-worker-verification-reference.js"
 compatibility_date = "2024-12-01"
 
-# Production environment variables
 [vars]
-
 FIREBASE_PROJECT_ID = "gen-lang-client-0843144820"
-
 RAZORPAY_MONTHLY_PLAN_ID = "plan_UAhPh8vJKD9Q12"
 RAZORPAY_YEARLY_PLAN_ID = "plan_UAhRPaNcy1lpQh"
-
 RAZORPAY_CURRENCY = "INR"
-
 RAZORPAY_MONTHLY_TOTAL_COUNT = "120"
 RAZORPAY_YEARLY_TOTAL_COUNT = "10"
+# Optional fallback pricing (subunits) & Payment Link IDs:
+# RAZORPAY_MONTHLY_PAYMENT_LINK_ID = "plink_..."
+# RAZORPAY_YEARLY_PAYMENT_LINK_ID = "plink_..."
+# RAZORPAY_MONTHLY_AMOUNT_SUBUNITS = "9900"
+# RAZORPAY_YEARLY_AMOUNT_SUBUNITS = "99900"
 
-# Cloudflare KV - Subscription Storage
+# Existing Cloudflare KV namespace binding verified against env.SUBSCRIPTIONS_KV:
 [[kv_namespaces]]
 binding = "SUBSCRIPTIONS_KV"
 id = "4901602612454002a26d669badb6d123"
 
-# Secrets must be configured separately using Wrangler CLI.
-# Never put secret values in this file.
-
-# RAZORPAY_KEY_ID
-# RAZORPAY_KEY_SECRET
-# RAZORPAY_WEBHOOK_SECRET
+# Required secrets (set via CLI, never in code):
+#   wrangler secret put RAZORPAY_KEY_ID -c backend/wrangler.payments.example.toml
+#   wrangler secret put RAZORPAY_KEY_SECRET -c backend/wrangler.payments.example.toml
+#   wrangler secret put RAZORPAY_WEBHOOK_SECRET -c backend/wrangler.payments.example.toml
