@@ -268,6 +268,44 @@ class AuthViewModel(
         }
     }
 
+    fun updateDisplayName(
+        displayName: String,
+        onSuccess: (AuthUserProfile) -> Unit = {},
+        onFailure: (String) -> Unit = {}
+    ) {
+        val cleanName = displayName.trim()
+        val nameError = AuthValidator.validateFullName(cleanName)
+        if (nameError != null) {
+            _formError.value = nameError
+            onFailure(nameError)
+            return
+        }
+        if (_isBusy.value) return
+        _isBusy.value = true
+        _formError.value = null
+        viewModelScope.launch {
+            try {
+                when (val result = repository.updateDisplayName(cleanName)) {
+                    is AuthActionResult.Success -> {
+                        val updated = result.user
+                        if (updated != null) {
+                            _sessionState.value = AuthSessionState.Authenticated(updated)
+                            onSuccess(updated)
+                        }
+                        result.message?.let { _statusBanner.value = it }
+                    }
+                    AuthActionResult.Cancelled -> Unit
+                    is AuthActionResult.Failure -> {
+                        _formError.value = result.message
+                        onFailure(result.message)
+                    }
+                }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
     fun clearFormError() {
         _formError.value = null
     }

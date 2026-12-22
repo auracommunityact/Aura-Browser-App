@@ -45,8 +45,10 @@ fun VeyraSettingsDestinationHost(
     val ghostSecurityConfig by viewModel.ghostSecurityConfig.collectAsStateWithLifecycle()
     val privateStorageUsage by viewModel.privateStorageUsage.collectAsStateWithLifecycle()
     val savedPasswordCount by viewModel.savedPasswordCount.collectAsStateWithLifecycle()
+    val initialCategoryId = androidx.compose.runtime.remember { viewModel.consumePendingSettingsCategoryId() }
 
     SettingsScreen(
+        initialCategoryId = initialCategoryId,
         preferences = preferences,
         engineInfo = viewModel.getEngineInfo(),
         passkeyCapabilities = viewModel.getPasskeyCapabilities(),

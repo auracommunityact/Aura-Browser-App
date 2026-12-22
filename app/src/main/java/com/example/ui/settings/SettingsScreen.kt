@@ -173,12 +173,13 @@ fun SettingsScreen(
     onOpenPremium: (PremiumFeature?) -> Unit = {},
     onOpenAiDownloadCenter: () -> Unit = {},
     onClearAllLocalAiChats: () -> Unit = {},
+    initialCategoryId: String? = null,
     onBack: () -> Unit
 ) {
     val isPremiumLocked = !premiumEntitlement.isPremiumUnlocked()
     val focusManager = LocalFocusManager.current
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    var selectedCategoryId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedCategoryId by rememberSaveable(initialCategoryId) { mutableStateOf(initialCategoryId) }
     var selectedSettingId by rememberSaveable { mutableStateOf<String?>(null) }
     var showLocalAiDiagnostic by remember { mutableStateOf(false) }
     var pendingDisableLockTarget by remember { mutableStateOf<String?>(null) }

@@ -2059,7 +2059,9 @@ private fun VeyraBrowserApp(
                                     authFormError = authFormError,
                                     onSetReturnToVeyraSearchProfileAfterAuth = {
                                         returnToVeyraSearchProfileAfterAuth = it
-                                    }
+                                    },
+                                    homeFeedViewModel = homeFeedViewModel,
+                                    subscriptionStatusLabel = if (premiumUiState.entitlement.isPremiumUnlocked()) "Premium" else "Free"
                                 )
                             }
                         }

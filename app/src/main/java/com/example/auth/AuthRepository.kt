@@ -14,4 +14,6 @@ interface AuthRepository {
     suspend fun signOut(): AuthActionResult
     suspend fun deleteAccount(): AuthActionResult
     suspend fun refreshSession(): AuthActionResult
+    suspend fun updateDisplayName(displayName: String): AuthActionResult =
+        AuthActionResult.Failure("Profile updates are not supported in this build.")
 }

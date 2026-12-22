@@ -22,13 +22,18 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.auth.AuthSessionState
 import com.example.auth.AuthViewModel
+import com.example.homepage.discover.DiscoverUiState
 import com.example.network.ConnectionStatus
 import com.example.navigation.AuraDestination
+import com.example.navigation.LibrarySection
+import com.example.privacy.ClearDataOptions
+import com.example.privacy.DeleteBrowsingTimeRange
 import com.example.search.ProviderSearchUrlResult
 import com.example.search.SearchEngineType
 import com.example.search.SearchProviderCategoryResolver
 import com.example.search.SearchResultCategory
 import com.example.ui.BrowserViewModel
+import com.example.ui.home.HomeFeedViewModel
 import com.example.veyrasearch.model.VeyraSearchTab
 import com.example.veyrasearch.viewmodel.VeyraSearchViewModel
 import kotlinx.coroutines.delay
@@ -43,7 +48,9 @@ fun VeyraSearchDestinationHost(
     authSessionState: AuthSessionState,
     isAuthBusy: Boolean,
     authFormError: String?,
-    onSetReturnToVeyraSearchProfileAfterAuth: (Boolean) -> Unit
+    onSetReturnToVeyraSearchProfileAfterAuth: (Boolean) -> Unit,
+    homeFeedViewModel: HomeFeedViewModel? = null,
+    subscriptionStatusLabel: String? = null
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -51,6 +58,8 @@ fun VeyraSearchDestinationHost(
     val preferences by browserViewModel.preferences.collectAsStateWithLifecycle()
     val activeTab by browserViewModel.activeTab.collectAsStateWithLifecycle()
     val networkSnapshot by browserViewModel.networkSnapshot.collectAsStateWithLifecycle()
+    val discoverUiState = homeFeedViewModel?.discoverUiState?.collectAsStateWithLifecycle()?.value
+        ?: DiscoverUiState(isInitialLoading = false)
     val signedInUser = (authSessionState as? AuthSessionState.Authenticated)?.user
 
     val selectedEngine = preferences.searchEngine
@@ -356,6 +365,61 @@ fun VeyraSearchDestinationHost(
             if (!url.isNullOrBlank()) {
                 browserViewModel.openUrl(url, inNewTab = false)
             }
+        },
+        onOpenAppSettings = {
+            browserViewModel.navigateTo(AuraDestination.Settings)
+        },
+        onOpenFavourites = {
+            browserViewModel.navigateTo(AuraDestination.Library(LibrarySection.BOOKMARKS))
+        },
+        onOpenDownloads = {
+            browserViewModel.navigateTo(AuraDestination.Library(LibrarySection.DOWNLOADS))
+        },
+        onOpenDisplaySettings = {
+            browserViewModel.openSettingsCategory("appearance")
+        },
+        onOpenSubscription = {
+            browserViewModel.navigateTo(AuraDestination.Premium())
+        },
+        onClearCache = {
+            browserViewModel.clearCacheOnly()
+        },
+        onClearHistory = {
+            browserViewModel.clearBrowsingData(
+                ClearDataOptions(
+                    clearHistory = true,
+                    clearCookies = false,
+                    clearCache = false,
+                    clearSiteStorage = false,
+                    clearSiteSettings = false,
+                    clearClosedTabs = false,
+                    timeRange = DeleteBrowsingTimeRange.ALL_TIME
+                )
+            )
+            veyraSearchViewModel.clearAllRecentSearches()
+        },
+        preferredLanguage = preferences.preferredLanguage,
+        onUpdatePreferredLanguage = browserViewModel::updatePreferredLanguage,
+        subscriptionStatusLabel = subscriptionStatusLabel,
+        discoverUiState = discoverUiState,
+        onToggleFeedInterest = { category, selected ->
+            homeFeedViewModel?.onToggleInterest(category, selected)
+        },
+        onToggleFeedLanguage = { language, selected ->
+            homeFeedViewModel?.onToggleLanguage(language, selected)
+        },
+        onResetFeedPersonalization = {
+            homeFeedViewModel?.onResetPersonalization()
+        },
+        onUpdateDisplayName = { name, onSuccess, onFailure ->
+            authViewModel.updateDisplayName(
+                displayName = name,
+                onSuccess = { onSuccess() },
+                onFailure = onFailure
+            )
+        },
+        onShowMessage = { message ->
+            browserViewModel.showMessage(message)
         }
     )
 }

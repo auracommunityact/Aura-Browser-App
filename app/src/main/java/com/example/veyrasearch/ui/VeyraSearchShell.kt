@@ -64,6 +64,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.auth.AuthSessionState
+import com.example.homepage.discover.DiscoverCategory
+import com.example.homepage.discover.DiscoverLanguage
+import com.example.homepage.discover.DiscoverUiState
 import com.example.designsystem.VeyraLogoMark
 import com.example.veyrasearch.ui.devcenter.DevCenterSection
 import com.example.veyrasearch.ui.devcenter.VeyraDeveloperCenterScreen
@@ -167,6 +170,23 @@ fun VeyraSearchShellScreen(
     onDetachGeckoView: ((GeckoView) -> Unit)? = null,
     onReloadProviderResults: (() -> Unit)? = null,
     onOpenProviderInFullBrowser: (() -> Unit)? = null,
+    // My Profile integrations
+    onOpenAppSettings: () -> Unit = onOpenAccountSettings,
+    onOpenFavourites: () -> Unit = {},
+    onOpenDownloads: () -> Unit = {},
+    onOpenDisplaySettings: () -> Unit = onOpenAppSettings,
+    onOpenSubscription: () -> Unit = {},
+    onClearCache: () -> Unit = {},
+    onClearHistory: () -> Unit = onClearRecentSearches,
+    preferredLanguage: String = "System default",
+    onUpdatePreferredLanguage: (String) -> Unit = {},
+    subscriptionStatusLabel: String? = null,
+    discoverUiState: DiscoverUiState = DiscoverUiState(isInitialLoading = false),
+    onToggleFeedInterest: (DiscoverCategory, Boolean) -> Unit = { _, _ -> },
+    onToggleFeedLanguage: (DiscoverLanguage, Boolean) -> Unit = { _, _ -> },
+    onResetFeedPersonalization: () -> Unit = {},
+    onUpdateDisplayName: ((String, onSuccess: () -> Unit, onFailure: (String) -> Unit) -> Unit)? = null,
+    onShowMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var openDevCenterSection by rememberSaveable { mutableStateOf<DevCenterSection?>(null) }
@@ -218,7 +238,10 @@ fun VeyraSearchShellScreen(
                         onSelectTab = handleTabSelection,
                         onBackToBrowser = onOpenBrowserHome ?: onBackToBrowser
                     )
-                } else if (uiState.activeTab != VeyraSearchTab.WEBMASTER && uiState.activeTab != VeyraSearchTab.SEARCH) {
+                } else if (uiState.activeTab != VeyraSearchTab.WEBMASTER &&
+                    uiState.activeTab != VeyraSearchTab.SEARCH &&
+                    uiState.activeTab != VeyraSearchTab.PROFILE
+                ) {
                     VeyraSearchMobileTopBar(
                         activeTab = uiState.activeTab,
                         onBack = {
@@ -361,7 +384,32 @@ fun VeyraSearchShellScreen(
                             onRevokeAdminApiKey = onRevokeAdminApiKey,
                             onLoadAdminAuditLogs = onLoadAdminAuditLogs,
                             onDismissAccountAdminNotice = onDismissAccountAdminNotice,
-                            onOpenDeveloperCenter = { section -> openDevCenterSection = section }
+                            onOpenDeveloperCenter = { section -> openDevCenterSection = section },
+                            onBack = {
+                                if (onOpenBrowserHome != null) {
+                                    onOpenBrowserHome()
+                                } else if (!onHandleInternalBack()) {
+                                    onBackToBrowser()
+                                }
+                            },
+                            onOpenAppSettings = onOpenAppSettings,
+                            onOpenFavourites = onOpenFavourites,
+                            onOpenDownloads = onOpenDownloads,
+                            onOpenDisplaySettings = onOpenDisplaySettings,
+                            onOpenSubscription = onOpenSubscription,
+                            onClearCache = onClearCache,
+                            onClearHistory = onClearHistory,
+                            preferredLanguage = preferredLanguage,
+                            onUpdatePreferredLanguage = onUpdatePreferredLanguage,
+                            currentRegionCode = uiState.filters.regionCode,
+                            onUpdateRegionCode = onUpdateRegionCode,
+                            subscriptionStatusLabel = subscriptionStatusLabel,
+                            discoverUiState = discoverUiState,
+                            onToggleFeedInterest = onToggleFeedInterest,
+                            onToggleFeedLanguage = onToggleFeedLanguage,
+                            onResetFeedPersonalization = onResetFeedPersonalization,
+                            onUpdateDisplayName = onUpdateDisplayName,
+                            onShowMessage = onShowMessage
                         )
                     }
                 }

@@ -713,9 +713,22 @@ class BrowserViewModel(
         _searchError.value = null
     }
 
+    private var pendingSettingsCategoryId: String? = null
+
     fun navigateTo(destination: AuraDestination) {
         _isFindInPageVisible.value = false
         _currentDestination.value = destination
+    }
+
+    fun openSettingsCategory(categoryId: String) {
+        pendingSettingsCategoryId = categoryId
+        navigateTo(AuraDestination.Settings)
+    }
+
+    fun consumePendingSettingsCategoryId(): String? {
+        val next = pendingSettingsCategoryId
+        pendingSettingsCategoryId = null
+        return next
     }
 
     fun returnToMainView() {

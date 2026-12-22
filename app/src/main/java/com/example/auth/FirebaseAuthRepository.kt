@@ -305,6 +305,33 @@ class FirebaseAuthRepository(
         }
     }
 
+    override suspend fun updateDisplayName(displayName: String): AuthActionResult {
+        val cleanName = displayName.trim()
+        val validationError = AuthValidator.validateFullName(cleanName)
+        if (validationError != null) {
+            return AuthActionResult.Failure(validationError)
+        }
+        if (!SearchManager.isNetworkAvailable(appContext)) {
+            return AuthActionResult.Failure("You appear to be offline. Connect to the internet to update your profile.")
+        }
+        val auth = getFirebaseAuth()
+            ?: return AuthActionResult.Failure("Authentication service is not configured for this build.")
+        val user = auth.currentUser
+            ?: return AuthActionResult.Failure("Sign in to update your profile.")
+
+        return try {
+            val request = userProfileChangeRequest {
+                this.displayName = cleanName
+            }
+            user.updateProfile(request).await()
+            runCatching { user.reload().await() }
+            val updated = (auth.currentUser ?: user).toAuthUserProfile()
+            AuthActionResult.Success(user = updated, message = "Profile updated.")
+        } catch (e: Exception) {
+            AuthActionResult.Failure(mapAuthException(e, isGoogleFlow = false))
+        }
+    }
+
     private fun resolveWebClientId(): String? {
         return runCatching {
             appContext.getString(R.string.default_web_client_id).trim()
