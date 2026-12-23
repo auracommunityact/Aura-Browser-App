@@ -1,6 +1,5 @@
-
 # VEYRA Payments Worker
-# Do not replace the wrangler.toml for veyra-webmaster-api.
+# Dedicated configuration. Do not modify the Webmaster Worker.
 
 name = "veyra-payments-api"
 main = "cloudflare-worker-verification-reference.js"
@@ -8,7 +7,6 @@ compatibility_date = "2024-12-01"
 
 [vars]
 FIREBASE_PROJECT_ID = "gen-lang-client-0843144820"
-RAZORPAY_KEY_ID = "rzp_live_SkVgMmEP2S6eBH"
 RAZORPAY_CURRENCY = "INR"
 
 RAZORPAY_MONTHLY_PLAN_ID = "plan_UAhPh8vJKD9Q12"
@@ -21,6 +19,7 @@ RAZORPAY_YEARLY_TOTAL_COUNT = "10"
 binding = "SUBSCRIPTIONS_KV"
 id = "4901602612454002a26d669badb6d123"
 
-# Keep these as encrypted Cloudflare secrets:
+# Configure these using encrypted Cloudflare Worker secrets:
+# RAZORPAY_KEY_ID
 # RAZORPAY_KEY_SECRET
 # RAZORPAY_WEBHOOK_SECRET
