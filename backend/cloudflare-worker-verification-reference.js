@@ -274,11 +274,87 @@ export function mapRazorpaySubscriptionStatus(rawStatus, currentEndMs = null, no
   }
 }
 
-function razorpayAuthHeader(env) {
-  if (!env.RAZORPAY_KEY_ID || !env.RAZORPAY_KEY_SECRET) {
-    throw new Error("Razorpay server credentials are not configured.");
+function classifyRazorpayHttpStatus(status) {
+  if (status === 401 || status === 403) return "auth_failed";
+  if (status === 404) return "not_found";
+  if (status === 429) return "rate_limited";
+  if (status === 400) return "bad_request";
+  if (status >= 500) return "upstream_error";
+  return "http_error";
+}
+
+class RazorpayApiError extends Error {
+  constructor(status, category, errorCode = null, message = null) {
+    super(message || `Razorpay API error (${status ?? category})`);
+    this.name = "RazorpayApiError";
+    this.status = typeof status === "number" ? status : null;
+    this.category = category;
+    this.errorCode = errorCode;
   }
-  const credentials = btoa(`${env.RAZORPAY_KEY_ID}:${env.RAZORPAY_KEY_SECRET}`);
+}
+
+function parsePositiveAmountSubunits(value) {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    return Math.round(value);
+  }
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) {
+    const parsed = Number.parseInt(value.trim(), 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  }
+  return null;
+}
+
+/**
+ * Extracts pricing strictly from Razorpay GET /v1/plans/{plan_id} response.item.
+ * Per Razorpay Plan API docs, pricing lives under response.item.amount (or item.unit_amount)
+ * and response.item.currency — never top-level response.amount/response.currency.
+ */
+export function extractRazorpayPlanPricing(planApi) {
+  const item = planApi?.item;
+  const amount =
+    parsePositiveAmountSubunits(item?.amount) ??
+    parsePositiveAmountSubunits(item?.unit_amount) ??
+    null;
+  const currency =
+    typeof item?.currency === "string" && item.currency.trim().length > 0
+      ? item.currency.trim().toUpperCase()
+      : null;
+  const period =
+    typeof planApi?.period === "string" && planApi.period.trim().length > 0
+      ? planApi.period.trim().toLowerCase()
+      : null;
+  return { amount, currency, period };
+}
+
+function safeLogRazorpayFailure(context, err) {
+  const status = err instanceof RazorpayApiError ? err.status : null;
+  const category = err instanceof RazorpayApiError ? err.category : "network_error";
+  const errorCode = err instanceof RazorpayApiError ? err.errorCode : null;
+  // Never log credentials, Authorization headers, or sensitive response headers/bodies
+  console.error(
+    JSON.stringify({
+      event: "razorpay_plan_fetch_failed",
+      ...context,
+      http_status: status,
+      error_category: category,
+      ...(errorCode ? { error_code: errorCode } : {}),
+    })
+  );
+  return category;
+}
+
+function razorpayAuthHeader(env) {
+  const keyId = typeof env.RAZORPAY_KEY_ID === "string" ? env.RAZORPAY_KEY_ID.trim() : "";
+  const keySecret = typeof env.RAZORPAY_KEY_SECRET === "string" ? env.RAZORPAY_KEY_SECRET.trim() : "";
+  if (!keyId || !keySecret) {
+    throw new RazorpayApiError(
+      503,
+      "credentials_missing",
+      null,
+      "Razorpay server credentials are not configured."
+    );
+  }
+  const credentials = btoa(`${keyId}:${keySecret}`);
   return `Basic ${credentials}`;
 }
 
@@ -294,10 +370,29 @@ async function fetchRazorpayJson(env, path, options = {}) {
   if (options.body !== undefined) {
     init.body = JSON.stringify(options.body);
   }
-  const res = await fetch(`https://api.razorpay.com/v1${path}`, init);
+  let res;
+  try {
+    res = await fetch(`https://api.razorpay.com/v1${path}`, init);
+  } catch {
+    throw new RazorpayApiError(null, "network_error", null, "Network error calling Razorpay API.");
+  }
   const text = await res.text();
   if (!res.ok) {
-    throw new Error(`Razorpay API error (${res.status}): ${text.slice(0, 180)}`);
+    let safeErrorCode = null;
+    try {
+      const parsed = text ? JSON.parse(text) : null;
+      if (typeof parsed?.error?.code === "string" && /^[A-Z0-9_]{2,64}$/i.test(parsed.error.code)) {
+        safeErrorCode = parsed.error.code;
+      }
+    } catch {
+      safeErrorCode = null;
+    }
+    throw new RazorpayApiError(
+      res.status,
+      classifyRazorpayHttpStatus(res.status),
+      safeErrorCode,
+      `Razorpay API error (${res.status})`
+    );
   }
   return text ? JSON.parse(text) : {};
 }
@@ -459,6 +554,7 @@ export function validateSubscriptionAgainstPlan({
   }
 
   const cfg = getPlanEnvConfig(env, matchedPlanKey);
+  const extractedPlan = extractRazorpayPlanPricing(planMeta);
 
   if (payment) {
     const payStatus = String(payment.status || "").trim().toLowerCase();
@@ -469,7 +565,7 @@ export function validateSubscriptionAgainstPlan({
       };
     }
 
-    const expectedCurrency = String(planMeta?.item?.currency || cfg.expectedCurrency).toUpperCase();
+    const expectedCurrency = String(extractedPlan.currency || cfg.expectedCurrency).toUpperCase();
     const actualCurrency = String(payment.currency || "").trim().toUpperCase();
     if (!actualCurrency || actualCurrency !== expectedCurrency) {
       return {
@@ -478,10 +574,7 @@ export function validateSubscriptionAgainstPlan({
       };
     }
 
-    const planAmount =
-      typeof planMeta?.item?.amount === "number" && planMeta.item.amount > 0
-        ? planMeta.item.amount
-        : cfg.expectedAmountSubunits;
+    const planAmount = extractedPlan.amount ?? cfg.expectedAmountSubunits;
     const actualAmount = Number(payment.amount);
     if (!planAmount || !Number.isFinite(actualAmount) || actualAmount !== planAmount) {
       return {
@@ -498,10 +591,10 @@ export function validateSubscriptionAgainstPlan({
     subscriptionId: subId,
     amountSubunits: payment
       ? Number(payment.amount)
-      : planMeta?.item?.amount ?? cfg.expectedAmountSubunits ?? null,
+      : extractedPlan.amount ?? cfg.expectedAmountSubunits ?? null,
     currency: payment
       ? String(payment.currency).toUpperCase()
-      : String(planMeta?.item?.currency || cfg.expectedCurrency).toUpperCase(),
+      : String(extractedPlan.currency || cfg.expectedCurrency).toUpperCase(),
   };
 }
 
@@ -957,14 +1050,26 @@ async function applyAuthoritativeSubscriptionState({
   };
 }
 
+function hasCompletePlanPricing(plans) {
+  return Boolean(
+    plans?.monthly?.amount > 0 &&
+      typeof plans.monthly.currency === "string" &&
+      plans.monthly.currency.trim().length > 0 &&
+      plans?.yearly?.amount > 0 &&
+      typeof plans.yearly.currency === "string" &&
+      plans.yearly.currency.trim().length > 0
+  );
+}
+
 /**
  * 1. GET /api/subscriptions/plans (and /api/payment-links/plans)
  */
 export async function handleGetPlans(env) {
-  const cacheKey = "cache:razorpay_plans_v3";
+  // v4 bypasses any previously cached null-pricing entries stored under v3
+  const cacheKey = "cache:razorpay_plans_v4";
   if (env.SUBSCRIPTIONS_KV) {
     const cached = await env.SUBSCRIPTIONS_KV.get(cacheKey, "json");
-    if (cached) {
+    if (hasCompletePlanPricing(cached)) {
       return jsonResponse({ plans: cached, payment_mode: "LIVE", renewal_mode: "automatic" });
     }
   }
@@ -974,34 +1079,66 @@ export async function handleGetPlans(env) {
     let amount = cfg.expectedAmountSubunits;
     let currency = cfg.expectedCurrency;
     let billingPeriod = cfg.interval;
+    let pricingError = null;
 
-    if (env.RAZORPAY_KEY_ID && env.RAZORPAY_KEY_SECRET) {
+    const hasKeyId = typeof env.RAZORPAY_KEY_ID === "string" && env.RAZORPAY_KEY_ID.trim().length > 0;
+    const hasKeySecret =
+      typeof env.RAZORPAY_KEY_SECRET === "string" && env.RAZORPAY_KEY_SECRET.trim().length > 0;
+
+    if (!hasKeyId || !hasKeySecret) {
+      pricingError = safeLogRazorpayFailure(
+        { plan: planKey, plan_id: cfg.planId },
+        new RazorpayApiError(503, "credentials_missing")
+      );
+    } else {
       try {
         const planApi = await fetchRazorpayJson(env, `/plans/${encodeURIComponent(cfg.planId)}`);
-        if (typeof planApi?.item?.amount === "number" && planApi.item.amount > 0) {
-          amount = planApi.item.amount;
+        const extracted = extractRazorpayPlanPricing(planApi);
+        if (extracted.amount !== null) {
+          amount = extracted.amount;
         }
-        if (typeof planApi?.item?.currency === "string" && planApi.item.currency.trim()) {
-          currency = planApi.item.currency.trim().toUpperCase();
+        if (extracted.currency !== null) {
+          currency = extracted.currency;
         }
-        if (typeof planApi?.period === "string" && planApi.period.trim()) {
-          billingPeriod = planApi.period.trim().toLowerCase();
+        if (extracted.period !== null) {
+          billingPeriod = extracted.period;
         }
-      } catch {
-        if (cfg.expectedLinkId) {
+        if (extracted.amount === null || extracted.currency === null) {
+          pricingError = safeLogRazorpayFailure(
+            { plan: planKey, plan_id: cfg.planId },
+            new RazorpayApiError(200, "invalid_plan_response")
+          );
+        }
+      } catch (err) {
+        const category = safeLogRazorpayFailure({ plan: planKey, plan_id: cfg.planId }, err);
+        pricingError = category;
+
+        // Avoid masking auth/credential failures with a doomed Payment Link call
+        if (
+          cfg.expectedLinkId &&
+          category !== "auth_failed" &&
+          category !== "credentials_missing"
+        ) {
           try {
             const plink = await fetchRazorpayJson(
               env,
               `/payment_links/${encodeURIComponent(cfg.expectedLinkId)}`
             );
-            if (typeof plink?.amount === "number" && plink.amount > 0) {
-              amount = plink.amount;
+            const linkAmount = parsePositiveAmountSubunits(plink?.amount);
+            if (linkAmount !== null) {
+              amount = linkAmount;
             }
             if (typeof plink?.currency === "string" && plink.currency.trim()) {
               currency = plink.currency.trim().toUpperCase();
             }
-          } catch {
-            // Keep configured env pricing or null — never invent prices
+            if (amount !== null && currency) {
+              pricingError = null;
+            }
+          } catch (linkErr) {
+            safeLogRazorpayFailure(
+              { plan: planKey, plan_id: cfg.planId, fallback: "payment_link" },
+              linkErr
+            );
           }
         }
       }
@@ -1018,6 +1155,7 @@ export async function handleGetPlans(env) {
       auto_renew: true,
       amount: amount ?? null,
       currency: amount ? currency : null,
+      ...(amount ? {} : { pricing_error: pricingError || "unavailable" }),
     };
   };
 
@@ -1027,7 +1165,8 @@ export async function handleGetPlans(env) {
   ]);
   const plans = { monthly, yearly };
 
-  if (env.SUBSCRIPTIONS_KV) {
+  // Never cache null or incomplete pricing responses
+  if (env.SUBSCRIPTIONS_KV && hasCompletePlanPricing(plans)) {
     await env.SUBSCRIPTIONS_KV.put(cacheKey, JSON.stringify(plans), { expirationTtl: 600 });
   }
   return jsonResponse({ plans, payment_mode: "LIVE", renewal_mode: "automatic" });
@@ -1346,12 +1485,10 @@ export async function handleCreateSubscription(request, env, authVerifier = veri
     await Promise.all(writes);
   }
 
-  const amount =
-    typeof planMeta?.item?.amount === "number" && planMeta.item.amount > 0
-      ? planMeta.item.amount
-      : planCfg.expectedAmountSubunits ?? null;
+  const extractedPlan = extractRazorpayPlanPricing(planMeta);
+  const amount = extractedPlan.amount ?? planCfg.expectedAmountSubunits ?? null;
   const currency = amount
-    ? String(planMeta?.item?.currency || planCfg.expectedCurrency).toUpperCase()
+    ? String(extractedPlan.currency || planCfg.expectedCurrency).toUpperCase()
     : null;
 
   return jsonResponse({

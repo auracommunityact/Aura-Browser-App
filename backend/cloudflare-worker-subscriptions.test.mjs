@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import {
   PREMIUM_PLANS,
+  extractRazorpayPlanPricing,
   verifySubscriptionSignature,
   mapRazorpaySubscriptionStatus,
+  handleGetPlans,
   handleCreateSubscription,
   handleVerifySubscriptionPayment,
   handleCancelSubscription,
@@ -528,5 +530,156 @@ test("subscription webhooks handle activated, charged, halted, cancelled, and pa
     assert.equal(status.auto_renew, false);
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test("extractRazorpayPlanPricing reads strictly from response.item and handles unit_amount/string amounts", () => {
+  // Standard Razorpay Plan API response with item.amount and item.currency
+  assert.deepEqual(
+    extractRazorpayPlanPricing({
+      id: "plan_UAhPh8vJKD9Q12",
+      period: "monthly",
+      amount: 111, // misleading top-level field must be ignored
+      currency: "USD",
+      item: { amount: 9900, unit_amount: 9900, currency: "inr" },
+    }),
+    { amount: 9900, currency: "INR", period: "monthly" }
+  );
+
+  // Fallback to item.unit_amount and numeric string
+  assert.deepEqual(
+    extractRazorpayPlanPricing({
+      id: "plan_UAhRPaNcy1lpQh",
+      period: "yearly",
+      item: { unit_amount: "99900", currency: "INR" },
+    }),
+    { amount: 99900, currency: "INR", period: "yearly" }
+  );
+
+  // Rejects top-level-only payload with missing item
+  assert.deepEqual(
+    extractRazorpayPlanPricing({
+      id: "plan_UAhPh8vJKD9Q12",
+      amount: 9900,
+      currency: "INR",
+    }),
+    { amount: null, currency: null, period: null }
+  );
+});
+
+test("handleGetPlans parses both live plan IDs, trims credentials, distinguishes 401 vs 404, logs safely, and never caches null pricing", async () => {
+  const kv = createMemoryKv();
+  // Seed stale poisoned null entry under v3 to verify v4 bypasses it
+  await kv.put(
+    "cache:razorpay_plans_v3",
+    JSON.stringify({
+      monthly: { plan: "monthly", plan_id: "plan_UAhPh8vJKD9Q12", amount: null, currency: null },
+      yearly: { plan: "yearly", plan_id: "plan_UAhRPaNcy1lpQh", amount: null, currency: null },
+    })
+  );
+
+  const env = createEnv(kv);
+  env.RAZORPAY_KEY_ID = "  rzp_live_public_test \n";
+  env.RAZORPAY_KEY_SECRET = " rzp_secret_never_exposed\n";
+
+  const logs = [];
+  const authHeadersSeen = [];
+  let mode = "auth_fail";
+
+  const originalFetch = globalThis.fetch;
+  const originalConsoleError = console.error;
+  console.error = (...args) => logs.push(args.join(" "));
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    authHeadersSeen.push(init?.headers?.Authorization || "");
+
+    if (mode === "auth_fail") {
+      return new Response(
+        JSON.stringify({ error: { code: "BAD_REQUEST_ERROR", description: "Authentication failed" } }),
+        { status: 401 }
+      );
+    }
+    if (mode === "not_found") {
+      return new Response(
+        JSON.stringify({ error: { code: "BAD_REQUEST_ERROR", description: "Plan does not exist" } }),
+        { status: 404 }
+      );
+    }
+    if (mode === "invalid_200") {
+      return new Response(JSON.stringify({ id: "bad", period: "monthly" }), { status: 200 });
+    }
+    if (u.endsWith("/plans/plan_UAhPh8vJKD9Q12")) {
+      return new Response(
+        JSON.stringify({
+          id: "plan_UAhPh8vJKD9Q12",
+          entity: "plan",
+          period: "monthly",
+          item: { amount: 9900, unit_amount: 9900, currency: "INR" },
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.endsWith("/plans/plan_UAhRPaNcy1lpQh")) {
+      return new Response(
+        JSON.stringify({
+          id: "plan_UAhRPaNcy1lpQh",
+          entity: "plan",
+          period: "yearly",
+          item: { amount: 99900, unit_amount: 99900, currency: "INR" },
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response("Not Found", { status: 404 });
+  };
+
+  try {
+    // 1. HTTP 401 authentication failure: distinguished as auth_failed, logged safely, NOT cached
+    const authFailJson = await (await handleGetPlans(env)).json();
+    assert.equal(authFailJson.plans.monthly.amount, null);
+    assert.equal(authFailJson.plans.monthly.pricing_error, "auth_failed");
+    assert.equal(authFailJson.plans.yearly.pricing_error, "auth_failed");
+    assert.equal(await kv.get("cache:razorpay_plans_v4"), null);
+
+    // Trimmed credentials must be encoded cleanly in Basic Auth header
+    const expectedBasic = `Basic ${btoa("rzp_live_public_test:rzp_secret_never_exposed")}`;
+    assert.equal(authHeadersSeen[0], expectedBasic);
+
+    // Logs must include HTTP status & category, NEVER credentials
+    assert.equal(logs.some((l) => l.includes('"http_status":401') && l.includes('"error_category":"auth_failed"')), true);
+    assert.equal(logs.some((l) => l.includes("rzp_secret_never_exposed") || l.includes("rzp_live_public_test")), false);
+
+    // 2. HTTP 404 invalid plan ID: distinguished as not_found, NOT cached
+    mode = "not_found";
+    const notFoundJson = await (await handleGetPlans(env)).json();
+    assert.equal(notFoundJson.plans.monthly.pricing_error, "not_found");
+    assert.equal(notFoundJson.plans.yearly.pricing_error, "not_found");
+    assert.equal(await kv.get("cache:razorpay_plans_v4"), null);
+    assert.equal(logs.some((l) => l.includes('"http_status":404') && l.includes('"error_category":"not_found"')), true);
+
+    // 3. HTTP 200 missing item pricing: distinguished as invalid_plan_response, NOT cached
+    mode = "invalid_200";
+    const invalidJson = await (await handleGetPlans(env)).json();
+    assert.equal(invalidJson.plans.monthly.pricing_error, "invalid_plan_response");
+    assert.equal(await kv.get("cache:razorpay_plans_v4"), null);
+
+    // 4. Valid live responses for BOTH monthly & yearly plan IDs immediately succeed and get cached
+    mode = "ok";
+    const okJson = await (await handleGetPlans(env)).json();
+    assert.equal(okJson.plans.monthly.plan_id, "plan_UAhPh8vJKD9Q12");
+    assert.equal(okJson.plans.monthly.amount, 9900);
+    assert.equal(okJson.plans.monthly.currency, "INR");
+    assert.equal(okJson.plans.monthly.pricing_error, undefined);
+    assert.equal(okJson.plans.yearly.plan_id, "plan_UAhRPaNcy1lpQh");
+    assert.equal(okJson.plans.yearly.amount, 99900);
+    assert.equal(okJson.plans.yearly.currency, "INR");
+    assert.equal(okJson.plans.yearly.pricing_error, undefined);
+
+    const cachedAfterOk = await kv.get("cache:razorpay_plans_v4", "json");
+    assert.equal(cachedAfterOk.monthly.amount, 9900);
+    assert.equal(cachedAfterOk.yearly.amount, 99900);
+  } finally {
+    globalThis.fetch = originalFetch;
+    console.error = originalConsoleError;
   }
 });
