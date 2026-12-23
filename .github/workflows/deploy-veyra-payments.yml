@@ -1,10 +1,11 @@
+
 name: Deploy VEYRA Payments Worker
 
 on:
   workflow_dispatch:
     inputs:
       dry_run_only:
-        description: "Run tests and Wrangler dry-run validation only (skip production deploy)"
+        description: "Run tests and validation without production deployment"
         required: false
         default: false
         type: boolean
@@ -30,74 +31,98 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Verify dedicated Payments Wrangler config and target
+      - name: Verify dedicated Payments configuration
+        shell: bash
         run: |
           set -euo pipefail
+
           CONFIG="backend/wrangler.payments.example.toml"
-          WORKER_FILE="backend/cloudflare-worker-verification-reference.js"
+          WORKER="backend/cloudflare-worker-verification-reference.js"
 
-          if [ ! -f "$CONFIG" ]; then
-            echo "::error::Missing dedicated Payments config: $CONFIG"
-            exit 1
-          fi
-          if [ ! -f "$WORKER_FILE" ]; then
-            echo "::error::Missing Worker entrypoint: $WORKER_FILE"
-            exit 1
-          fi
+          test -f "$CONFIG"
+          test -f "$WORKER"
 
-          # Ensure target is strictly veyra-payments-api (never veyra-webmaster-api)
-          grep -qE '^name[[:space:]]*=[[:space:]]*"veyra-payments-api"[[:space:]]*$' "$CONFIG"
-          if grep -qE '^name[[:space:]]*=[[:space:]]*"veyra-webmaster-api"' "$CONFIG"; then
-            echo "::error::Refusing to run: config targets veyra-webmaster-api!"
+          grep -qE '^name[[:space:]]*=[[:space:]]*"veyra-payments-api"$' "$CONFIG"
+          grep -qE '^main[[:space:]]*=[[:space:]]*"cloudflare-worker-verification-reference.js"$' "$CONFIG"
+
+          if grep -qE '^[[:space:]]*(RAZORPAY_KEY_ID|RAZORPAY_KEY_SECRET|RAZORPAY_WEBHOOK_SECRET)[[:space:]]*=' "$CONFIG"; then
+            echo "::error::Razorpay credentials must not be committed in TOML."
             exit 1
           fi
 
-          # Ensure main is relative to backend/
-          grep -qE '^main[[:space:]]*=[[:space:]]*"cloudflare-worker-verification-reference\.js"[[:space:]]*$' "$CONFIG"
+          grep -q 'binding = "SUBSCRIPTIONS_KV"' "$CONFIG"
+          grep -q 'id = "4901602612454002a26d669badb6d123"' "$CONFIG"
 
-          # Ensure verified KV binding and namespace ID are configured
-          grep -qE '^binding[[:space:]]*=[[:space:]]*"SUBSCRIPTIONS_KV"[[:space:]]*$' "$CONFIG"
-          grep -qE '^id[[:space:]]*=[[:space:]]*"4901602612454002a26d669badb6d123"[[:space:]]*$' "$CONFIG"
+          echo "Payments configuration verified."
 
-          # Fail if any Razorpay secret values are accidentally placed in the TOML file
-          if grep -qE '^(RAZORPAY_KEY_ID|RAZORPAY_KEY_SECRET|RAZORPAY_WEBHOOK_SECRET)[[:space:]]*=' "$CONFIG"; then
-            echo "::error::Secret values must never be committed in $CONFIG."
-            exit 1
-          fi
-
-          echo "Verified dedicated Payments target: veyra-payments-api ($CONFIG)"
-
-      - name: Run Node backend tests
+      - name: Run backend tests
         run: |
           node --test \
             backend/cloudflare-worker-payment-links.test.mjs \
             backend/cloudflare-worker-subscriptions.test.mjs
 
-      - name: Validate and dry-run bundle with Wrangler
+      - name: Wrangler dry-run validation
         working-directory: backend
         run: |
           npx --yes wrangler@4 deploy \
             --config wrangler.payments.example.toml \
             --dry-run
 
-      - name: Verify Cloudflare deployment secrets are configured
+      - name: Verify deployment credentials
         if: ${{ inputs.dry_run_only != true }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          RAZORPAY_KEY_ID: ${{ secrets.RAZORPAY_KEY_ID }}
+          RAZORPAY_KEY_SECRET: ${{ secrets.RAZORPAY_KEY_SECRET }}
+          RAZORPAY_WEBHOOK_SECRET: ${{ secrets.RAZORPAY_WEBHOOK_SECRET }}
+        shell: bash
         run: |
           set -euo pipefail
-          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
-            echo "::error::Missing required GitHub Actions secret: CLOUDFLARE_API_TOKEN"
-            exit 1
-          fi
-          if [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
-            echo "::error::Missing required GitHub Actions secret: CLOUDFLARE_ACCOUNT_ID"
-            exit 1
-          fi
-          echo "Cloudflare deployment secrets are present (values hidden)."
 
-      - name: Deploy veyra-payments-api to Cloudflare Workers
+          for name in \
+            CLOUDFLARE_API_TOKEN \
+            CLOUDFLARE_ACCOUNT_ID \
+            RAZORPAY_KEY_ID \
+            RAZORPAY_KEY_SECRET \
+            RAZORPAY_WEBHOOK_SECRET
+          do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Missing GitHub Actions secret: $name"
+              exit 1
+            fi
+          done
+
+          echo "All required deployment credentials are present."
+
+      - name: Upload encrypted Razorpay Worker secrets
+        if: ${{ inputs.dry_run_only != true }}
+        working-directory: backend
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          RAZORPAY_KEY_ID: ${{ secrets.RAZORPAY_KEY_ID }}
+          RAZORPAY_KEY_SECRET: ${{ secrets.RAZORPAY_KEY_SECRET }}
+          RAZORPAY_WEBHOOK_SECRET: ${{ secrets.RAZORPAY_WEBHOOK_SECRET }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          printf '%s' "$RAZORPAY_KEY_ID" | \
+            npx --yes wrangler@4 secret put RAZORPAY_KEY_ID \
+            --config wrangler.payments.example.toml
+
+          printf '%s' "$RAZORPAY_KEY_SECRET" | \
+            npx --yes wrangler@4 secret put RAZORPAY_KEY_SECRET \
+            --config wrangler.payments.example.toml
+
+          printf '%s' "$RAZORPAY_WEBHOOK_SECRET" | \
+            npx --yes wrangler@4 secret put RAZORPAY_WEBHOOK_SECRET \
+            --config wrangler.payments.example.toml
+
+          echo "Razorpay Worker secrets configured."
+
+      - name: Deploy VEYRA Payments Worker
         if: ${{ inputs.dry_run_only != true }}
         uses: cloudflare/wrangler-action@v4
         with:
@@ -107,15 +132,17 @@ jobs:
           command: deploy --config wrangler.payments.example.toml
 
       - name: Write deployment summary
-        if: ${{ always() }}
+        if: always()
+        shell: bash
         run: |
           {
-            echo "### VEYRA Payments Worker Workflow"
+            echo "### VEYRA Payments Worker"
             echo ""
-            echo "- **Target Worker:** \`veyra-payments-api\`"
-            echo "- **Config:** \`backend/wrangler.payments.example.toml\`"
-            echo "- **Entrypoint:** \`backend/cloudflare-worker-verification-reference.js\`"
-            echo "- **KV Binding:** \`SUBSCRIPTIONS_KV\` (\`4901602612454002a26d669badb6d123\`)"
-            echo "- **Dry-run only:** \`${{ inputs.dry_run_only }}\`"
-            echo "- **Unchanged Workers/Workflows:** \`veyra-webmaster-api\`, root \`wrangler.toml\`, APK release workflow"
+            echo "- Target: veyra-payments-api"
+            echo "- Config: backend/wrangler.payments.example.toml"
+            echo "- Entrypoint: cloudflare-worker-verification-reference.js"
+            echo "- KV: SUBSCRIPTIONS_KV"
+            echo "- Dry run: ${{ inputs.dry_run_only }}"
+            echo "- Webmaster Worker configuration unchanged."
           } >> "$GITHUB_STEP_SUMMARY"
+          
