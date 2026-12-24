@@ -24,6 +24,11 @@ binding = "ADMIN_DB"
 database_name = "veyra-admin-db"
 database_id = "<replace-with-d1-database-id>"
 
+# Direct Worker-to-Worker Service Binding avoids Cloudflare Error 1042 on same-account *.workers.dev fetch()
+[[services]]
+binding = "WEBMASTER_SERVICE"
+service = "veyra-webmaster-api"
+
 # Required encrypted Worker secrets (NEVER commit values here):
 #   npx wrangler secret put ADMIN_SESSION_SECRET
 #   npx wrangler secret put WEBMASTER_ADMIN_SECRET

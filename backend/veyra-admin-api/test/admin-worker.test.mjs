@@ -969,3 +969,73 @@ test("User search exposes safe fields only and audit logs remain append-only", a
   await assert.rejects(() => db.prepare("DELETE FROM admin_audit_logs").run(), /append-only/);
   await assert.rejects(() => db.prepare("UPDATE admin_audit_logs SET summary = 'x'").run(), /append-only/);
 });
+
+test("Webmaster override prefers WEBMASTER_SERVICE binding and does not misreport error 1042", async () => {
+  installFetchMock(async (urlStr) => {
+    if (urlStr.endsWith("/v1/admin/webmaster/override")) {
+      return new Response("error code: 1042", { status: 404 });
+    }
+    return null;
+  });
+
+  // 1. Without service binding, Cloudflare Error 1042 is reported honestly as FAILED (not WEBMASTER_OVERRIDE_NOT_CONFIGURED).
+  const db1 = createMockD1();
+  const envNoBinding = {
+    ...createBaseEnv(db1),
+    WEBMASTER_ADMIN_SECRET: "webmaster-override-secret-32-characters-long",
+  };
+  const { sessionToken: tok1 } = await authenticateSuperAdmin(envNoBinding);
+
+  const err1042Resp = await worker.fetch(
+    new Request("https://veyra-admin-api.auralearning.workers.dev/v1/admin/webmaster/index", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${tok1}` },
+      body: JSON.stringify({ action: "submit_domain", domain: "auracommunityact.me" }),
+    }),
+    envNoBinding
+  );
+  const err1042Data = await err1042Resp.json();
+  assert.equal(err1042Resp.status, 200);
+  assert.equal(err1042Data.results[0].status, "FAILED");
+  assert.match(err1042Data.results[0].message, /1042/);
+
+  // 2. With WEBMASTER_SERVICE binding, override routes directly through binding and avoids global fetch.
+  const db2 = createMockD1();
+  let bindingCalled = false;
+  const envWithBinding = {
+    ...createBaseEnv(db2),
+    WEBMASTER_ADMIN_SECRET: "webmaster-override-secret-32-characters-long",
+    WEBMASTER_SERVICE: {
+      fetch: async (url, init) => {
+        bindingCalled = true;
+        assert.match(String(url), /\/v1\/admin\/webmaster\/override$/);
+        assert.equal(init.headers["X-Veyra-Admin-Key"], envWithBinding.WEBMASTER_ADMIN_SECRET);
+        return new Response(
+          JSON.stringify({ ok: true, status: "INDEXED", indexed: true, message: "Indexed via binding" }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      },
+    },
+  };
+  const { sessionToken: tok2 } = await authenticateSuperAdmin(envWithBinding);
+
+  const healthResp = await worker.fetch(
+    new Request("https://veyra-admin-api.auralearning.workers.dev/health"),
+    envWithBinding
+  );
+  assert.equal((await healthResp.json()).readiness.webmaster_service_bound, true);
+
+  const okResp = await worker.fetch(
+    new Request("https://veyra-admin-api.auralearning.workers.dev/v1/admin/webmaster/index", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${tok2}` },
+      body: JSON.stringify({ action: "submit_domain", domain: "auracommunityact.me" }),
+    }),
+    envWithBinding
+  );
+  const okData = await okResp.json();
+  assert.equal(bindingCalled, true);
+  assert.equal(okData.results[0].status, "INDEXED");
+  assert.equal(okData.results[0].confirmed_indexed, true);
+});
+

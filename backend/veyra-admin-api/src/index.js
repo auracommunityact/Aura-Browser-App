@@ -335,6 +335,9 @@ async function handleHealth(env, corsHeaders) {
         admin_db_reachable: dbReachable,
         session_secret_configured: sessionSecretConfigured,
         webmaster_override_configured: webmasterOverrideConfigured,
+        webmaster_service_bound: Boolean(
+          env && env.WEBMASTER_SERVICE && typeof env.WEBMASTER_SERVICE.fetch === "function"
+        ),
         fcm_configured: fcmConfigured,
         super_admin_email_configured: Boolean(getSuperAdminEmail(env)),
       },
@@ -644,7 +647,7 @@ async function handleDashboard(env, session, corsHeaders) {
        ORDER BY created_at DESC
        LIMIT 8`
     ).all(),
-    probeExternalHealth(env.WEBMASTER_API_BASE_URL, "veyra-webmaster-api"),
+    probeExternalHealth(env.WEBMASTER_API_BASE_URL, "veyra-webmaster-api", env.WEBMASTER_SERVICE),
     probeExternalHealth(env.PAYMENTS_API_BASE_URL, "veyra-payments-api"),
   ]);
 
@@ -1009,8 +1012,14 @@ async function forwardToWebmasterAdmin(env, action, target, actorEmail) {
   }
 
   const endpoint = `${baseUrl}/v1/admin/webmaster/override`;
+  const hasServiceBinding = Boolean(
+    env && env.WEBMASTER_SERVICE && typeof env.WEBMASTER_SERVICE.fetch === "function"
+  );
+  const fetcher = hasServiceBinding
+    ? (url, init) => env.WEBMASTER_SERVICE.fetch(url, init)
+    : (url, init) => fetch(url, init);
   try {
-    const resp = await fetch(endpoint, {
+    const resp = await fetcher(endpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -1025,8 +1034,22 @@ async function forwardToWebmasterAdmin(env, action, target, actorEmail) {
       }),
     });
 
-    const data = await safeReadJson(resp);
+    const rawText = await resp.text();
+    let data = null;
+    try {
+      data = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      data = null;
+    }
     if (!resp.ok) {
+      if (/error\s+code:\s*1042/i.test(rawText)) {
+        return {
+          status: "FAILED",
+          httpStatus: resp.status,
+          message:
+            "Cloudflare blocked Worker-to-Worker fetch (error 1042). Ensure [[services]] WEBMASTER_SERVICE binding is deployed on veyra-admin-api.",
+        };
+      }
       if (resp.status === 404 || resp.status === 405) {
         return {
           status: "WEBMASTER_OVERRIDE_NOT_CONFIGURED",
@@ -2277,13 +2300,17 @@ async function safeReadJson(response) {
   }
 }
 
-async function probeExternalHealth(baseUrl, serviceName) {
+async function probeExternalHealth(baseUrl, serviceName, serviceBinding = null) {
   const cleaned = String(baseUrl || "").trim().replace(/\/+$/, "");
   if (!cleaned) {
     return { service: serviceName, base_url: null, status: "UNCONFIGURED", http_status: null, detail: null };
   }
+  const hasServiceBinding = Boolean(serviceBinding && typeof serviceBinding.fetch === "function");
+  const fetcher = hasServiceBinding
+    ? (url, init) => serviceBinding.fetch(url, init)
+    : (url, init) => fetch(url, init);
   try {
-    const resp = await fetch(`${cleaned}/health`, { method: "GET" });
+    const resp = await fetcher(`${cleaned}/health`, { method: "GET" });
     return {
       service: serviceName,
       base_url: cleaned,
