@@ -1,0 +1,319 @@
+name: Deploy VEYRA Admin Worker
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run_only:
+        description: "Run config checks, Node tests, and Wrangler dry-run only (skip D1, secrets, and production deploy)"
+        required: false
+        default: false
+        type: boolean
+      apply_schema:
+        description: "Apply backend/veyra-admin-api/schema.sql to D1 (safe idempotent IF NOT EXISTS statements)"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-veyra-admin
+  cancel-in-progress: false
+
+jobs:
+  deploy-admin:
+    name: Test, Validate & Deploy veyra-admin-api
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Verify dedicated Admin Wrangler config and target
+        run: |
+          set -euo pipefail
+          CONFIG="backend/veyra-admin-api/wrangler.toml"
+          WORKER_FILE="backend/veyra-admin-api/src/index.js"
+          SCHEMA_FILE="backend/veyra-admin-api/schema.sql"
+
+          for required in "$CONFIG" "$WORKER_FILE" "$SCHEMA_FILE"; do
+            if [ ! -f "$required" ]; then
+              echo "::error::Missing required Admin Worker file: $required"
+              exit 1
+            fi
+          done
+
+          # Reject any committed secret assignments on uncommented lines
+          UNCOMMENTED_LINES="$(sed -E 's/#.*$//' "$CONFIG")"
+          if printf '%s\n' "$UNCOMMENTED_LINES" | grep -qE '^[[:space:]]*(ADMIN_SESSION_SECRET|WEBMASTER_ADMIN_SECRET|GOOGLE_CLIENT_ID|FCM_PROJECT_ID|FCM_SERVICE_ACCOUNT_JSON|USERS_READ_TOKEN)[[:space:]]*='; then
+            echo "::error::Secret values must never be committed in $CONFIG. Store them in GitHub Actions Secrets / Cloudflare Worker Secrets."
+            exit 1
+          fi
+
+          python3 - "$CONFIG" <<'PY'
+          import sys, tomllib
+
+          path = sys.argv[1]
+          with open(path, "rb") as f:
+              cfg = tomllib.load(f)
+
+          assert cfg.get("name") == "veyra-admin-api", f"Expected name='veyra-admin-api', got {cfg.get('name')!r}"
+          assert cfg.get("main") == "src/index.js", f"Expected main='src/index.js', got {cfg.get('main')!r}"
+          assert cfg.get("compatibility_date") == "2025-01-01", f"Expected compatibility_date='2025-01-01', got {cfg.get('compatibility_date')!r}"
+
+          actual_vars = cfg.get("vars") or {}
+          for forbidden in (
+              "ADMIN_SESSION_SECRET",
+              "WEBMASTER_ADMIN_SECRET",
+              "GOOGLE_CLIENT_ID",
+              "FCM_PROJECT_ID",
+              "FCM_SERVICE_ACCOUNT_JSON",
+              "USERS_READ_TOKEN",
+          ):
+              assert forbidden not in cfg, f"Forbidden secret key at top-level: {forbidden}"
+              assert forbidden not in actual_vars, f"Forbidden secret key in [vars]: {forbidden}"
+
+          d1_list = cfg.get("d1_databases") or []
+          assert len(d1_list) == 1, f"Expected exactly 1 d1_databases entry, got {len(d1_list)}"
+          db = d1_list[0]
+          assert db.get("binding") == "ADMIN_DB", f"Expected D1 binding='ADMIN_DB', got {db.get('binding')!r}"
+          assert db.get("database_name") == "veyra-admin-db", f"Expected database_name='veyra-admin-db', got {db.get('database_name')!r}"
+
+          print("Verified dedicated Admin target: veyra-admin-api")
+          print("Entrypoint: backend/veyra-admin-api/src/index.js")
+          print("Compatibility date: 2025-01-01")
+          print("D1 binding: ADMIN_DB (veyra-admin-db)")
+          PY
+
+      - name: Run Admin Worker Node tests
+        run: |
+          node --test backend/veyra-admin-api/test/admin-worker.test.mjs
+
+      - name: Validate and dry-run bundle with Wrangler
+        working-directory: backend/veyra-admin-api
+        run: |
+          set -euo pipefail
+          # Dry-run accepts a placeholder UUID if database_id has not been replaced in git yet
+          python3 - <<'PY'
+          import re
+          with open("wrangler.toml", "r", encoding="utf-8") as f:
+              text = f.read()
+          text = re.sub(
+              r'database_id\s*=\s*"<replace-with-d1-database-id>"',
+              'database_id = "00000000-0000-0000-0000-000000000000"',
+              text,
+          )
+          with open("wrangler.dryrun.toml", "w", encoding="utf-8") as f:
+              f.write(text)
+          PY
+          trap 'rm -f wrangler.dryrun.toml' EXIT
+          npx --yes wrangler@4 deploy --config wrangler.dryrun.toml --dry-run
+
+      - name: Verify required GitHub Actions secrets are configured
+        if: ${{ inputs.dry_run_only != true }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          ADMIN_SESSION_SECRET: ${{ secrets.ADMIN_SESSION_SECRET }}
+          WEBMASTER_ADMIN_SECRET: ${{ secrets.WEBMASTER_ADMIN_SECRET }}
+        run: |
+          set -euo pipefail
+          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID ADMIN_SESSION_SECRET WEBMASTER_ADMIN_SECRET; do
+            val="${!name:-}"
+            trimmed="$(printf '%s' "$val" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            if [ -z "$trimmed" ]; then
+              echo "::error::Missing or empty required GitHub Actions secret: $name"
+              exit 1
+            fi
+          done
+
+          SESSION_LEN="$(printf '%s' "$ADMIN_SESSION_SECRET" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | wc -c)"
+          if [ "$SESSION_LEN" -lt 16 ]; then
+            echo "::error::ADMIN_SESSION_SECRET must be at least 16 characters long (32+ random characters recommended)."
+            exit 1
+          fi
+
+          WEBMASTER_LEN="$(printf '%s' "$WEBMASTER_ADMIN_SECRET" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | wc -c)"
+          if [ "$WEBMASTER_LEN" -lt 16 ]; then
+            echo "::error::WEBMASTER_ADMIN_SECRET must be at least 16 characters long and match veyra-webmaster-api."
+            exit 1
+          fi
+
+          echo "All required GitHub Actions secrets are present (values hidden)."
+
+      - name: Resolve or create D1 database and prepare deploy config
+        if: ${{ inputs.dry_run_only != true }}
+        id: d1
+        working-directory: backend/veyra-admin-api
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          VEYRA_ADMIN_DB_ID: ${{ secrets.VEYRA_ADMIN_DB_ID }}
+        run: |
+          set -euo pipefail
+
+          # 1) Check if wrangler.toml already has a real UUID database_id
+          TOML_DB_ID="$(python3 - <<'PY'
+          import tomllib
+          with open("wrangler.toml", "rb") as f:
+              cfg = tomllib.load(f)
+          print(str(cfg["d1_databases"][0].get("database_id", "")).strip())
+          PY
+          )"
+
+          SECRET_DB_ID="$(printf '%s' "${VEYRA_ADMIN_DB_ID:-}" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          RESOLVED_DB_ID=""
+
+          if [ -n "$SECRET_DB_ID" ]; then
+            RESOLVED_DB_ID="$SECRET_DB_ID"
+            echo "Using D1 database_id from VEYRA_ADMIN_DB_ID secret."
+          elif [ -n "$TOML_DB_ID" ] && [ "$TOML_DB_ID" != "<replace-with-d1-database-id>" ]; then
+            RESOLVED_DB_ID="$TOML_DB_ID"
+            echo "Using D1 database_id from wrangler.toml."
+          else
+            # 2) Look up existing D1 database by name, or create it once automatically
+            LIST_JSON="$(npx --yes wrangler@4 d1 list --json)"
+            RESOLVED_DB_ID="$(printf '%s' "$LIST_JSON" | python3 -c '
+          import json, sys
+          items = json.load(sys.stdin)
+          for item in items:
+              if item.get("name") == "veyra-admin-db" and item.get("uuid"):
+                  print(item["uuid"])
+                  break
+          ')"
+            if [ -n "$RESOLVED_DB_ID" ]; then
+              echo "Found existing D1 database veyra-admin-db."
+            else
+              echo "Creating D1 database veyra-admin-db..."
+              CREATE_OUT="$(npx --yes wrangler@4 d1 create veyra-admin-db)"
+              RESOLVED_DB_ID="$(printf '%s\n' "$CREATE_OUT" | grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' | head -n 1 || true)"
+              if [ -z "$RESOLVED_DB_ID" ]; then
+                echo "::error::Failed to parse D1 database UUID after wrangler d1 create."
+                exit 1
+              fi
+              echo "Created D1 database veyra-admin-db."
+            fi
+          fi
+
+          if ! printf '%s' "$RESOLVED_DB_ID" | grep -qE '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'; then
+            echo "::error::Resolved D1 database_id is not a valid UUID."
+            exit 1
+          fi
+
+          RESOLVED_DB_ID="$RESOLVED_DB_ID" python3 - <<'PY'
+          import os, re
+          db_id = os.environ["RESOLVED_DB_ID"]
+          with open("wrangler.toml", "r", encoding="utf-8") as f:
+              text = f.read()
+          updated, count = re.subn(
+              r'database_id\s*=\s*"[^"]*"',
+              f'database_id = "{db_id}"',
+              text,
+              count=1,
+          )
+          assert count == 1, "Failed to substitute database_id in temporary deploy config"
+          with open("wrangler.deploy.toml", "w", encoding="utf-8") as f:
+              f.write(updated)
+          PY
+
+          echo "db_id=$RESOLVED_DB_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Apply D1 schema (idempotent)
+        if: ${{ inputs.dry_run_only != true && inputs.apply_schema != false }}
+        working-directory: backend/veyra-admin-api
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          npx --yes wrangler@4 d1 execute veyra-admin-db \
+            --config wrangler.deploy.toml \
+            --remote \
+            --yes \
+            --file=schema.sql
+
+      - name: Deploy veyra-admin-api to Cloudflare Workers
+        if: ${{ inputs.dry_run_only != true }}
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: backend/veyra-admin-api
+          command: deploy --config wrangler.deploy.toml
+
+      - name: Upload encrypted Admin secrets to Cloudflare Worker
+        if: ${{ inputs.dry_run_only != true }}
+        working-directory: backend/veyra-admin-api
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          ADMIN_SESSION_SECRET: ${{ secrets.ADMIN_SESSION_SECRET }}
+          WEBMASTER_ADMIN_SECRET: ${{ secrets.WEBMASTER_ADMIN_SECRET }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          FCM_PROJECT_ID: ${{ secrets.FCM_PROJECT_ID }}
+          FCM_SERVICE_ACCOUNT_JSON: ${{ secrets.FCM_SERVICE_ACCOUNT_JSON }}
+          USERS_READ_TOKEN: ${{ secrets.USERS_READ_TOKEN }}
+          USERS_API_BASE_URL: ${{ secrets.USERS_API_BASE_URL }}
+        run: |
+          set -euo pipefail
+          upload_secret() {
+            local secret_name="$1"
+            local required="$2"
+            local raw_value="${!secret_name:-}"
+            local clean_value
+            clean_value="$(printf '%s' "$raw_value" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            if [ -z "$clean_value" ]; then
+              if [ "$required" = "true" ]; then
+                echo "::error::Refusing to upload empty required secret: $secret_name"
+                exit 1
+              fi
+              echo "Skipping optional secret (not configured): $secret_name"
+              return 0
+            fi
+            echo "::add-mask::$clean_value"
+            # Pipe via stdin so secret values never appear in argv or logs
+            printf '%s' "$clean_value" | npx --yes wrangler@4 secret put "$secret_name" \
+              --config wrangler.deploy.toml
+            echo "Uploaded encrypted secret: $secret_name"
+          }
+
+          # Required secrets
+          upload_secret "ADMIN_SESSION_SECRET" "true"
+          upload_secret "WEBMASTER_ADMIN_SECRET" "true"
+
+          # Optional secrets (uploaded only when provided in GitHub Actions Secrets)
+          upload_secret "GOOGLE_CLIENT_ID" "false"
+          upload_secret "FCM_PROJECT_ID" "false"
+          upload_secret "FCM_SERVICE_ACCOUNT_JSON" "false"
+          upload_secret "USERS_READ_TOKEN" "false"
+          upload_secret "USERS_API_BASE_URL" "false"
+
+      - name: Clean up temporary deploy config
+        if: ${{ always() }}
+        run: rm -f backend/veyra-admin-api/wrangler.deploy.toml backend/veyra-admin-api/wrangler.dryrun.toml
+
+      - name: Write deployment summary
+        if: ${{ always() }}
+        run: |
+          {
+            echo "### VEYRA Admin Worker Deployment Summary"
+            echo ""
+            echo "- **Target Worker:** \`veyra-admin-api\`"
+            echo "- **Config:** \`backend/veyra-admin-api/wrangler.toml\`"
+            echo "- **Entrypoint:** \`backend/veyra-admin-api/src/index.js\`"
+            echo "- **Compatibility Date:** \`2025-01-01\`"
+            echo "- **D1 Binding:** \`ADMIN_DB\` (\`veyra-admin-db\`)"
+            echo "- **D1 Database ID:** \`${{ steps.d1.outputs.db_id || 'skipped (dry-run)' }}\`"
+            echo "- **Schema Applied:** \`${{ inputs.apply_schema }}\`"
+            echo "- **Required Secrets Managed:** \`ADMIN_SESSION_SECRET\`, \`WEBMASTER_ADMIN_SECRET\` (via encrypted stdin upload; values hidden)"
+            echo "- **Optional Secrets Checked:** \`GOOGLE_CLIENT_ID\`, \`FCM_PROJECT_ID\`, \`FCM_SERVICE_ACCOUNT_JSON\`, \`USERS_READ_TOKEN\`, \`USERS_API_BASE_URL\`"
+            echo "- **Dry-run only:** \`${{ inputs.dry_run_only }}\`"
+            echo "- **Health Endpoint:** \`https://veyra-admin-api.auralearning.workers.dev/health\`"
+            echo "- **Protected / Unchanged:** \`veyra-webmaster-api\`, \`veyra-payments-api\`, APK release workflow"
+          } >> "$GITHUB_STEP_SUMMARY"
