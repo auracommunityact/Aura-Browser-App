@@ -1,9 +1,11 @@
 package com.example.admin
 
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.google.firebase.auth.FirebaseAuth
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,10 +27,12 @@ class FirebaseAdminIdTokenProvider : AdminIdTokenProvider {
         suspendCancellableCoroutine { cont ->
             val user = try {
                 FirebaseAuth.getInstance().currentUser
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w(TAG, "FirebaseAuth unavailable: ${e.javaClass.simpleName}")
                 null
             }
             if (user == null) {
+                Log.w(TAG, "Cannot fetch Admin ID token: Firebase currentUser is null")
                 cont.resume(null)
                 return@suspendCancellableCoroutine
             }
@@ -36,10 +40,15 @@ class FirebaseAdminIdTokenProvider : AdminIdTokenProvider {
                 .addOnSuccessListener { result ->
                     if (cont.isActive) cont.resume(result?.token)
                 }
-                .addOnFailureListener {
+                .addOnFailureListener { err ->
+                    Log.w(TAG, "Firebase getIdToken(true) failed: ${err.javaClass.simpleName}")
                     if (cont.isActive) cont.resume(null)
                 }
         }
+
+    companion object {
+        private const val TAG = "VeyraAdmin"
+    }
 }
 
 class AdminViewModel(
@@ -51,6 +60,8 @@ class AdminViewModel(
     val uiState: StateFlow<AdminUiState> = _uiState.asStateFlow()
 
     private var lastVerifiedUid: String? = null
+    private var lastDeniedUid: String? = null
+    private var inFlightUid: String? = null
 
     /**
      * Triggered when the signed-in user changes.
@@ -64,73 +75,115 @@ class AdminViewModel(
         if (uid == lastVerifiedUid && _uiState.value.isSuperAdmin && repository.hasActiveSession()) {
             return
         }
+        if (uid == lastDeniedUid) {
+            return
+        }
+        if (uid == inFlightUid) {
+            return
+        }
         if (uid != lastVerifiedUid) {
             repository.clearSession()
             lastVerifiedUid = null
+            lastDeniedUid = null
             _uiState.value = AdminUiState(isCheckingRole = true)
         }
         verifyAccess(uid)
     }
 
+    /**
+     * Retries Super Admin verification when entering Profile screens only if the previous
+     * attempt failed due to a transient issue (offline, null token, 5xx, 401). Never retries
+     * for users already confirmed as non-admin (HTTP 403) or already verified.
+     */
+    fun retryIfUnverified(uid: String?) {
+        if (uid.isNullOrBlank()) return
+        if (uid == lastVerifiedUid && _uiState.value.isSuperAdmin && repository.hasActiveSession()) return
+        if (uid == lastDeniedUid) return
+        if (uid == inFlightUid) return
+        verifyAccess(uid)
+    }
+
     fun verifyAccess(uid: String) {
+        if (uid == inFlightUid) return
+        inFlightUid = uid
         viewModelScope.launch {
-            _uiState.update { it.copy(isCheckingRole = true, roleCheckError = null) }
-            val token = idTokenProvider.fetchFreshIdToken()
-            if (token.isNullOrBlank()) {
-                repository.clearSession()
-                lastVerifiedUid = null
-                _uiState.value = AdminUiState(
-                    isCheckingRole = false,
-                    isSuperAdmin = false,
-                    roleCheckError = "Unable to obtain authentication token."
-                )
-                return@launch
-            }
-            when (val result = repository.verifySuperAdmin(uid, token)) {
-                is AdminApiResult.Success -> {
-                    lastVerifiedUid = uid
-                    _uiState.update {
-                        it.copy(
-                            isCheckingRole = false,
-                            isSuperAdmin = result.data.isSuperAdmin,
-                            verifiedIdentity = result.data,
-                            roleCheckError = null,
-                            errorMessage = null
-                        )
-                    }
+            try {
+                _uiState.update { it.copy(isCheckingRole = true, roleCheckError = null) }
+                var token = idTokenProvider.fetchFreshIdToken()
+                if (token.isNullOrBlank()) {
+                    // Right after Google Sign-In, FirebaseAuth state may emit slightly before
+                    // token refresh succeeds; retry once after a brief delay.
+                    delay(600L)
+                    token = idTokenProvider.fetchFreshIdToken()
                 }
-                is AdminApiResult.Forbidden -> {
-                    lastVerifiedUid = uid
-                    _uiState.value = AdminUiState(
-                        isCheckingRole = false,
-                        isSuperAdmin = false
-                    )
-                }
-                is AdminApiResult.Unauthorized -> {
+                if (token.isNullOrBlank()) {
+                    repository.clearSession()
                     lastVerifiedUid = null
+                    Log.w(TAG, "Role check aborted: unable to obtain Firebase ID token")
                     _uiState.value = AdminUiState(
                         isCheckingRole = false,
                         isSuperAdmin = false,
-                        roleCheckError = result.message
+                        roleCheckError = "Unable to obtain authentication token."
                     )
+                    return@launch
                 }
-                is AdminApiResult.NetworkError -> {
-                    _uiState.update {
-                        it.copy(
+                when (val result = repository.verifySuperAdmin(uid, token)) {
+                    is AdminApiResult.Success -> {
+                        lastVerifiedUid = uid
+                        lastDeniedUid = null
+                        Log.i(TAG, "Super Admin role verified by backend")
+                        _uiState.update {
+                            it.copy(
+                                isCheckingRole = false,
+                                isSuperAdmin = result.data.isSuperAdmin,
+                                verifiedIdentity = result.data,
+                                roleCheckError = null,
+                                errorMessage = null
+                            )
+                        }
+                    }
+                    is AdminApiResult.Forbidden -> {
+                        lastVerifiedUid = null
+                        lastDeniedUid = uid
+                        Log.i(TAG, "Admin access denied by backend: code=${result.code}")
+                        _uiState.value = AdminUiState(
+                            isCheckingRole = false,
+                            isSuperAdmin = false
+                        )
+                    }
+                    is AdminApiResult.Unauthorized -> {
+                        lastVerifiedUid = null
+                        Log.w(TAG, "Admin auth rejected (401): code=${result.code}")
+                        _uiState.value = AdminUiState(
                             isCheckingRole = false,
                             isSuperAdmin = false,
                             roleCheckError = result.message
                         )
                     }
-                }
-                is AdminApiResult.ServerError -> {
-                    _uiState.update {
-                        it.copy(
-                            isCheckingRole = false,
-                            isSuperAdmin = false,
-                            roleCheckError = result.message
-                        )
+                    is AdminApiResult.NetworkError -> {
+                        Log.w(TAG, "Admin role check network error")
+                        _uiState.update {
+                            it.copy(
+                                isCheckingRole = false,
+                                isSuperAdmin = false,
+                                roleCheckError = result.message
+                            )
+                        }
                     }
+                    is AdminApiResult.ServerError -> {
+                        Log.w(TAG, "Admin role check server error: http=${result.httpCode} code=${result.code}")
+                        _uiState.update {
+                            it.copy(
+                                isCheckingRole = false,
+                                isSuperAdmin = false,
+                                roleCheckError = result.message
+                            )
+                        }
+                    }
+                }
+            } finally {
+                if (inFlightUid == uid) {
+                    inFlightUid = null
                 }
             }
         }
@@ -139,6 +192,8 @@ class AdminViewModel(
     fun clearSession() {
         repository.clearSession()
         lastVerifiedUid = null
+        lastDeniedUid = null
+        inFlightUid = null
         _uiState.value = AdminUiState()
     }
 
@@ -483,5 +538,9 @@ class AdminViewModel(
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             return AdminViewModel(repository, idTokenProvider) as T
         }
+    }
+
+    companion object {
+        private const val TAG = "VeyraAdmin"
     }
 }

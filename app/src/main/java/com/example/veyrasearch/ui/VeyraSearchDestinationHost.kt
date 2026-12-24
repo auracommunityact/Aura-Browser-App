@@ -51,7 +51,8 @@ fun VeyraSearchDestinationHost(
     onSetReturnToVeyraSearchProfileAfterAuth: (Boolean) -> Unit,
     homeFeedViewModel: HomeFeedViewModel? = null,
     subscriptionStatusLabel: String? = null,
-    isSuperAdmin: Boolean = false
+    isSuperAdmin: Boolean = false,
+    onEnsureAdminRoleChecked: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -147,6 +148,7 @@ fun VeyraSearchDestinationHost(
         if (uiState.activeTab == VeyraSearchTab.PROFILE) {
             veyraSearchViewModel.loadDeveloperPortal(force = true)
             veyraSearchViewModel.loadAccountAndAdmin(force = true)
+            onEnsureAdminRoleChecked()
         } else if (uiState.activeTab == VeyraSearchTab.HOME || uiState.activeTab == VeyraSearchTab.SEARCH) {
             veyraSearchViewModel.syncIndexIfNeeded(force = false)
             while (true) {

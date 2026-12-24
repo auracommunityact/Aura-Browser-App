@@ -1,5 +1,6 @@
 package com.example.admin
 
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -471,6 +472,7 @@ class AdminApiService(
                     "message",
                     "Admin API request failed (HTTP ${response.code})."
                 )
+                Log.w(TAG, "Admin API error path=${request.url.encodedPath} http=${response.code} code=$code")
                 when (response.code) {
                     401 -> AdminApiResult.Unauthorized(code, message)
                     403 -> AdminApiResult.Forbidden(code, message)
@@ -478,8 +480,10 @@ class AdminApiService(
                 }
             }
         } catch (e: IOException) {
+            Log.w(TAG, "Admin API IO failure path=${request.url.encodedPath} err=${e.javaClass.simpleName}")
             AdminApiResult.NetworkError("Unable to reach Admin API. Check your connection and try again.")
         } catch (e: Exception) {
+            Log.w(TAG, "Admin API unexpected error path=${request.url.encodedPath} err=${e.javaClass.simpleName}")
             AdminApiResult.ServerError(500, "client_error", "Unexpected response from Admin API.")
         }
     }
@@ -572,6 +576,7 @@ class AdminApiService(
     }
 
     companion object {
+        private const val TAG = "VeyraAdmin"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         private fun defaultClient(): OkHttpClient = OkHttpClient.Builder()

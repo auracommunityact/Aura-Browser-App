@@ -373,6 +373,58 @@ class VeyraSuperAdminTest {
         composeRule.onNodeWithTag("admin_module_logs").performScrollTo().assertIsDisplayed()
     }
 
+    @Test
+    fun adminViewModel_cachesForbiddenAndRetriesAfterTransientError() {
+        val fakeTokenProvider = com.example.admin.AdminIdTokenProvider { "fresh-token" }
+        val vm = com.example.admin.AdminViewModel(
+            repository = repository,
+            idTokenProvider = fakeTokenProvider
+        )
+
+        // 1. Transient 503 failure -> retryIfUnverified recovers and verifies SUPER_ADMIN.
+        server.enqueue(
+            MockResponse().setResponseCode(503)
+                .setBody("""{"ok":false,"error":"jwks_unavailable","message":"Temporary outage"}""")
+        )
+        enqueueAdminAuth()
+
+        vm.syncSignedInUser("uid-super")
+        waitUntil { !vm.uiState.value.isCheckingRole && vm.uiState.value.roleCheckError != null }
+        assertFalse(vm.uiState.value.isSuperAdmin)
+        assertEquals(1, server.requestCount)
+
+        vm.retryIfUnverified("uid-super")
+        waitUntil { !vm.uiState.value.isCheckingRole && vm.uiState.value.isSuperAdmin }
+        assertTrue(vm.uiState.value.isSuperAdmin)
+        assertEquals(2, server.requestCount)
+
+        // 2. Switching to a normal user returning 403 caches denial so retry does not spam API.
+        server.enqueue(
+            MockResponse().setResponseCode(403)
+                .setBody("""{"ok":false,"error":"forbidden_not_super_admin","message":"Denied"}""")
+        )
+        vm.syncSignedInUser("uid-normal")
+        waitUntil { !vm.uiState.value.isCheckingRole }
+        assertFalse(vm.uiState.value.isSuperAdmin)
+        assertEquals(3, server.requestCount)
+
+        vm.retryIfUnverified("uid-normal")
+        vm.syncSignedInUser("uid-normal")
+        Thread.sleep(100)
+        assertEquals(3, server.requestCount)
+    }
+
+    private fun waitUntil(timeoutMs: Long = 3000L, predicate: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            if (predicate()) return
+            Thread.sleep(20)
+        }
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertTrue("Condition not met within ${timeoutMs}ms", predicate())
+    }
+
     private fun enqueueAdminAuth() {
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(

@@ -1860,6 +1860,9 @@ private fun VeyraBrowserApp(
                                     }
                                 }
                                 val user = signedInUser
+                                LaunchedEffect(user?.uid) {
+                                    adminViewModel.retryIfUnverified(user?.uid)
+                                }
                                 if (user != null) {
                                     AccountProfileScreen(
                                         user = user,
@@ -2057,7 +2060,10 @@ private fun VeyraBrowserApp(
                                     },
                                     homeFeedViewModel = homeFeedViewModel,
                                     subscriptionStatusLabel = if (premiumUiState.entitlement.isPremiumUnlocked()) "Premium" else "Free",
-                                    isSuperAdmin = adminUiState.isSuperAdmin
+                                    isSuperAdmin = adminUiState.isSuperAdmin,
+                                    onEnsureAdminRoleChecked = {
+                                        adminViewModel.retryIfUnverified(signedInUser?.uid)
+                                    }
                                 )
                             }
                         }
