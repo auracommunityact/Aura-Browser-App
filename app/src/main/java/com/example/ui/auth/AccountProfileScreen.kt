@@ -72,7 +72,9 @@ fun AccountProfileScreen(
     onDeleteAccount: () -> Unit,
     onBack: () -> Unit,
     premiumEntitlement: PremiumEntitlementSnapshot = PremiumEntitlementSnapshot(),
-    onOpenPremium: () -> Unit = {}
+    onOpenPremium: () -> Unit = {},
+    isSuperAdmin: Boolean = false,
+    onOpenAdminControlCenter: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
@@ -198,6 +200,14 @@ fun AccountProfileScreen(
                     onClick = onOpenPremium,
                     testTagName = "profile_premium_entry_card"
                 )
+
+                // Super Admin Control Center entry — visible strictly when backend verifies SUPER_ADMIN role
+                if (isSuperAdmin) {
+                    com.example.ui.admin.AdminControlCenterEntryCard(
+                        onClick = onOpenAdminControlCenter,
+                        testTagName = "profile_admin_control_center_card"
+                    )
+                }
 
                 // Account Details Card
                 Surface(

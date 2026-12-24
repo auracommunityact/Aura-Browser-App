@@ -76,6 +76,8 @@ import com.example.shortcuts.VeyraShortcutManager
 import com.example.tabs.PendingFileUploadRequest
 import com.example.ui.BrowserViewModel
 import com.example.ui.adblock.PrivateDnsAdBlockerScreen
+import com.example.admin.AdminViewModel
+import com.example.ui.admin.AdminControlCenterScreen
 import com.example.ui.auth.AccountProfileScreen
 import com.example.ui.auth.AuthLoginScreen
 import com.example.ui.auth.AuthSignupScreen
@@ -497,6 +499,10 @@ private fun VeyraBrowserApp(
         }
     )
 
+    val adminViewModel: AdminViewModel = viewModel(
+        factory = AdminViewModel.Factory()
+    )
+
     val homeFeedViewModel: HomeFeedViewModel = viewModel(
         factory = viewModelFactory {
             initializer {
@@ -595,6 +601,7 @@ private fun VeyraBrowserApp(
     val requiresRecentLogin by authViewModel.requiresRecentLoginForDelete.collectAsStateWithLifecycle()
     val signedInUser = (authSessionState as? AuthSessionState.Authenticated)?.user
     val premiumUiState by premiumViewModel.uiState.collectAsStateWithLifecycle()
+    val adminUiState by adminViewModel.uiState.collectAsStateWithLifecycle()
     var returnToVeyraSearchProfileAfterAuth by remember { mutableStateOf(false) }
     var homeVeyraQuery by remember { mutableStateOf("") }
     var homeVeyraSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -669,6 +676,7 @@ private fun VeyraBrowserApp(
     LaunchedEffect(signedInUser?.uid) {
         onBindSignedInUser(signedInUser)
         premiumViewModel.syncForUser(signedInUser)
+        adminViewModel.syncSignedInUser(signedInUser?.uid)
     }
 
     LaunchedEffect(premiumUiState.pendingPaymentLinkLaunch) {
@@ -1859,16 +1867,26 @@ private fun VeyraBrowserApp(
                                         errorMessage = authFormError,
                                         requiresRecentLogin = requiresRecentLogin,
                                         onLogout = {
+                                            adminViewModel.clearSession()
                                             authViewModel.logout {
                                                 navigateBackFromProfile()
                                             }
                                         },
                                         onDeleteAccount = {
+                                            adminViewModel.clearSession()
                                             authViewModel.deleteAccount {
                                                 navigateBackFromProfile()
                                             }
                                         },
-                                        onBack = navigateBackFromProfile
+                                        onBack = navigateBackFromProfile,
+                                        premiumEntitlement = premiumUiState.entitlement,
+                                        onOpenPremium = {
+                                            viewModel.navigateTo(AuraDestination.Premium())
+                                        },
+                                        isSuperAdmin = adminUiState.isSuperAdmin,
+                                        onOpenAdminControlCenter = {
+                                            viewModel.navigateTo(AuraDestination.AdminControlCenter)
+                                        }
                                     )
                                 } else {
                                     AuthLoginScreen(
@@ -2001,6 +2019,14 @@ private fun VeyraBrowserApp(
                                 )
                             }
 
+                            AuraDestination.AdminControlCenter -> {
+                                AdminControlCenterDestinationHost(
+                                    adminUiState = adminUiState,
+                                    adminViewModel = adminViewModel,
+                                    viewModel = viewModel
+                                )
+                            }
+
                             AuraDestination.AiAssistant -> {
                                 AiAssistantDestinationHost(
                                     viewModel = viewModel,
@@ -2030,7 +2056,8 @@ private fun VeyraBrowserApp(
                                         returnToVeyraSearchProfileAfterAuth = it
                                     },
                                     homeFeedViewModel = homeFeedViewModel,
-                                    subscriptionStatusLabel = if (premiumUiState.entitlement.isPremiumUnlocked()) "Premium" else "Free"
+                                    subscriptionStatusLabel = if (premiumUiState.entitlement.isPremiumUnlocked()) "Premium" else "Free",
+                                    isSuperAdmin = adminUiState.isSuperAdmin
                                 )
                             }
                         }
@@ -2236,6 +2263,42 @@ private fun PremiumDestinationHost(
         },
         onDismissCancelSubscription = {
             premiumViewModel.dismissCancelConfirmationDialog()
+        }
+    )
+}
+
+@Composable
+private fun AdminControlCenterDestinationHost(
+    adminUiState: com.example.admin.AdminUiState,
+    adminViewModel: AdminViewModel,
+    viewModel: BrowserViewModel
+) {
+    LaunchedEffect(Unit) {
+        if (adminUiState.isSuperAdmin && adminUiState.dashboard == null) {
+            adminViewModel.loadDashboard()
+        }
+    }
+
+    AdminControlCenterScreen(
+        uiState = adminUiState,
+        onSelectSection = adminViewModel::selectSection,
+        onRefreshCurrent = { adminViewModel.selectSection(adminUiState.currentSection) },
+        onClearMessages = adminViewModel::clearMessages,
+        onSubmitDomain = adminViewModel::submitDomain,
+        onSubmitUrl = adminViewModel::submitUrl,
+        onSubmitBulkUrls = adminViewModel::submitBulkUrls,
+        onRetryFailedSubmissions = adminViewModel::retryFailedSubmissions,
+        onReindexTarget = adminViewModel::reindexTarget,
+        onRemoveTargetUrl = adminViewModel::removeTargetUrl,
+        onSaveUpdateDraft = adminViewModel::saveUpdateDraft,
+        onPublishUpdate = adminViewModel::publishUpdate,
+        onUnpublishUpdate = adminViewModel::unpublishUpdate,
+        onSaveNotificationDraft = adminViewModel::saveNotificationDraft,
+        onPublishNotification = adminViewModel::publishNotification,
+        onUserSearchQueryChange = adminViewModel::updateUserSearchQuery,
+        onSearchUsers = adminViewModel::loadUsers,
+        onBack = {
+            viewModel.returnToMainView()
         }
     )
 }

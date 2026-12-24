@@ -1,0 +1,36 @@
+name = "veyra-admin-api"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+
+[vars]
+SUPER_ADMIN_EMAIL = "auracommunityact@gmail.com"
+ORG_NAME = "AURA COMMUNITY ACT"
+FIREBASE_PROJECT_ID = "gen-lang-client-0843144820"
+WEBMASTER_API_BASE_URL = "https://veyra-webmaster-api.auralearning.workers.dev"
+PAYMENTS_API_BASE_URL = "https://veyra-payments-api.auralearning.workers.dev"
+ALLOWED_ORIGINS = "https://veyra.auracommunityact.me,https://veyra-admin-api.auralearning.workers.dev"
+CURRENT_APP_VERSION_NAME = "1.0.0"
+CURRENT_APP_VERSION_CODE = "1"
+ADMIN_SESSION_TTL_SECONDS = "1800"
+RATE_LIMIT_AUTH_PER_MINUTE = "10"
+RATE_LIMIT_ADMIN_PER_MINUTE = "120"
+
+# Create the dedicated D1 database first:
+#   npx wrangler d1 create veyra-admin-db
+# Then replace the placeholder database_id below and run:
+#   npx wrangler d1 execute veyra-admin-db --remote --file=schema.sql
+[[d1_databases]]
+binding = "ADMIN_DB"
+database_name = "veyra-admin-db"
+database_id = "<replace-with-d1-database-id>"
+
+# Required encrypted Worker secrets (NEVER commit values here):
+#   npx wrangler secret put ADMIN_SESSION_SECRET
+#   npx wrangler secret put WEBMASTER_ADMIN_SECRET
+#
+# Optional encrypted Worker secrets:
+#   npx wrangler secret put GOOGLE_CLIENT_ID
+#   npx wrangler secret put FCM_PROJECT_ID
+#   npx wrangler secret put FCM_SERVICE_ACCOUNT_JSON
+#   npx wrangler secret put USERS_READ_TOKEN
+#   npx wrangler secret put USERS_API_BASE_URL

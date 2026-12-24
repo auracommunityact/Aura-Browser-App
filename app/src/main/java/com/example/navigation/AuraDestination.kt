@@ -32,6 +32,7 @@ sealed interface AuraDestination {
         val initialQuery: String = ""
     ) : AuraDestination
     data class Premium(val highlightedFeature: com.example.premium.PremiumFeature? = null) : AuraDestination
+    data object AdminControlCenter : AuraDestination
 }
 
 object AuraRoutes {
@@ -55,4 +56,5 @@ object AuraRoutes {
     const val ROUTE_AI_DOWNLOAD_CENTER = "ai_download_center"
     const val ROUTE_VEYRA_SEARCH = "veyra_search"
     const val ROUTE_PREMIUM = "premium"
+    const val ROUTE_ADMIN_CONTROL_CENTER = "admin_control_center"
 }

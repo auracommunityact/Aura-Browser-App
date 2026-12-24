@@ -187,6 +187,8 @@ fun VeyraSearchShellScreen(
     onResetFeedPersonalization: () -> Unit = {},
     onUpdateDisplayName: ((String, onSuccess: () -> Unit, onFailure: (String) -> Unit) -> Unit)? = null,
     onShowMessage: (String) -> Unit = {},
+    isSuperAdmin: Boolean = false,
+    onOpenAdminControlCenter: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var openDevCenterSection by rememberSaveable { mutableStateOf<DevCenterSection?>(null) }
@@ -409,7 +411,9 @@ fun VeyraSearchShellScreen(
                             onToggleFeedLanguage = onToggleFeedLanguage,
                             onResetFeedPersonalization = onResetFeedPersonalization,
                             onUpdateDisplayName = onUpdateDisplayName,
-                            onShowMessage = onShowMessage
+                            onShowMessage = onShowMessage,
+                            isSuperAdmin = isSuperAdmin,
+                            onOpenAdminControlCenter = onOpenAdminControlCenter
                         )
                     }
                 }

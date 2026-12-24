@@ -164,6 +164,8 @@ fun VeyraProfileTab(
     onResetFeedPersonalization: () -> Unit = {},
     onUpdateDisplayName: ((String, onSuccess: () -> Unit, onFailure: (String) -> Unit) -> Unit)? = null,
     onShowMessage: (String) -> Unit = {},
+    isSuperAdmin: Boolean = false,
+    onOpenAdminControlCenter: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val palette = rememberMyProfilePalette()
@@ -390,6 +392,14 @@ fun VeyraProfileTab(
                         onClick = onOpenSubscription,
                         testTag = "my_profile_row_subscription"
                     )
+                    if (isSignedIn && isSuperAdmin) {
+                        Spacer(Modifier.height(8.dp))
+                        com.example.ui.admin.AdminControlCenterEntryCard(
+                            onClick = onOpenAdminControlCenter,
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            testTagName = "my_profile_admin_control_center_card"
+                        )
+                    }
                     HorizontalDivider(
                         thickness = 1.dp,
                         color = palette.divider,

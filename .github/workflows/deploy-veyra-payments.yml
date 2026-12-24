@@ -1,11 +1,10 @@
-
 name: Deploy VEYRA Payments Worker
 
 on:
   workflow_dispatch:
     inputs:
       dry_run_only:
-        description: "Run tests and validation without production deployment"
+        description: "Run validation, tests, and Wrangler dry-run only (skip secret upload and production deploy)"
         required: false
         default: false
         type: boolean
@@ -26,49 +25,88 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js
+      - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: "22"
 
-      - name: Verify dedicated Payments configuration
-        shell: bash
+      - name: Verify dedicated Payments Wrangler config and target
         run: |
           set -euo pipefail
-
           CONFIG="backend/wrangler.payments.example.toml"
-          WORKER="backend/cloudflare-worker-verification-reference.js"
+          WORKER_FILE="backend/cloudflare-worker-verification-reference.js"
 
-          test -f "$CONFIG"
-          test -f "$WORKER"
-
-          grep -qE '^name[[:space:]]*=[[:space:]]*"veyra-payments-api"$' "$CONFIG"
-          grep -qE '^main[[:space:]]*=[[:space:]]*"cloudflare-worker-verification-reference.js"$' "$CONFIG"
-
-          if grep -qE '^[[:space:]]*(RAZORPAY_KEY_ID|RAZORPAY_KEY_SECRET|RAZORPAY_WEBHOOK_SECRET)[[:space:]]*=' "$CONFIG"; then
-            echo "::error::Razorpay credentials must not be committed in TOML."
+          if [ ! -f "$CONFIG" ]; then
+            echo "::error::Missing dedicated Payments config: $CONFIG"
+            exit 1
+          fi
+          if [ ! -f "$WORKER_FILE" ]; then
+            echo "::error::Missing Worker entrypoint: $WORKER_FILE"
             exit 1
           fi
 
-          grep -q 'binding = "SUBSCRIPTIONS_KV"' "$CONFIG"
-          grep -q 'id = "4901602612454002a26d669badb6d123"' "$CONFIG"
+          # Reject any committed Razorpay secret assignments or live/test key literals on uncommented lines
+          UNCOMMENTED_LINES="$(sed -E 's/#.*$//' "$CONFIG")"
+          if printf '%s\n' "$UNCOMMENTED_LINES" | grep -qE '^[[:space:]]*(RAZORPAY_KEY_ID|RAZORPAY_KEY_SECRET|RAZORPAY_WEBHOOK_SECRET)[[:space:]]*='; then
+            echo "::error::Secret values must never be committed in $CONFIG. Remove RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, and RAZORPAY_WEBHOOK_SECRET assignments from TOML and store them only in GitHub Actions Secrets / Cloudflare Worker Secrets."
+            exit 1
+          fi
+          if printf '%s\n' "$UNCOMMENTED_LINES" | grep -qE 'rzp_(live|test)_[A-Za-z0-9]+'; then
+            echo "::error::Hardcoded Razorpay key literal detected in $CONFIG. Remove it immediately and use GitHub Actions Secrets / Cloudflare Worker Secrets."
+            exit 1
+          fi
 
-          echo "Payments configuration verified."
+          # Parse TOML strictly and verify exact Worker target, entrypoint, compatibility_date, vars, and KV binding
+          python3 - "$CONFIG" <<'PY'
+          import sys, tomllib
 
-      - name: Run backend tests
+          path = sys.argv[1]
+          with open(path, "rb") as f:
+              cfg = tomllib.load(f)
+
+          assert cfg.get("name") == "veyra-payments-api", f"Expected name='veyra-payments-api', got {cfg.get('name')!r}"
+          assert cfg.get("main") == "cloudflare-worker-verification-reference.js", f"Expected main='cloudflare-worker-verification-reference.js', got {cfg.get('main')!r}"
+          assert cfg.get("compatibility_date") == "2024-12-01", f"Expected compatibility_date='2024-12-01', got {cfg.get('compatibility_date')!r}"
+
+          expected_vars = {
+              "FIREBASE_PROJECT_ID": "gen-lang-client-0843144820",
+              "RAZORPAY_CURRENCY": "INR",
+              "RAZORPAY_MONTHLY_PLAN_ID": "plan_UAhPh8vJKD9Q12",
+              "RAZORPAY_MONTHLY_TOTAL_COUNT": "120",
+              "RAZORPAY_YEARLY_PLAN_ID": "plan_UAhRPaNcy1lpQh",
+              "RAZORPAY_YEARLY_TOTAL_COUNT": "10",
+          }
+          actual_vars = cfg.get("vars") or {}
+          for k, v in expected_vars.items():
+              assert str(actual_vars.get(k)) == v, f"Expected vars.{k}={v!r}, got {actual_vars.get(k)!r}"
+
+          for forbidden in ("RAZORPAY_KEY_ID", "RAZORPAY_KEY_SECRET", "RAZORPAY_WEBHOOK_SECRET"):
+              assert forbidden not in cfg, f"Forbidden secret key at top-level: {forbidden}"
+              assert forbidden not in actual_vars, f"Forbidden secret key in [vars]: {forbidden}"
+
+          expected_kv = [{"binding": "SUBSCRIPTIONS_KV", "id": "4901602612454002a26d669badb6d123"}]
+          assert cfg.get("kv_namespaces") == expected_kv, f"Unexpected kv_namespaces configuration: {cfg.get('kv_namespaces')!r}"
+
+          print("Verified dedicated Payments target: veyra-payments-api")
+          print("Entrypoint: backend/cloudflare-worker-verification-reference.js")
+          print("Compatibility date: 2024-12-01")
+          print("KV binding: SUBSCRIPTIONS_KV -> 4901602612454002a26d669badb6d123")
+          PY
+
+      - name: Run Node backend tests
         run: |
           node --test \
             backend/cloudflare-worker-payment-links.test.mjs \
             backend/cloudflare-worker-subscriptions.test.mjs
 
-      - name: Wrangler dry-run validation
+      - name: Validate and dry-run bundle with Wrangler
         working-directory: backend
         run: |
           npx --yes wrangler@4 deploy \
             --config wrangler.payments.example.toml \
             --dry-run
 
-      - name: Verify deployment credentials
+      - name: Verify all five GitHub Actions secrets are configured
         if: ${{ inputs.dry_run_only != true }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -76,26 +114,29 @@ jobs:
           RAZORPAY_KEY_ID: ${{ secrets.RAZORPAY_KEY_ID }}
           RAZORPAY_KEY_SECRET: ${{ secrets.RAZORPAY_KEY_SECRET }}
           RAZORPAY_WEBHOOK_SECRET: ${{ secrets.RAZORPAY_WEBHOOK_SECRET }}
-        shell: bash
         run: |
           set -euo pipefail
-
-          for name in \
-            CLOUDFLARE_API_TOKEN \
-            CLOUDFLARE_ACCOUNT_ID \
-            RAZORPAY_KEY_ID \
-            RAZORPAY_KEY_SECRET \
-            RAZORPAY_WEBHOOK_SECRET
-          do
-            if [ -z "${!name:-}" ]; then
-              echo "::error::Missing GitHub Actions secret: $name"
+          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID RAZORPAY_KEY_ID RAZORPAY_KEY_SECRET RAZORPAY_WEBHOOK_SECRET; do
+            val="${!name:-}"
+            trimmed="$(printf '%s' "$val" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            if [ -z "$trimmed" ]; then
+              echo "::error::Missing or empty required GitHub Actions secret: $name"
               exit 1
             fi
           done
 
-          echo "All required deployment credentials are present."
+          KEY_ID_TRIMMED="$(printf '%s' "$RAZORPAY_KEY_ID" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          case "$KEY_ID_TRIMMED" in
+            rzp_live_*|rzp_test_*) ;;
+            *)
+              echo "::error::RAZORPAY_KEY_ID does not start with rzp_live_ or rzp_test_."
+              exit 1
+              ;;
+          esac
 
-      - name: Upload encrypted Razorpay Worker secrets
+          echo "All five required GitHub Actions secrets are present (values hidden)."
+
+      - name: Upload encrypted Razorpay secrets to Cloudflare Worker
         if: ${{ inputs.dry_run_only != true }}
         working-directory: backend
         env:
@@ -104,25 +145,29 @@ jobs:
           RAZORPAY_KEY_ID: ${{ secrets.RAZORPAY_KEY_ID }}
           RAZORPAY_KEY_SECRET: ${{ secrets.RAZORPAY_KEY_SECRET }}
           RAZORPAY_WEBHOOK_SECRET: ${{ secrets.RAZORPAY_WEBHOOK_SECRET }}
-        shell: bash
         run: |
           set -euo pipefail
+          upload_secret() {
+            local secret_name="$1"
+            local raw_value="${!secret_name}"
+            local clean_value
+            clean_value="$(printf '%s' "$raw_value" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            if [ -z "$clean_value" ]; then
+              echo "::error::Refusing to upload empty secret: $secret_name"
+              exit 1
+            fi
+            echo "::add-mask::$clean_value"
+            # Pipe via stdin so secret values never appear in argv or logs
+            printf '%s' "$clean_value" | npx --yes wrangler@4 secret put "$secret_name" \
+              --config wrangler.payments.example.toml
+            echo "Uploaded encrypted secret: $secret_name"
+          }
 
-          printf '%s' "$RAZORPAY_KEY_ID" | \
-            npx --yes wrangler@4 secret put RAZORPAY_KEY_ID \
-            --config wrangler.payments.example.toml
+          upload_secret "RAZORPAY_KEY_ID"
+          upload_secret "RAZORPAY_KEY_SECRET"
+          upload_secret "RAZORPAY_WEBHOOK_SECRET"
 
-          printf '%s' "$RAZORPAY_KEY_SECRET" | \
-            npx --yes wrangler@4 secret put RAZORPAY_KEY_SECRET \
-            --config wrangler.payments.example.toml
-
-          printf '%s' "$RAZORPAY_WEBHOOK_SECRET" | \
-            npx --yes wrangler@4 secret put RAZORPAY_WEBHOOK_SECRET \
-            --config wrangler.payments.example.toml
-
-          echo "Razorpay Worker secrets configured."
-
-      - name: Deploy VEYRA Payments Worker
+      - name: Deploy veyra-payments-api to Cloudflare Workers
         if: ${{ inputs.dry_run_only != true }}
         uses: cloudflare/wrangler-action@v4
         with:
@@ -132,17 +177,19 @@ jobs:
           command: deploy --config wrangler.payments.example.toml
 
       - name: Write deployment summary
-        if: always()
-        shell: bash
+        if: ${{ always() }}
         run: |
           {
-            echo "### VEYRA Payments Worker"
+            echo "### VEYRA Payments Worker Deployment Summary"
             echo ""
-            echo "- Target: veyra-payments-api"
-            echo "- Config: backend/wrangler.payments.example.toml"
-            echo "- Entrypoint: cloudflare-worker-verification-reference.js"
-            echo "- KV: SUBSCRIPTIONS_KV"
-            echo "- Dry run: ${{ inputs.dry_run_only }}"
-            echo "- Webmaster Worker configuration unchanged."
+            echo "- **Target Worker:** \`veyra-payments-api\`"
+            echo "- **Config:** \`backend/wrangler.payments.example.toml\`"
+            echo "- **Entrypoint:** \`backend/cloudflare-worker-verification-reference.js\`"
+            echo "- **Compatibility Date:** \`2024-12-01\`"
+            echo "- **KV Binding:** \`SUBSCRIPTIONS_KV\` (\`4901602612454002a26d669badb6d123\`)"
+            echo "- **Plans:** Monthly \`plan_UAhPh8vJKD9Q12\` (120), Yearly \`plan_UAhRPaNcy1lpQh\` (10)"
+            echo "- **Secrets Managed:** \`RAZORPAY_KEY_ID\`, \`RAZORPAY_KEY_SECRET\`, \`RAZORPAY_WEBHOOK_SECRET\` (via encrypted stdin upload; values hidden)"
+            echo "- **Dry-run only:** \`${{ inputs.dry_run_only }}\`"
+            echo "- **Health Endpoint:** \`https://veyra-payments-api.auralearning.workers.dev/health\`"
+            echo "- **Protected / Unchanged:** \`backend/wrangler.toml\`, root \`wrangler.toml\` (\`veyra-webmaster-api\`), APK release workflow"
           } >> "$GITHUB_STEP_SUMMARY"
-          

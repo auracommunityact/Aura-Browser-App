@@ -50,7 +50,8 @@ fun VeyraSearchDestinationHost(
     authFormError: String?,
     onSetReturnToVeyraSearchProfileAfterAuth: (Boolean) -> Unit,
     homeFeedViewModel: HomeFeedViewModel? = null,
-    subscriptionStatusLabel: String? = null
+    subscriptionStatusLabel: String? = null,
+    isSuperAdmin: Boolean = false
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -420,6 +421,10 @@ fun VeyraSearchDestinationHost(
         },
         onShowMessage = { message ->
             browserViewModel.showMessage(message)
+        },
+        isSuperAdmin = isSuperAdmin,
+        onOpenAdminControlCenter = {
+            browserViewModel.navigateTo(AuraDestination.AdminControlCenter)
         }
     )
 }
