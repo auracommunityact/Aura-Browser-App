@@ -60,7 +60,7 @@ jobs:
               cfg = tomllib.load(f)
 
           assert cfg.get("name") == "veyra-webmaster-api", f"Expected name='veyra-webmaster-api', got {cfg.get('name')!r}"
-          assert cfg.get("main") == "backend/veyra-webmaster-worker.js", f"Expected main='backend/veyra-webmaster-worker.js', got {cfg.get('main')!r}"
+          assert cfg.get("main") == "veyra-webmaster-worker.js", f"Expected main='veyra-webmaster-worker.js', got {cfg.get('main')!r}"
           assert cfg.get("compatibility_date") == "2025-01-01", f"Expected compatibility_date='2025-01-01', got {cfg.get('compatibility_date')!r}"
 
           actual_vars = cfg.get("vars") or {}

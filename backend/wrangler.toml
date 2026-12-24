@@ -1,5 +1,5 @@
 name = "veyra-webmaster-api"
-main = "backend/veyra-webmaster-worker.js"
+main = "veyra-webmaster-worker.js"
 compatibility_date = "2025-01-01"
 
 [vars]
