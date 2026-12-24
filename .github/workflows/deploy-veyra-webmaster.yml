@@ -1,0 +1,164 @@
+name: Deploy VEYRA Webmaster Worker
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run_only:
+        description: "Run config checks, Node tests, and Wrangler dry-run only (skip secret upload and production deploy)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-veyra-webmaster
+  cancel-in-progress: false
+
+jobs:
+  deploy-webmaster:
+    name: Test, Validate & Deploy veyra-webmaster-api
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Verify Webmaster Wrangler config and target
+        run: |
+          set -euo pipefail
+          CONFIG="backend/wrangler.toml"
+          WORKER_FILE="backend/veyra-webmaster-worker.js"
+
+          if [ ! -f "$CONFIG" ]; then
+            echo "::error::Missing Webmaster config: $CONFIG"
+            exit 1
+          fi
+          if [ ! -f "$WORKER_FILE" ]; then
+            echo "::error::Missing Worker entrypoint: $WORKER_FILE"
+            exit 1
+          fi
+
+          # Reject any committed secret assignments on uncommented lines
+          UNCOMMENTED_LINES="$(sed -E 's/#.*$//' "$CONFIG")"
+          if printf '%s\n' "$UNCOMMENTED_LINES" | grep -qE '^[[:space:]]*(FIREBASE_SERVICE_ACCOUNT_JSON|SUPER_ADMIN_UIDS|WEBMASTER_ADMIN_SECRET)[[:space:]]*='; then
+            echo "::error::Secret values must never be committed in $CONFIG. Store them in GitHub Actions Secrets / Cloudflare Worker Secrets."
+            exit 1
+          fi
+
+          python3 - "$CONFIG" <<'PY'
+          import sys, tomllib
+
+          path = sys.argv[1]
+          with open(path, "rb") as f:
+              cfg = tomllib.load(f)
+
+          assert cfg.get("name") == "veyra-webmaster-api", f"Expected name='veyra-webmaster-api', got {cfg.get('name')!r}"
+          assert cfg.get("main") == "backend/veyra-webmaster-worker.js", f"Expected main='backend/veyra-webmaster-worker.js', got {cfg.get('main')!r}"
+          assert cfg.get("compatibility_date") == "2025-01-01", f"Expected compatibility_date='2025-01-01', got {cfg.get('compatibility_date')!r}"
+
+          actual_vars = cfg.get("vars") or {}
+          for forbidden in ("FIREBASE_SERVICE_ACCOUNT_JSON", "SUPER_ADMIN_UIDS", "WEBMASTER_ADMIN_SECRET"):
+              assert forbidden not in cfg, f"Forbidden secret key at top-level: {forbidden}"
+              assert forbidden not in actual_vars, f"Forbidden secret key in [vars]: {forbidden}"
+
+          crons = (cfg.get("triggers") or {}).get("crons") or []
+          assert "*/5 * * * *" in crons, f"Expected crawl cron trigger '*/5 * * * *', got {crons!r}"
+
+          print("Verified Webmaster target: veyra-webmaster-api")
+          print("Entrypoint: backend/veyra-webmaster-worker.js")
+          print("Compatibility date: 2025-01-01")
+          print("Cron trigger preserved: */5 * * * *")
+          PY
+
+      - name: Run Webmaster Node backend tests
+        run: |
+          node --test \
+            backend/veyra-webmaster-worker.test.mjs \
+            backend/veyra-webmaster-override.test.mjs \
+            backend/account-admin-gateway.test.mjs \
+            backend/developer-gateway.test.mjs
+
+      - name: Validate and dry-run bundle with Wrangler
+        run: |
+          npx --yes wrangler@4 deploy \
+            --config backend/wrangler.toml \
+            --dry-run
+
+      - name: Verify required Cloudflare GitHub Actions secrets
+        if: ${{ inputs.dry_run_only != true }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID; do
+            val="${!name:-}"
+            trimmed="$(printf '%s' "$val" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            if [ -z "$trimmed" ]; then
+              echo "::error::Missing or empty required GitHub Actions secret: $name"
+              exit 1
+            fi
+          done
+          echo "Required Cloudflare secrets are present (values hidden)."
+
+      - name: Deploy veyra-webmaster-api to Cloudflare Workers
+        if: ${{ inputs.dry_run_only != true }}
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy --config backend/wrangler.toml
+
+      - name: Sync configured encrypted secrets to Cloudflare Worker
+        if: ${{ inputs.dry_run_only != true }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WEBMASTER_ADMIN_SECRET: ${{ secrets.WEBMASTER_ADMIN_SECRET }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          SUPER_ADMIN_UIDS: ${{ secrets.SUPER_ADMIN_UIDS }}
+        run: |
+          set -euo pipefail
+          upload_if_set() {
+            local secret_name="$1"
+            local raw_value="${!secret_name:-}"
+            local clean_value
+            clean_value="$(printf '%s' "$raw_value" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            if [ -z "$clean_value" ]; then
+              echo "Skipping $secret_name (not set in GitHub Actions Secrets; existing Cloudflare secret preserved)."
+              return 0
+            fi
+            echo "::add-mask::$clean_value"
+            # Pipe via stdin so secret values never appear in argv or logs
+            printf '%s' "$clean_value" | npx --yes wrangler@4 secret put "$secret_name" \
+              --config backend/wrangler.toml
+            echo "Synced encrypted secret: $secret_name"
+          }
+
+          upload_if_set "WEBMASTER_ADMIN_SECRET"
+          upload_if_set "FIREBASE_SERVICE_ACCOUNT_JSON"
+          upload_if_set "SUPER_ADMIN_UIDS"
+
+      - name: Write deployment summary
+        if: ${{ always() }}
+        run: |
+          {
+            echo "### VEYRA Webmaster Worker Deployment Summary"
+            echo ""
+            echo "- **Target Worker:** \`veyra-webmaster-api\`"
+            echo "- **Config:** \`backend/wrangler.toml\` (run from repository root)"
+            echo "- **Entrypoint:** \`backend/veyra-webmaster-worker.js\`"
+            echo "- **Compatibility Date:** \`2025-01-01\`"
+            echo "- **Cron Trigger:** \`*/5 * * * *\`"
+            echo "- **Secrets Synced (if configured in GitHub Secrets):** \`WEBMASTER_ADMIN_SECRET\`, \`FIREBASE_SERVICE_ACCOUNT_JSON\`, \`SUPER_ADMIN_UIDS\` (existing Cloudflare secrets preserved when unset)"
+            echo "- **Dry-run only:** \`${{ inputs.dry_run_only }}\`"
+            echo "- **Health Endpoint:** \`https://veyra-webmaster-api.auralearning.workers.dev/health\`"
+            echo "- **Protected / Unchanged:** \`veyra-payments-api\`, \`veyra-admin-api\`, APK release workflow"
+          } >> "$GITHUB_STEP_SUMMARY"
