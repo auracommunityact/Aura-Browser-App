@@ -3073,6 +3073,391 @@ export async function handleRegisterWebsite(
   }
 }
 
+const ADMIN_OVERRIDE_ACTIONS = new Set([
+  "submit_domain",
+  "submit_url",
+  "bulk_submit",
+  "retry_failed",
+  "reindex",
+  "remove_url",
+]);
+
+/**
+ * Server-to-server Super Admin Webmaster override endpoint called by `veyra-admin-api`.
+ *
+ * Security guarantees:
+ * - Fail-closed when `env.WEBMASTER_ADMIN_SECRET` is unset or shorter than 16 chars (HTTP 503).
+ * - Requires `X-Veyra-Admin-Key` header verified via SHA-256 + timing-safe comparison.
+ * - Preserves all existing domain ownership and user-facing Webmaster routes unchanged.
+ * - Strictly validates public domains/URLs with existing SSRF protections (`normalizeDomain` /
+ *   `validatePublicHttpUrl` / `fetchRobotsAndExtractPolicy`).
+ * - Never falsely claims a URL is `INDEXED` unless the crawl pipeline confirms it.
+ */
+export async function handleAdminWebmasterOverride(
+  request,
+  env,
+  {
+    firestore = null,
+    fetchImpl = fetch,
+    dohEndpoint = DEFAULT_DOH_ENDPOINT,
+    skipDnsCheck = false,
+  } = {}
+) {
+  const configuredSecret = String(env?.WEBMASTER_ADMIN_SECRET || "").trim();
+  if (configuredSecret.length < 16) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: "webmaster_admin_secret_unconfigured",
+        message: "WEBMASTER_ADMIN_SECRET is not configured on veyra-webmaster-api.",
+      },
+      503
+    );
+  }
+
+  const suppliedKey = String(request.headers.get("X-Veyra-Admin-Key") || "").trim();
+  if (!suppliedKey) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: "missing_admin_key",
+        message: "X-Veyra-Admin-Key header is required.",
+      },
+      401
+    );
+  }
+
+  // Hash both sides before timing-safe compare so secret length never leaks.
+  const [expectedHash, suppliedHash] = await Promise.all([
+    sha256Hex(configuredSecret),
+    sha256Hex(suppliedKey),
+  ]);
+  if (!timingSafeEqualHex(expectedHash, suppliedHash)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: "invalid_admin_key",
+        message: "Invalid admin override key.",
+      },
+      403
+    );
+  }
+
+  const body = await request.json().catch(() => null);
+  const action = String(body?.action || "").trim().toLowerCase();
+  if (!ADMIN_OVERRIDE_ACTIONS.has(action)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: "invalid_action",
+        message:
+          "Supported actions: submit_domain, submit_url, bulk_submit, retry_failed, reindex, remove_url.",
+      },
+      400
+    );
+  }
+
+  const requestedBy = String(body?.requested_by || "super_admin").trim().slice(0, 128);
+  const rawTargetType = String(body?.target_type || (action === "submit_domain" ? "domain" : "url"))
+    .trim()
+    .toLowerCase();
+  const rawTargetValue = String(body?.target_value || body?.url || body?.domain || "").trim();
+  const normalizedDomain = normalizeDomain(body?.domain || rawTargetValue);
+  if (!normalizedDomain) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: "invalid_domain",
+        message: "Provide a valid public domain (private, loopback, and IP literals are blocked).",
+      },
+      400
+    );
+  }
+
+  const db = firestore || createFirestoreRestClient(env, fetchImpl);
+  const websiteId = await deterministicWebsiteId(normalizedDomain);
+  const now = new Date();
+
+  // Removal action: mark matching indexed page(s) and pending job(s) as REMOVED.
+  if (action === "remove_url") {
+    let removedCount = 0;
+    const isDomainRemoval = rawTargetType === "domain" || !rawTargetValue.includes("://");
+    let canonicalTarget = `https://${normalizedDomain}/`;
+
+    if (isDomainRemoval) {
+      const pagesRes = await db.listCollection("indexed_pages");
+      const pages = (Array.isArray(pagesRes?.documents) ? pagesRes.documents : [])
+        .map(docToPlainObject)
+        .filter((p) => p && p.websiteId === websiteId && p.status !== "REMOVED");
+      for (const page of pages.slice(0, 200)) {
+        const pageId = page.pageId || page.__docId;
+        if (!pageId) continue;
+        await db.patchDoc("indexed_pages", pageId, {
+          status: "REMOVED",
+          removed: true,
+          removedBy: requestedBy,
+          removedAt: now,
+          updatedAt: now,
+        });
+        removedCount++;
+      }
+      const jobsRes = await db.listCollection("crawl_jobs");
+      const jobs = (Array.isArray(jobsRes?.documents) ? jobsRes.documents : [])
+        .map(docToPlainObject)
+        .filter((j) => j && j.websiteId === websiteId && j.status === "CRAWL_PENDING");
+      for (const job of jobs.slice(0, 200)) {
+        const jobId = job.jobId || job.__docId;
+        if (!jobId) continue;
+        await db.patchDoc("crawl_jobs", jobId, {
+          status: "REMOVED",
+          note: `Removed via Super Admin override by ${requestedBy}.`,
+          updatedAt: now,
+        });
+      }
+    } else {
+      try {
+        canonicalTarget = await validatePublicHttpUrl(rawTargetValue, {
+          allowedRootDomain: normalizedDomain,
+          fetchImpl,
+          dohEndpoint,
+          skipDnsCheck,
+        });
+      } catch (err) {
+        return jsonResponse(
+          { ok: false, error: "invalid_url", message: `Invalid target URL: ${err.message}` },
+          400
+        );
+      }
+      const normalizedUrl = normalizeCrawlUrl(canonicalTarget) || canonicalTarget;
+      const urlHash = await sha256Hex(normalizedUrl);
+      const rawHash = await sha256Hex(canonicalTarget);
+      const candidatePageIds = [
+        await deterministicPageId(websiteId, normalizedUrl),
+        `pg_${websiteId}_${urlHash.slice(0, 16)}`,
+        `pg_${websiteId}_${rawHash.slice(0, 16)}`,
+      ];
+      const seenIds = new Set();
+      for (const pageId of candidatePageIds) {
+        if (!pageId || seenIds.has(pageId)) continue;
+        seenIds.add(pageId);
+        const existingPage = await db.getDoc("indexed_pages", pageId);
+        if (existingPage && existingPage.status !== "REMOVED") {
+          await db.patchDoc("indexed_pages", pageId, {
+            status: "REMOVED",
+            removed: true,
+            removedBy: requestedBy,
+            removedAt: now,
+            updatedAt: now,
+          });
+          removedCount++;
+        }
+      }
+      const candidateJobIds = [
+        `job_${websiteId}_${urlHash.slice(0, 16)}`,
+        `job_${websiteId}_${rawHash.slice(0, 16)}`,
+      ];
+      for (const jobId of new Set(candidateJobIds)) {
+        const existingJob = await db.getDoc("crawl_jobs", jobId);
+        if (existingJob) {
+          await db.patchDoc("crawl_jobs", jobId, {
+            status: "REMOVED",
+            note: `Removed via Super Admin override by ${requestedBy}.`,
+            updatedAt: now,
+          });
+        }
+      }
+    }
+
+    const removeLogId = `log_${websiteId}_${now.getTime()}`;
+    await db.setDoc("crawl_logs", removeLogId, {
+      logId: removeLogId,
+      websiteId,
+      ownerUid: requestedBy,
+      normalizedDomain,
+      eventType: "SUPER_ADMIN_REMOVE",
+      targetUrl: isDomainRemoval ? `https://${normalizedDomain}/` : canonicalTarget,
+      status: "REMOVED",
+      httpStatus: 200,
+      message: `Super Admin override removed ${removedCount} indexed page(s).`,
+      createdAt: now,
+    });
+
+    return jsonResponse({
+      ok: true,
+      removed: true,
+      indexed: false,
+      status: "REMOVED",
+      removedCount,
+      message:
+        removedCount > 0
+          ? `Removed ${removedCount} indexed page(s) from VEYRA search.`
+          : "Marked as removed (no active indexed page matched).",
+    });
+  }
+
+  // Indexing / crawl / reindex / retry actions.
+  const candidateUrl =
+    action === "submit_domain" || rawTargetType === "domain" || !rawTargetValue.includes("://")
+      ? `https://${normalizedDomain}/`
+      : rawTargetValue;
+
+  let validatedUrl;
+  try {
+    validatedUrl = await validatePublicHttpUrl(candidateUrl, {
+      allowedRootDomain: normalizedDomain,
+      fetchImpl,
+      dohEndpoint,
+      skipDnsCheck,
+    });
+  } catch (err) {
+    return jsonResponse(
+      { ok: false, error: "invalid_url", message: `Invalid target URL: ${err.message}` },
+      400
+    );
+  }
+  const normalizedTargetUrl = normalizeCrawlUrl(validatedUrl) || validatedUrl;
+
+  // Ensure a verified website document exists (preserving existing ownerUid/token if present).
+  let siteDoc = await db.getDoc("websites", websiteId);
+  const ownerUid = siteDoc?.ownerUid || "super_admin_override";
+  if (!siteDoc) {
+    siteDoc = {
+      websiteId,
+      ownerUid,
+      domain: normalizedDomain,
+      normalizedDomain,
+      verificationStatus: "VERIFIED",
+      verificationMethod: "SUPER_ADMIN_OVERRIDE",
+      verificationTokenHash: await sha256Hex(`override:${websiteId}:${now.toISOString()}`),
+      robotsUrl: `https://${normalizedDomain}/robots.txt`,
+      verifiedAt: now,
+      verifiedBy: requestedBy,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await db.setDoc("websites", websiteId, siteDoc);
+  } else if (siteDoc.verificationStatus !== "VERIFIED") {
+    siteDoc = await db.patchDoc("websites", websiteId, {
+      verificationStatus: "VERIFIED",
+      verifiedAt: now,
+      verifiedBy: requestedBy,
+      updatedAt: now,
+    });
+  }
+
+  // Respect robots.txt policy even on Super Admin requests.
+  const robotsProbe = await fetchRobotsAndExtractPolicy(normalizedDomain, {
+    fetchImpl,
+    dohEndpoint,
+    skipDnsCheck,
+  });
+  const robotsAllowed = isUrlAllowedByRobots(robotsProbe.policy, normalizedTargetUrl);
+  const jobHash = await sha256Hex(normalizedTargetUrl);
+  const jobId = `job_${websiteId}_${jobHash.slice(0, 16)}`;
+
+  if (!robotsAllowed) {
+    await db.setDoc("crawl_jobs", jobId, {
+      jobId,
+      websiteId,
+      ownerUid,
+      normalizedDomain,
+      targetUrl: normalizedTargetUrl,
+      source: "SUPER_ADMIN_OVERRIDE",
+      status: "BLOCKED_ROBOTS",
+      robotsAllowed: false,
+      crawlDelaySeconds: robotsProbe.policy.crawlDelaySeconds ?? 0,
+      note: `Blocked by robots.txt policy for VEYRABot (requested by ${requestedBy}).`,
+      createdAt: now,
+      updatedAt: now,
+    });
+    return jsonResponse(
+      {
+        ok: false,
+        indexed: false,
+        status: "BLOCKED_ROBOTS",
+        message: "Blocked by robots.txt policy for VEYRABot.",
+      },
+      422
+    );
+  }
+
+  // Enqueue or reset the crawl job for immediate processing.
+  await db.setDoc("crawl_jobs", jobId, {
+    jobId,
+    websiteId,
+    ownerUid,
+    normalizedDomain,
+    targetUrl: normalizedTargetUrl,
+    source: "SUPER_ADMIN_OVERRIDE",
+    requestedBy,
+    status: "CRAWL_PENDING",
+    robotsAllowed: true,
+    crawlDelaySeconds: robotsProbe.policy.crawlDelaySeconds ?? 0,
+    attempts: 0,
+    maxAttempts: MAX_CRAWL_ATTEMPTS,
+    nextRetryAt: null,
+    note: `Queued via Super Admin override (${action}) by ${requestedBy}.`,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  // Execute a bounded crawl attempt so the Admin UI gets real status immediately.
+  await processCrawlQueue(env, {
+    websiteId,
+    maxJobs: 5,
+    firestore: db,
+    fetchImpl,
+    dohEndpoint,
+    skipDnsCheck,
+    now,
+  });
+
+  const updatedJob = await db.getDoc("crawl_jobs", jobId);
+  const pageId = await deterministicPageId(websiteId, normalizedTargetUrl);
+  const indexedDoc = await db.getDoc("indexed_pages", pageId);
+
+  const jobStatus = String(updatedJob?.status || "CRAWL_PENDING").toUpperCase();
+  const isConfirmedIndexed =
+    jobStatus === "INDEXED" ||
+    (indexedDoc?.status === "INDEXED" && indexedDoc?.removed !== true && jobStatus !== "FAILED" && jobStatus !== "NOINDEX");
+
+  if (isConfirmedIndexed) {
+    return jsonResponse({
+      ok: true,
+      indexed: true,
+      status: "INDEXED",
+      websiteId,
+      targetUrl: normalizedTargetUrl,
+      message: "Indexing confirmed by VEYRABot crawler.",
+    });
+  }
+
+  if (jobStatus === "FAILED" || jobStatus === "NOINDEX" || jobStatus === "BLOCKED_ROBOTS") {
+    return jsonResponse(
+      {
+        ok: false,
+        indexed: false,
+        status: jobStatus,
+        websiteId,
+        targetUrl: normalizedTargetUrl,
+        message: String(updatedJob?.note || `Crawl ended with status ${jobStatus}.`),
+      },
+      422
+    );
+  }
+
+  return jsonResponse({
+    ok: true,
+    indexed: false,
+    status: "SUBMITTED",
+    websiteId,
+    targetUrl: normalizedTargetUrl,
+    message: String(
+      updatedJob?.note || "Accepted by Webmaster API and queued for VEYRABot indexing."
+    ),
+  });
+}
+
 export default {
   async fetch(request, env) {
     try {
@@ -3204,6 +3589,9 @@ export default {
       }
       if (method === "GET" && path === "/v1/admin/audit-logs") {
         return await handleAdminListAuditLogs(request, env, accountDeps);
+      }
+      if (method === "POST" && path === "/v1/admin/webmaster/override") {
+        return await handleAdminWebmasterOverride(request, env);
       }
 
       return jsonResponse({ error: "Not found" }, 404);
