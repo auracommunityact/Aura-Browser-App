@@ -338,6 +338,9 @@ async function handleHealth(env, corsHeaders) {
         webmaster_service_bound: Boolean(
           env && env.WEBMASTER_SERVICE && typeof env.WEBMASTER_SERVICE.fetch === "function"
         ),
+        payments_service_bound: Boolean(
+          env && env.PAYMENTS_SERVICE && typeof env.PAYMENTS_SERVICE.fetch === "function"
+        ),
         fcm_configured: fcmConfigured,
         super_admin_email_configured: Boolean(getSuperAdminEmail(env)),
       },
@@ -648,7 +651,7 @@ async function handleDashboard(env, session, corsHeaders) {
        LIMIT 8`
     ).all(),
     probeExternalHealth(env.WEBMASTER_API_BASE_URL, "veyra-webmaster-api", env.WEBMASTER_SERVICE),
-    probeExternalHealth(env.PAYMENTS_API_BASE_URL, "veyra-payments-api"),
+    probeExternalHealth(env.PAYMENTS_API_BASE_URL, "veyra-payments-api", env.PAYMENTS_SERVICE),
   ]);
 
   const latestPublishedUpdate = await env.ADMIN_DB.prepare(
