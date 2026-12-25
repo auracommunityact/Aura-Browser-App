@@ -1,10 +1,10 @@
-name: Build Signed Release APK
+name: Build Signed Release APK & AAB
 
 on:
   workflow_dispatch:
     inputs:
       create_github_release:
-        description: "Publish direct APK download under GitHub Releases"
+        description: "Publish signed APK and AAB under GitHub Releases"
         required: false
         default: true
         type: boolean
@@ -18,12 +18,49 @@ permissions:
 
 jobs:
   build-release:
-    name: Build VEYRA Browser Release APK
+    name: Build VEYRA Browser Release APK & AAB
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Read app version from Gradle configuration
+        id: version
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, re, sys
+
+          gradle_file = "app/build.gradle.kts"
+          with open(gradle_file, "r", encoding="utf-8") as f:
+              content = f.read()
+
+          name_match = re.search(r'\bversionName\s*=\s*"([^"]+)"', content)
+          code_match = re.search(r'\bversionCode\s*=\s*(\d+)', content)
+          if not name_match:
+              print("::error::Could not read versionName from app/build.gradle.kts", file=sys.stderr)
+              sys.exit(1)
+
+          version_name = name_match.group(1).strip()
+          version_code = code_match.group(1).strip() if code_match else "unknown"
+          if not re.fullmatch(r'[A-Za-z0-9._+-]+', version_name):
+              print(f"::error::Invalid versionName characters for artifact filename: {version_name!r}", file=sys.stderr)
+              sys.exit(1)
+
+          apk_file = f"VEYRA-Browser-v{version_name}-release.apk"
+          aab_file = f"VEYRA-Browser-v{version_name}-release.aab"
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version_name={version_name}\n")
+              out.write(f"version_code={version_code}\n")
+              out.write(f"apk_file={apk_file}\n")
+              out.write(f"aab_file={aab_file}\n")
+
+          print(f"Detected version: {version_name} (code {version_code})")
+          print(f"Planned APK: {apk_file}")
+          print(f"Planned AAB: {aab_file}")
+          PY
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -81,7 +118,8 @@ jobs:
           fi
           echo "Verified app/google-services.json for ${EXPECTED_PKG} with OAuth client_type 3."
 
-      - name: Prepare and verify signing keystore
+      - name: Prepare and verify production signing keystore
+        id: signing
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
@@ -94,72 +132,73 @@ jobs:
             printf '%s' "$1" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
           }
 
-          # Restore debug.keystore for Gradle debugConfig if base64 file exists
-          if [ -f "debug.keystore.base64" ] && [ ! -f "debug.keystore" ]; then
-            tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
-          fi
-
-          RELEASE_KEYSTORE="${{ runner.temp }}/release-keystore.jks"
           CLEAN_STORE_PASS="$(trim "${STORE_PASSWORD:-}")"
           CLEAN_KEY_PASS="$(trim "${KEY_PASSWORD:-}")"
           CLEAN_ALIAS="$(trim "${KEY_ALIAS:-}")"
 
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "Using keystore from GitHub Secret KEYSTORE_BASE64."
-            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$RELEASE_KEYSTORE"
+          # Mask credentials before any command executes
+          if [ -n "$CLEAN_STORE_PASS" ]; then echo "::add-mask::$CLEAN_STORE_PASS"; fi
+          if [ -n "$CLEAN_KEY_PASS" ]; then echo "::add-mask::$CLEAN_KEY_PASS"; fi
 
-            FINAL_STORE_PASS="${CLEAN_STORE_PASS:-android}"
-            FINAL_KEY_PASS="${CLEAN_KEY_PASS:-$FINAL_STORE_PASS}"
-            SOURCE_ALIAS="$CLEAN_ALIAS"
-
-            # app/build.gradle.kts uses keyAlias = "upload" for release signingConfig.
-            # If the provided keystore uses a different alias (e.g. androiddebugkey),
-            # rename the alias on this temporary copy while preserving the exact certificate/SHA-1.
-            if ! keytool -list -keystore "$RELEASE_KEYSTORE" -storepass "$FINAL_STORE_PASS" -alias upload > /dev/null 2>&1; then
-              if [ -z "$SOURCE_ALIAS" ]; then
-                SOURCE_ALIAS=$(keytool -list -keystore "$RELEASE_KEYSTORE" -storepass "$FINAL_STORE_PASS" \
-                  | awk -F',' '/PrivateKeyEntry/ {print $1; exit}')
-              fi
-              if [ -n "$SOURCE_ALIAS" ] && [ "$SOURCE_ALIAS" != "upload" ]; then
-                echo "Mapping keystore alias '$SOURCE_ALIAS' -> 'upload' on temporary build keystore."
-                keytool -changealias \
-                  -keystore "$RELEASE_KEYSTORE" \
-                  -storepass "$FINAL_STORE_PASS" \
-                  -keypass "$FINAL_KEY_PASS" \
-                  -alias "$SOURCE_ALIAS" \
-                  -destalias upload
-              fi
-            fi
-          elif [ -f "debug.keystore.base64" ]; then
-            echo "KEYSTORE_BASE64 secret not set; falling back to repository Firebase-registered keystore."
-            tr -d '\r\n ' < debug.keystore.base64 | base64 -d > "$RELEASE_KEYSTORE"
-            FINAL_STORE_PASS="android"
-            FINAL_KEY_PASS="android"
-            keytool -changealias \
-              -keystore "$RELEASE_KEYSTORE" \
-              -storepass "$FINAL_STORE_PASS" \
-              -keypass "$FINAL_KEY_PASS" \
-              -alias androiddebugkey \
-              -destalias upload
-          else
-            echo "::error::No signing keystore found. Add KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD, and KEY_ALIAS to GitHub Secrets."
+          # Strictly fail if production signing secrets are missing (no debug/fallback signing)
+          if [ -z "${KEYSTORE_BASE64:-}" ] || [ -z "$CLEAN_STORE_PASS" ] || [ -z "$CLEAN_KEY_PASS" ]; then
+            echo "::error::Production signing secrets are incomplete. Configure KEYSTORE_BASE64, STORE_PASSWORD, and KEY_PASSWORD (plus KEY_ALIAS if alias is not 'upload') in GitHub Actions Secrets. Debug/fallback signing is disabled."
             exit 1
           fi
 
-          # Verify the prepared keystore has alias 'upload' before running Gradle
-          keytool -list -keystore "$RELEASE_KEYSTORE" -storepass "$FINAL_STORE_PASS" -alias upload
+          RELEASE_KEYSTORE="${{ runner.temp }}/release-keystore.jks"
+          if ! printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$RELEASE_KEYSTORE" || [ ! -s "$RELEASE_KEYSTORE" ]; then
+            echo "::error::Failed to decode KEYSTORE_BASE64 into a valid non-empty keystore file."
+            exit 1
+          fi
 
-          echo "::add-mask::$FINAL_STORE_PASS"
-          echo "::add-mask::$FINAL_KEY_PASS"
+          # Verify keystore can be opened with STORE_PASSWORD before resolving alias
+          if ! LC_ALL=C keytool -list -keystore "$RELEASE_KEYSTORE" -storepass "$CLEAN_STORE_PASS" > /dev/null 2>&1; then
+            echo "::error::Unable to open production keystore with STORE_PASSWORD. Verify KEYSTORE_BASE64 and STORE_PASSWORD secrets."
+            exit 1
+          fi
+
+          # app/build.gradle.kts uses keyAlias = "upload" for release signingConfig.
+          # If the production keystore uses a different alias, map it on this temporary copy
+          # while preserving the exact certificate and SHA-256 fingerprint.
+          SOURCE_ALIAS="$CLEAN_ALIAS"
+          if ! LC_ALL=C keytool -list -keystore "$RELEASE_KEYSTORE" -storepass "$CLEAN_STORE_PASS" -alias upload > /dev/null 2>&1; then
+            if [ -z "$SOURCE_ALIAS" ]; then
+              SOURCE_ALIAS="$(LC_ALL=C keytool -list -keystore "$RELEASE_KEYSTORE" -storepass "$CLEAN_STORE_PASS" \
+                | awk -F',' '/PrivateKeyEntry/ {print $1; exit}')"
+            fi
+            if [ -z "$SOURCE_ALIAS" ] || [ "$SOURCE_ALIAS" = "upload" ]; then
+              echo "::error::Could not locate signing key alias 'upload' or KEY_ALIAS in production keystore."
+              exit 1
+            fi
+            echo "Mapping production keystore alias '$SOURCE_ALIAS' -> 'upload' on temporary build copy."
+            LC_ALL=C keytool -changealias \
+              -keystore "$RELEASE_KEYSTORE" \
+              -storepass "$CLEAN_STORE_PASS" \
+              -keypass "$CLEAN_KEY_PASS" \
+              -alias "$SOURCE_ALIAS" \
+              -destalias upload
+          fi
+
+          # Confirm the 'upload' entry exists and capture its public SHA-256 certificate fingerprint
+          KEY_DETAILS="$(LC_ALL=C keytool -list -v -keystore "$RELEASE_KEYSTORE" -storepass "$CLEAN_STORE_PASS" -alias upload)"
+          KEYSTORE_SHA256="$(printf '%s\n' "$KEY_DETAILS" | awk '/SHA256:/ {gsub(/:/, "", $2); print toupper($2); exit}')"
+          if [ -z "$KEYSTORE_SHA256" ]; then
+            echo "::error::Failed to extract SHA-256 certificate fingerprint for alias 'upload' from production keystore."
+            exit 1
+          fi
+
+          echo "expected_sha256=$KEYSTORE_SHA256" >> "$GITHUB_OUTPUT"
           echo "KEYSTORE_PATH=$RELEASE_KEYSTORE" >> "$GITHUB_ENV"
-          echo "STORE_PASSWORD=$FINAL_STORE_PASS" >> "$GITHUB_ENV"
-          echo "KEY_PASSWORD=$FINAL_KEY_PASS" >> "$GITHUB_ENV"
+          echo "STORE_PASSWORD=$CLEAN_STORE_PASS" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=$CLEAN_KEY_PASS" >> "$GITHUB_ENV"
+          echo "Production keystore verified (alias 'upload')."
 
-      - name: Build Signed Release APK
+      - name: Build Signed Release APK and AAB
         run: |
           set -o pipefail
           chmod +x gradlew
-          ./gradlew :app:assembleRelease \
+          ./gradlew :app:assembleRelease :app:bundleRelease \
             -x lintVitalRelease \
             -x lintVitalAnalyzeRelease \
             -x lintVitalReportRelease \
@@ -167,49 +206,115 @@ jobs:
             --no-configuration-cache \
             --max-workers=2
 
-      - name: Verify APK signature and prepare output
+      - name: Verify APK and AAB signatures and prepare outputs
+        id: verify
+        env:
+          EXPECTED_SHA256: ${{ steps.signing.outputs.expected_sha256 }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          APK_FILE: ${{ steps.version.outputs.apk_file }}
+          AAB_FILE: ${{ steps.version.outputs.aab_file }}
         run: |
           set -euo pipefail
           APK_PATH="app/build/outputs/apk/release/app-release.apk"
-          if [ ! -f "$APK_PATH" ]; then
-            echo "::error::Release APK was not generated at $APK_PATH"
+          AAB_PATH="app/build/outputs/bundle/release/app-release.aab"
+
+          if [ ! -s "$APK_PATH" ]; then
+            echo "::error::Signed release APK is missing or empty at $APK_PATH"
+            exit 1
+          fi
+          if [ ! -s "$AAB_PATH" ]; then
+            echo "::error::Signed release AAB is missing or empty at $AAB_PATH"
             exit 1
           fi
 
-          cp "$APK_PATH" "VeyraBrowser-release.apk"
-          cp "$APK_PATH" "Veyra.apk"
-          echo "### VEYRA Browser Signed Release APK" >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "**Certificate Fingerprints:**" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          APKSIGNER=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
-          if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --print-certs "VeyraBrowser-release.apk" | tee -a "$GITHUB_STEP_SUMMARY"
-          else
-            keytool -printcert -jarfile "VeyraBrowser-release.apk" | grep -E "Owner:|SHA1:|SHA256:" | tee -a "$GITHUB_STEP_SUMMARY" || true
-          fi
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cp "$APK_PATH" "$APK_FILE"
+          cp "$AAB_PATH" "$AAB_FILE"
 
-      - name: Upload Signed Release APK Artifact
+          APKSIGNER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$APKSIGNER" ] || [ ! -x "$APKSIGNER" ]; then
+            echo "::error::apksigner was not found under Android SDK build-tools."
+            exit 1
+          fi
+
+          echo "Verifying APK signature with apksigner..."
+          APK_VERIFY_OUT="$(LC_ALL=C "$APKSIGNER" verify --print-certs "$APK_FILE")"
+          APK_SHA256="$(printf '%s\n' "$APK_VERIFY_OUT" | sed -nE 's/.*SHA-256 digest:[[:space:]]*([0-9a-fA-F:]+).*/\1/p' | head -n 1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+
+          echo "Verifying AAB signature with jarsigner..."
+          AAB_VERIFY_OUT="$(LC_ALL=C jarsigner -verify "$AAB_FILE")"
+          if ! printf '%s\n' "$AAB_VERIFY_OUT" | grep -q "jar verified."; then
+            echo "::error::AAB signature verification failed via jarsigner."
+            printf '%s\n' "$AAB_VERIFY_OUT"
+            exit 1
+          fi
+
+          AAB_CERT_OUT="$(LC_ALL=C keytool -printcert -jarfile "$AAB_FILE")"
+          AAB_SHA256="$(printf '%s\n' "$AAB_CERT_OUT" | awk '/SHA256:/ {gsub(/:/, "", $2); print toupper($2); exit}')"
+
+          if [ -z "$APK_SHA256" ] || [ -z "$AAB_SHA256" ]; then
+            echo "::error::Failed to extract SHA-256 certificate digest from APK or AAB."
+            exit 1
+          fi
+          if [ "$APK_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "::error::APK signing certificate SHA-256 does not match the production keystore."
+            exit 1
+          fi
+          if [ "$AAB_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "::error::AAB signing certificate SHA-256 does not match the production keystore."
+            exit 1
+          fi
+          if [ "$APK_SHA256" != "$AAB_SHA256" ]; then
+            echo "::error::APK and AAB signing certificates do not match."
+            exit 1
+          fi
+
+          APK_SIZE="$(du -h "$APK_FILE" | cut -f1)"
+          AAB_SIZE="$(du -h "$AAB_FILE" | cut -f1)"
+
+          {
+            echo "### VEYRA Browser Signed Release APK & AAB"
+            echo ""
+            echo "- **Version:** \`${VERSION_NAME}\` (\`versionCode ${VERSION_CODE}\`)"
+            echo "- **Application ID:** \`com.veyra.aurastudio\`"
+            echo "- **APK:** \`${APK_FILE}\` (${APK_SIZE}) — **apksigner verified**"
+            echo "- **AAB:** \`${AAB_FILE}\` (${AAB_SIZE}) — **jarsigner verified**"
+            echo "- **Shared Release Cert SHA-256:** \`${APK_SHA256}\`"
+            echo ""
+            echo "**APK Certificate Summary:**"
+            echo '```'
+            printf '%s\n' "$APK_VERIFY_OUT"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "Verified both APK and AAB match expected production certificate SHA-256."
+
+      - name: Upload Signed Release APK and AAB Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Veyra-apk
-          path: Veyra.apk
+          name: VEYRA-Browser-v${{ steps.version.outputs.version_name }}-release
+          path: |
+            ${{ steps.version.outputs.apk_file }}
+            ${{ steps.version.outputs.aab_file }}
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish Direct Download in GitHub Releases
+      - name: Publish Direct Downloads in GitHub Releases
         if: ${{ github.event_name == 'push' || inputs.create_github_release != false }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0-build-${{ github.run_number }}
           name: VEYRA Browser Release (Build #${{ github.run_number }})
           body: |
-            Signed Release APK for **VEYRA Browser** (`com.veyra.aurastudio`).
-            Tap **VeyraBrowser-release.apk** below to download and install directly on Android.
-          files: VeyraBrowser-release.apk
+            Signed Release APK and Android App Bundle (AAB) for **VEYRA Browser** (`com.veyra.aurastudio`, v${{ steps.version.outputs.version_name }}).
+            - **Direct Android Install (APK):** `${{ steps.version.outputs.apk_file }}`
+            - **Google Play Upload (AAB):** `${{ steps.version.outputs.aab_file }}`
+            - Both artifacts were built and verified with the same production release signing certificate.
+          files: |
+            ${{ steps.version.outputs.apk_file }}
+            ${{ steps.version.outputs.aab_file }}
 
       - name: Clean up temporary keystore files
         if: always()
         run: |
-          rm -f "${{ runner.temp }}/release-keystore.jks" debug.keystore
+          rm -f "${{ runner.temp }}/release-keystore.jks"
