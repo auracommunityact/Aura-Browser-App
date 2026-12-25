@@ -241,10 +241,99 @@ jobs:
           APK_VERIFY_OUT="$(LC_ALL=C "$APKSIGNER" verify --print-certs "$APK_FILE")"
           APK_SHA256="$(printf '%s\n' "$APK_VERIFY_OUT" | sed -nE 's/.*SHA-256 digest:[[:space:]]*([0-9a-fA-F:]+).*/\1/p' | head -n 1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
 
+          echo "Inspecting AAB archive structure before jarsigner verification..."
+          AAB_SIG_ENTRIES_FILE="${{ runner.temp }}/aab-sig-entries.txt"
+          rm -f "$AAB_SIG_ENTRIES_FILE"
+          python3 - "$AAB_FILE" "$AAB_SIG_ENTRIES_FILE" <<'PY'
+          import re, sys, zipfile
+          from collections import Counter
+
+          aab_path, sig_out_path = sys.argv[1], sys.argv[2]
+          sig_pattern = re.compile(r'^(META-INF/MANIFEST\.MF|META-INF/[^/]+\.(SF|RSA|DSA|EC))$', re.IGNORECASE)
+
+          with zipfile.ZipFile(aab_path, "r") as zf:
+              names = zf.namelist()
+
+          print(f"AAB total ZIP entries: {len(names)}")
+          print("First 10 AAB ZIP entries:")
+          for idx, name in enumerate(names[:10]):
+              print(f"  [{idx}] {name}")
+
+          counts = Counter(names)
+          duplicates = sorted((name, count) for name, count in counts.items() if count > 1)
+          if duplicates:
+              print("::error::AAB contains duplicate ZIP entries:", file=sys.stderr)
+              for name, count in duplicates[:25]:
+                  print(f"  - {name} (x{count})", file=sys.stderr)
+              sys.exit(1)
+
+          lower_counts = Counter(n.lower() for n in names)
+          ci_dups = sorted(k for k, v in lower_counts.items() if v > 1)
+          if ci_dups:
+              print(f"::warning::AAB contains {len(ci_dups)} case-insensitive path collision(s): {', '.join(ci_dups[:10])}")
+
+          manifest_indices = [i for i, n in enumerate(names) if n.upper() == "META-INF/MANIFEST.MF"]
+          print(f"META-INF/MANIFEST.MF index(es): {manifest_indices if manifest_indices else 'NOT FOUND'}")
+
+          sig_entries = [n for n in names if sig_pattern.match(n)]
+          print(f"Top-level signature entries ({len(sig_entries)}): {sig_entries}")
+          with open(sig_out_path, "w", encoding="utf-8") as out:
+              for entry in sig_entries:
+                  out.write(entry + "\n")
+          PY
+
           echo "Verifying AAB signature with jarsigner..."
-          AAB_VERIFY_OUT="$(LC_ALL=C jarsigner -verify "$AAB_FILE")"
-          if ! printf '%s\n' "$AAB_VERIFY_OUT" | grep -q "jar verified."; then
-            echo "::error::AAB signature verification failed via jarsigner."
+          AAB_VERIFY_RC=0
+          AAB_VERIFY_OUT="$(LC_ALL=C jarsigner -verify "$AAB_FILE" 2>&1)" || AAB_VERIFY_RC=$?
+          AAB_RESIGNED="false"
+
+          NEEDS_RESIGN="false"
+          if printf '%s\n' "$AAB_VERIFY_OUT" | grep -qE "Manifest is missing when reading via JarInputStream|internal inconsistencies"; then
+            NEEDS_RESIGN="true"
+          fi
+
+          if [ "$NEEDS_RESIGN" = "true" ] && [ -s "$AAB_SIG_ENTRIES_FILE" ]; then
+            echo "::warning::jarsigner reported JarFile/JarInputStream inconsistency (likely META-INF/MANIFEST.MF placed after bundle entries by zipflinger/signflinger). Re-signing AAB cleanly with jarsigner using the same production keystore."
+            if ! command -v zip >/dev/null 2>&1; then
+              echo "::error::'zip' utility is required to normalize AAB signature entry ordering."
+              rm -f "$AAB_SIG_ENTRIES_FILE"
+              exit 1
+            fi
+            if [ ! -f "${KEYSTORE_PATH:-}" ] || [ -z "${STORE_PASSWORD:-}" ] || [ -z "${KEY_PASSWORD:-}" ]; then
+              echo "::error::Production keystore environment variables are missing; cannot re-sign AAB."
+              rm -f "$AAB_SIG_ENTRIES_FILE"
+              exit 1
+            fi
+
+            mapfile -t SIG_ENTRIES < "$AAB_SIG_ENTRIES_FILE"
+            TMP_AAB="${{ runner.temp }}/resigned-release.aab"
+            rm -f "$TMP_AAB"
+            cp "$AAB_FILE" "$TMP_AAB"
+
+            zip -q -d "$TMP_AAB" "${SIG_ENTRIES[@]}"
+            LC_ALL=C jarsigner \
+              -keystore "$KEYSTORE_PATH" \
+              -storepass:env STORE_PASSWORD \
+              -keypass:env KEY_PASSWORD \
+              -digestalg SHA-256 \
+              "$TMP_AAB" upload
+
+            mv -f "$TMP_AAB" "$AAB_FILE"
+            AAB_RESIGNED="true"
+
+            echo "Re-verifying normalized AAB signature with jarsigner..."
+            AAB_VERIFY_RC=0
+            AAB_VERIFY_OUT="$(LC_ALL=C jarsigner -verify "$AAB_FILE" 2>&1)" || AAB_VERIFY_RC=$?
+          fi
+          rm -f "$AAB_SIG_ENTRIES_FILE"
+
+          if [ "$AAB_VERIFY_RC" -ne 0 ] || ! printf '%s\n' "$AAB_VERIFY_OUT" | grep -q "jar verified."; then
+            echo "::error::AAB signature verification failed via jarsigner (exit code ${AAB_VERIFY_RC})."
+            printf '%s\n' "$AAB_VERIFY_OUT"
+            exit 1
+          fi
+          if printf '%s\n' "$AAB_VERIFY_OUT" | grep -qE "Manifest is missing when reading via JarInputStream|internal inconsistencies"; then
+            echo "::error::AAB still contains JarFile/JarInputStream inconsistencies after verification."
             printf '%s\n' "$AAB_VERIFY_OUT"
             exit 1
           fi
@@ -271,6 +360,10 @@ jobs:
 
           APK_SIZE="$(du -h "$APK_FILE" | cut -f1)"
           AAB_SIZE="$(du -h "$AAB_FILE" | cut -f1)"
+          AAB_STATUS="jarsigner verified"
+          if [ "$AAB_RESIGNED" = "true" ]; then
+            AAB_STATUS="jarsigner verified (re-signed to normalize META-INF/MANIFEST.MF order)"
+          fi
 
           {
             echo "### VEYRA Browser Signed Release APK & AAB"
@@ -278,7 +371,7 @@ jobs:
             echo "- **Version:** \`${VERSION_NAME}\` (\`versionCode ${VERSION_CODE}\`)"
             echo "- **Application ID:** \`com.veyra.aurastudio\`"
             echo "- **APK:** \`${APK_FILE}\` (${APK_SIZE}) — **apksigner verified**"
-            echo "- **AAB:** \`${AAB_FILE}\` (${AAB_SIZE}) — **jarsigner verified**"
+            echo "- **AAB:** \`${AAB_FILE}\` (${AAB_SIZE}) — **${AAB_STATUS}**"
             echo "- **Shared Release Cert SHA-256:** \`${APK_SHA256}\`"
             echo ""
             echo "**APK Certificate Summary:**"
@@ -317,4 +410,6 @@ jobs:
       - name: Clean up temporary keystore files
         if: always()
         run: |
-          rm -f "${{ runner.temp }}/release-keystore.jks"
+          rm -f "${{ runner.temp }}/release-keystore.jks" \
+            "${{ runner.temp }}/aab-sig-entries.txt" \
+            "${{ runner.temp }}/resigned-release.aab"
