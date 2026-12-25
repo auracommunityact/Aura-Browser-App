@@ -122,9 +122,10 @@ jobs:
         id: signing
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
 
@@ -132,67 +133,106 @@ jobs:
             printf '%s' "$1" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
           }
 
-          CLEAN_STORE_PASS="$(trim "${STORE_PASSWORD:-}")"
+          RAW_KS_PASS="$(trim "${KEYSTORE_PASSWORD:-}")"
+          RAW_LEGACY_STORE_PASS="$(trim "${STORE_PASSWORD:-}")"
           CLEAN_KEY_PASS="$(trim "${KEY_PASSWORD:-}")"
           CLEAN_ALIAS="$(trim "${KEY_ALIAS:-}")"
 
           # Mask credentials before any command executes
-          if [ -n "$CLEAN_STORE_PASS" ]; then echo "::add-mask::$CLEAN_STORE_PASS"; fi
+          if [ -n "$RAW_KS_PASS" ]; then echo "::add-mask::$RAW_KS_PASS"; fi
+          if [ -n "$RAW_LEGACY_STORE_PASS" ]; then echo "::add-mask::$RAW_LEGACY_STORE_PASS"; fi
           if [ -n "$CLEAN_KEY_PASS" ]; then echo "::add-mask::$CLEAN_KEY_PASS"; fi
 
-          # Strictly fail if production signing secrets are missing (no debug/fallback signing)
-          if [ -z "${KEYSTORE_BASE64:-}" ] || [ -z "$CLEAN_STORE_PASS" ] || [ -z "$CLEAN_KEY_PASS" ]; then
-            echo "::error::Production signing secrets are incomplete. Configure KEYSTORE_BASE64, STORE_PASSWORD, and KEY_PASSWORD (plus KEY_ALIAS if alias is not 'upload') in GitHub Actions Secrets. Debug/fallback signing is disabled."
+          if [ -n "$RAW_KS_PASS" ]; then
+            CLEAN_STORE_PASS="$RAW_KS_PASS"
+          elif [ -n "$RAW_LEGACY_STORE_PASS" ]; then
+            CLEAN_STORE_PASS="$RAW_LEGACY_STORE_PASS"
+            echo "::warning::Using legacy STORE_PASSWORD secret. Please add KEYSTORE_PASSWORD to GitHub Secrets."
+          else
+            CLEAN_STORE_PASS=""
+          fi
+
+          # Strictly fail if any of the four required production signing secrets is missing (no debug fallback)
+          MISSING=""
+          if [ -z "${KEYSTORE_BASE64:-}" ]; then MISSING="${MISSING} KEYSTORE_BASE64"; fi
+          if [ -z "$CLEAN_STORE_PASS" ]; then MISSING="${MISSING} KEYSTORE_PASSWORD"; fi
+          if [ -z "$CLEAN_ALIAS" ]; then MISSING="${MISSING} KEY_ALIAS"; fi
+          if [ -z "$CLEAN_KEY_PASS" ]; then MISSING="${MISSING} KEY_PASSWORD"; fi
+          if [ -n "$MISSING" ]; then
+            echo "::error::Missing required production signing secret(s):${MISSING}. Configure KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD in GitHub Actions Secrets. Debug signing is strictly disabled for release builds."
             exit 1
           fi
+
+          if [ "$(printf '%s' "$CLEAN_ALIAS" | tr '[:upper:]' '[:lower:]')" = "androiddebugkey" ]; then
+            echo "::error::KEY_ALIAS cannot be 'androiddebugkey'. Release builds must use a production upload keystore."
+            exit 1
+          fi
+
+          export CLEAN_STORE_PASS CLEAN_KEY_PASS
 
           RELEASE_KEYSTORE="${{ runner.temp }}/release-keystore.jks"
           if ! printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$RELEASE_KEYSTORE" || [ ! -s "$RELEASE_KEYSTORE" ]; then
             echo "::error::Failed to decode KEYSTORE_BASE64 into a valid non-empty keystore file."
             exit 1
           fi
+          chmod 600 "$RELEASE_KEYSTORE"
 
-          # Verify keystore can be opened with STORE_PASSWORD before resolving alias
-          if ! LC_ALL=C keytool -list -keystore "$RELEASE_KEYSTORE" -storepass "$CLEAN_STORE_PASS" > /dev/null 2>&1; then
-            echo "::error::Unable to open production keystore with STORE_PASSWORD. Verify KEYSTORE_BASE64 and STORE_PASSWORD secrets."
+          # Verify keystore can be opened with KEYSTORE_PASSWORD and contains the specified KEY_ALIAS
+          if ! LC_ALL=C keytool -list -keystore "$RELEASE_KEYSTORE" -storepass:env CLEAN_STORE_PASS > /dev/null 2>&1; then
+            echo "::error::Unable to open production keystore with KEYSTORE_PASSWORD. Verify KEYSTORE_BASE64 and KEYSTORE_PASSWORD secrets."
+            exit 1
+          fi
+          if ! LC_ALL=C keytool -list -keystore "$RELEASE_KEYSTORE" -storepass:env CLEAN_STORE_PASS -alias "$CLEAN_ALIAS" > /dev/null 2>&1; then
+            echo "::error::KEY_ALIAS '${CLEAN_ALIAS}' was not found in the decoded production keystore."
             exit 1
           fi
 
-          # app/build.gradle.kts uses keyAlias = "upload" for release signingConfig.
-          # If the production keystore uses a different alias, map it on this temporary copy
+          # Inspect the specified key entry before building to reject any debug certificate
+          SOURCE_DETAILS="$(LC_ALL=C keytool -list -v -keystore "$RELEASE_KEYSTORE" -storepass:env CLEAN_STORE_PASS -alias "$CLEAN_ALIAS")"
+          if printf '%s\n' "$SOURCE_DETAILS" | grep -iqE "CN=Android Debug|androiddebugkey"; then
+            echo "::error::KEYSTORE_BASE64 contains an Android Debug certificate (CN=Android Debug / androiddebugkey). Upload a production release keystore instead."
+            exit 1
+          fi
+
+          KEYSTORE_SHA256="$(printf '%s\n' "$SOURCE_DETAILS" | awk '/SHA256:/ {gsub(/:/, "", $2); print toupper($2); exit}')"
+          if [ -z "$KEYSTORE_SHA256" ]; then
+            echo "::error::Failed to extract SHA-256 certificate fingerprint for alias '${CLEAN_ALIAS}' from production keystore."
+            exit 1
+          fi
+
+          # Compare against the repo debug keystore fingerprint (read-only check; never used to sign)
+          DEBUG_SHA256=""
+          if [ -s "debug.keystore.base64" ]; then
+            TMP_DEBUG_KS="${{ runner.temp }}/check-debug.keystore"
+            if tr -d '\r\n ' < "debug.keystore.base64" | base64 -d > "$TMP_DEBUG_KS" 2>/dev/null && [ -s "$TMP_DEBUG_KS" ]; then
+              DEBUG_SHA256="$(LC_ALL=C keytool -list -v -keystore "$TMP_DEBUG_KS" -storepass android -alias androiddebugkey 2>/dev/null | awk '/SHA256:/ {gsub(/:/, "", $2); print toupper($2); exit}' || true)"
+            fi
+            rm -f "$TMP_DEBUG_KS"
+          fi
+          if [ -n "$DEBUG_SHA256" ] && [ "$KEYSTORE_SHA256" = "$DEBUG_SHA256" ]; then
+            echo "::error::KEYSTORE_BASE64 matches the repository debug keystore certificate. Release builds must use a production upload keystore."
+            exit 1
+          fi
+
+          # app/build.gradle.kts keeps keyAlias = "upload" for release signingConfig.
+          # If KEY_ALIAS differs from 'upload', map it on this temporary copy only
           # while preserving the exact certificate and SHA-256 fingerprint.
-          SOURCE_ALIAS="$CLEAN_ALIAS"
-          if ! LC_ALL=C keytool -list -keystore "$RELEASE_KEYSTORE" -storepass "$CLEAN_STORE_PASS" -alias upload > /dev/null 2>&1; then
-            if [ -z "$SOURCE_ALIAS" ]; then
-              SOURCE_ALIAS="$(LC_ALL=C keytool -list -keystore "$RELEASE_KEYSTORE" -storepass "$CLEAN_STORE_PASS" \
-                | awk -F',' '/PrivateKeyEntry/ {print $1; exit}')"
-            fi
-            if [ -z "$SOURCE_ALIAS" ] || [ "$SOURCE_ALIAS" = "upload" ]; then
-              echo "::error::Could not locate signing key alias 'upload' or KEY_ALIAS in production keystore."
-              exit 1
-            fi
-            echo "Mapping production keystore alias '$SOURCE_ALIAS' -> 'upload' on temporary build copy."
+          if [ "$CLEAN_ALIAS" != "upload" ]; then
+            echo "Mapping production keystore alias '${CLEAN_ALIAS}' -> 'upload' on temporary build copy."
             LC_ALL=C keytool -changealias \
               -keystore "$RELEASE_KEYSTORE" \
-              -storepass "$CLEAN_STORE_PASS" \
-              -keypass "$CLEAN_KEY_PASS" \
-              -alias "$SOURCE_ALIAS" \
+              -storepass:env CLEAN_STORE_PASS \
+              -keypass:env CLEAN_KEY_PASS \
+              -alias "$CLEAN_ALIAS" \
               -destalias upload
           fi
 
-          # Confirm the 'upload' entry exists and capture its public SHA-256 certificate fingerprint
-          KEY_DETAILS="$(LC_ALL=C keytool -list -v -keystore "$RELEASE_KEYSTORE" -storepass "$CLEAN_STORE_PASS" -alias upload)"
-          KEYSTORE_SHA256="$(printf '%s\n' "$KEY_DETAILS" | awk '/SHA256:/ {gsub(/:/, "", $2); print toupper($2); exit}')"
-          if [ -z "$KEYSTORE_SHA256" ]; then
-            echo "::error::Failed to extract SHA-256 certificate fingerprint for alias 'upload' from production keystore."
-            exit 1
-          fi
-
           echo "expected_sha256=$KEYSTORE_SHA256" >> "$GITHUB_OUTPUT"
+          echo "debug_sha256=$DEBUG_SHA256" >> "$GITHUB_OUTPUT"
           echo "KEYSTORE_PATH=$RELEASE_KEYSTORE" >> "$GITHUB_ENV"
           echo "STORE_PASSWORD=$CLEAN_STORE_PASS" >> "$GITHUB_ENV"
           echo "KEY_PASSWORD=$CLEAN_KEY_PASS" >> "$GITHUB_ENV"
-          echo "Production keystore verified (alias 'upload')."
+          echo "Production release keystore verified (non-debug certificate confirmed)."
 
       - name: Build Signed Release APK and AAB
         run: |
@@ -210,6 +250,7 @@ jobs:
         id: verify
         env:
           EXPECTED_SHA256: ${{ steps.signing.outputs.expected_sha256 }}
+          DEBUG_SHA256: ${{ steps.signing.outputs.debug_sha256 }}
           VERSION_NAME: ${{ steps.version.outputs.version_name }}
           VERSION_CODE: ${{ steps.version.outputs.version_code }}
           APK_FILE: ${{ steps.version.outputs.apk_file }}
@@ -238,14 +279,18 @@ jobs:
           fi
 
           echo "Verifying APK signature with apksigner..."
-          APK_VERIFY_OUT="$(LC_ALL=C "$APKSIGNER" verify --print-certs "$APK_FILE")"
+          APK_VERIFY_OUT="$(LC_ALL=C "$APKSIGNER" verify --verbose --print-certs "$APK_FILE")"
+          if printf '%s\n' "$APK_VERIFY_OUT" | grep -iqE "CN=Android Debug|androiddebugkey"; then
+            echo "::error::APK is signed with an Android Debug certificate (CN=Android Debug / androiddebugkey)."
+            exit 1
+          fi
           APK_SHA256="$(printf '%s\n' "$APK_VERIFY_OUT" | sed -nE 's/.*SHA-256 digest:[[:space:]]*([0-9a-fA-F:]+).*/\1/p' | head -n 1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
 
-          echo "Verifying AAB archive structure and signature with jarsigner..."
+          echo "Verifying AAB archive structure and signature with jarsigner -verify -verbose -certs..."
           AAB_VERIFY_LOG="${{ runner.temp }}/aab-jarsigner-verify.txt"
           rm -f "$AAB_VERIFY_LOG"
           AAB_VERIFY_RC=0
-          LC_ALL=C jarsigner -verify "$AAB_FILE" > "$AAB_VERIFY_LOG" 2>&1 || AAB_VERIFY_RC=$?
+          LC_ALL=C jarsigner -verify -verbose -certs "$AAB_FILE" > "$AAB_VERIFY_LOG" 2>&1 || AAB_VERIFY_RC=$?
 
           python3 - "$AAB_FILE" "$AAB_VERIFY_LOG" "$AAB_VERIFY_RC" <<'PY'
           import re, sys, zipfile
@@ -258,20 +303,37 @@ jobs:
               raw_output = f.read()
           lines = [ln.rstrip("\r\n") for ln in raw_output.splitlines()]
 
-          # Print concise summary of jarsigner output (avoid flooding logs with thousands of entry lines)
-          print(f"jarsigner -verify exit code: {jarsigner_rc}")
+          # Print concise summary of jarsigner -verify -verbose -certs output
+          print(f"jarsigner -verify -verbose -certs exit code: {jarsigner_rc}")
+          cert_lines = sorted(set(ln.strip() for ln in lines if "X.509," in ln))
+          if cert_lines:
+              print("Signer certificate(s) reported by jarsigner:")
+              for cl in cert_lines[:5]:
+                  print(f"  {cl}")
+
+          verified_entry_re = re.compile(r'^\s*smk?\s+\d+\s+')
+          verified_entry_count = sum(1 for ln in lines if verified_entry_re.match(ln))
+          print(f"Verified entry lines in verbose output: {verified_entry_count}")
+
           entry_mismatch_lines = [
               ln for ln in lines
               if "is signed in JarFile but is not signed in JarInputStream" in ln
           ]
-          other_lines = [
+          summary_lines = [
               ln for ln in lines
               if "is signed in JarFile but is not signed in JarInputStream" not in ln
+              and "X.509," not in ln
+              and not re.match(r'^\s*[smk?i\s]{1,4}\s+\d+\s+', ln)
+              and not ln.strip().startswith(">>> Signer")
+              and not ln.strip().startswith("Signature algorithm:")
+              and not ln.strip().startswith("[certificate is valid from")
+              and not ln.strip().startswith("[entry was signed on")
           ]
-          for ln in other_lines[:80]:
-              print(ln)
-          if len(other_lines) > 80:
-              print(f"... ({len(other_lines) - 80} additional output lines omitted)")
+          for ln in summary_lines[:60]:
+              if ln.strip():
+                  print(ln)
+          if len(summary_lines) > 60:
+              print(f"... ({len(summary_lines) - 60} additional summary lines omitted)")
           if entry_mismatch_lines:
               for ln in entry_mismatch_lines[:5]:
                   print(ln)
@@ -368,6 +430,9 @@ jobs:
               if hits:
                   errors.append(f"jarsigner reported fatal error ({pat}): {hits[0]}")
 
+          if any("cn=android debug" in cl.lower() or "androiddebugkey" in cl.lower() for cl in cert_lines):
+              errors.append("AAB is signed with an Android Debug certificate (CN=Android Debug / androiddebugkey).")
+
           has_verified_line = any(ln == "jar verified." for ln in lower_lines)
           if not has_verified_line:
               errors.append("jarsigner output did not contain a standalone 'jar verified.' confirmation line.")
@@ -389,10 +454,18 @@ jobs:
           rm -f "$AAB_VERIFY_LOG"
 
           AAB_CERT_OUT="$(LC_ALL=C keytool -printcert -jarfile "$AAB_FILE")"
+          if printf '%s\n' "$AAB_CERT_OUT" | grep -iqE "CN=Android Debug|androiddebugkey"; then
+            echo "::error::AAB certificate reports Android Debug (CN=Android Debug / androiddebugkey)."
+            exit 1
+          fi
           AAB_SHA256="$(printf '%s\n' "$AAB_CERT_OUT" | awk '/SHA256:/ {gsub(/:/, "", $2); print toupper($2); exit}')"
 
           if [ -z "$APK_SHA256" ] || [ -z "$AAB_SHA256" ]; then
             echo "::error::Failed to extract SHA-256 certificate digest from APK or AAB."
+            exit 1
+          fi
+          if [ -n "${DEBUG_SHA256:-}" ] && { [ "$APK_SHA256" = "$DEBUG_SHA256" ] || [ "$AAB_SHA256" = "$DEBUG_SHA256" ]; }; then
+            echo "::error::APK or AAB matches the repository debug keystore certificate. Upload aborted."
             exit 1
           fi
           if [ "$APK_SHA256" != "$EXPECTED_SHA256" ]; then
@@ -457,4 +530,5 @@ jobs:
         if: always()
         run: |
           rm -f "${{ runner.temp }}/release-keystore.jks" \
+            "${{ runner.temp }}/check-debug.keystore" \
             "${{ runner.temp }}/aab-jarsigner-verify.txt"
