@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -64,6 +65,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -86,6 +88,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -97,6 +100,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.ads.AdMobConfig
+import com.example.ads.DiscoverFeedEntry
+import com.example.ads.DiscoverNativeAdController
+import com.example.ads.NativeAdSlotState
+import com.example.ads.buildDiscoverFeedEntries
 import com.example.database.BookmarkEntity
 import com.example.database.HistoryEntity
 import com.example.designsystem.VeyraAIIconBadge
@@ -207,12 +215,48 @@ fun HomeScreen(
     veyraSearchSuggestions: List<String> = emptyList(),
     onVeyraHomeQueryChanged: (String) -> Unit = {}
 ) {
+    val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var isMenuOpen by remember { mutableStateOf(false) }
     var isCityPickerOpen by remember { mutableStateOf(false) }
     var isManageInterestsOpen by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+
+    // Lifecycle-scoped native ad controller (never instantiated in Private / Incognito mode)
+    val nativeAdController = remember(isPrivate) {
+        if (!isPrivate && AdMobConfig.NATIVE_FEED_ADS_ENABLED) {
+            DiscoverNativeAdController(context)
+        } else {
+            null
+        }
+    }
+    DisposableEffect(nativeAdController) {
+        onDispose {
+            nativeAdController?.releaseAll()
+        }
+    }
+
+    val shouldIncludeNativeAds = !isPrivate &&
+        nativeAdController != null &&
+        !discoverUiState.isOffline &&
+        discoverUiState.selectedFilter != DiscoverFilter.Saved
+
+    val discoverFeedEntries = remember(discoverUiState.paginatedArticles, shouldIncludeNativeAds) {
+        buildDiscoverFeedEntries(
+            articles = discoverUiState.paginatedArticles,
+            includeAds = shouldIncludeNativeAds
+        )
+    }
+
+    val activeAdSlotKeys = remember(discoverFeedEntries) {
+        discoverFeedEntries
+            .filterIsInstance<DiscoverFeedEntry.NativeAdSlot>()
+            .mapTo(HashSet()) { it.slotKey }
+    }
+    LaunchedEffect(nativeAdController, activeAdSlotKeys) {
+        nativeAdController?.pruneUnusedSlots(activeAdSlotKeys)
+    }
 
     // Request approximate location permission first (never asking for fine GPS unless needed)
     val approximateLocationLauncher = rememberLauncherForActivityResult(
@@ -743,24 +787,72 @@ fun HomeScreen(
                             }
 
                             else -> {
-                                itemsIndexed(
-                                    items = discoverUiState.paginatedArticles,
-                                    key = { _, article -> article.canonicalUrl }
-                                ) { _, article ->
-                                    DiscoverNewsCard(
-                                        article = article,
-                                        onOpenArticle = { clicked ->
-                                            onDiscoverArticleClick(clicked)
-                                            onOpenUrl(clicked.rawUrl)
-                                        },
-                                        onToggleSave = onToggleSaveDiscoverArticle,
-                                        onHideStory = onHideDiscoverStory,
-                                        onNotInterestedTopic = onNotInterestedDiscoverTopic,
-                                        onLessFromSource = onLessFromDiscoverSource,
-                                        onMoreFromTopic = onMoreFromDiscoverTopic,
-                                        onReportContent = onReportDiscoverContent,
-                                        modifier = Modifier.widthIn(max = contentMaxWidth)
-                                    )
+                                val visibleFeedEntries = discoverFeedEntries.filter { entry ->
+                                    if (entry is DiscoverFeedEntry.NativeAdSlot) {
+                                        nativeAdController?.stateFor(entry.slotKey) !is NativeAdSlotState.Failed
+                                    } else {
+                                        true
+                                    }
+                                }
+
+                                items(
+                                    items = visibleFeedEntries,
+                                    key = { entry -> entry.stableKey },
+                                    contentType = { entry ->
+                                        when (entry) {
+                                            is DiscoverFeedEntry.Article -> "discover_article"
+                                            is DiscoverFeedEntry.NativeAdSlot -> "discover_native_ad"
+                                        }
+                                    }
+                                ) { entry ->
+                                    when (entry) {
+                                        is DiscoverFeedEntry.Article -> {
+                                            val article = entry.entity
+                                            DiscoverNewsCard(
+                                                article = article,
+                                                onOpenArticle = { clicked ->
+                                                    onDiscoverArticleClick(clicked)
+                                                    onOpenUrl(clicked.rawUrl)
+                                                },
+                                                onToggleSave = onToggleSaveDiscoverArticle,
+                                                onHideStory = onHideDiscoverStory,
+                                                onNotInterestedTopic = onNotInterestedDiscoverTopic,
+                                                onLessFromSource = onLessFromDiscoverSource,
+                                                onMoreFromTopic = onMoreFromDiscoverTopic,
+                                                onReportContent = onReportDiscoverContent,
+                                                modifier = Modifier.widthIn(max = contentMaxWidth)
+                                            )
+                                        }
+
+                                        is DiscoverFeedEntry.NativeAdSlot -> {
+                                            val controller = nativeAdController
+                                            if (controller != null) {
+                                                LaunchedEffect(controller, entry.slotKey) {
+                                                    controller.requestAdIfNeeded(entry.slotKey)
+                                                }
+                                                when (val adState = controller.stateFor(entry.slotKey)) {
+                                                    null, is NativeAdSlotState.Loading -> {
+                                                        DiscoverNativeAdLoadingCard(
+                                                            slotKey = entry.slotKey,
+                                                            modifier = Modifier.widthIn(max = contentMaxWidth)
+                                                        )
+                                                    }
+
+                                                    is NativeAdSlotState.Loaded -> {
+                                                        DiscoverNativeAdCard(
+                                                            slotKey = entry.slotKey,
+                                                            nativeAd = adState.nativeAd,
+                                                            modifier = Modifier.widthIn(max = contentMaxWidth)
+                                                        )
+                                                    }
+
+                                                    is NativeAdSlotState.Failed -> {
+                                                        // Filtered out above to avoid leaving an empty card or gap
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
 
                                 if (discoverUiState.hasMorePages) {

@@ -51,3 +51,12 @@
 -keepclasseswithmembernames class net.zetetic.** {
     native <methods>;
 }
+
+# Preserve Google Mobile Ads SDK classes if R8/minify is enabled in future builds
+-keep public class com.google.android.gms.ads.** {
+    public *;
+}
+-keep public class com.google.ads.** {
+    public *;
+}
+

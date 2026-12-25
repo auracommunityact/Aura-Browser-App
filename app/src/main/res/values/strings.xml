@@ -258,4 +258,9 @@
     <string name="biometric_disable_confirm_title">Confirm Identity</string>
     <string name="saved_passwords_disable_lock_subtitle">Authenticate to disable biometric lock for saved passwords.</string>
     <string name="private_browsing_disable_lock_subtitle">Authenticate to disable biometric lock for private browsing sessions.</string>
+    <string name="discover_ad_badge">Ad</string>
+    <string name="discover_ad_sponsored">Sponsored</string>
+    <string name="discover_ad_loading">Loading sponsored content</string>
+    <string name="discover_ad_icon_desc">Advertiser icon</string>
+    <string name="discover_ad_card_desc">Sponsored advertisement</string>
 </resources>
