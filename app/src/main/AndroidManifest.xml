@@ -87,6 +87,15 @@
                     android:host="oauth"
                     android:pathPrefix="/callback" />
             </intent-filter>
+            <!-- Verified Android App Links for official VEYRA website -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="veyra.auracommunityact.me" />
+            </intent-filter>
             <!-- Standard Android Browser Intent Filter (http/https browsing + RoleManager ROLE_BROWSER) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

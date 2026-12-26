@@ -57,11 +57,7 @@ fun VeyraSettingsDestinationHost(
         accountSubtitle = signedInUser?.let { "${it.email} • ${it.provider.displayLabel}" },
         onOpenAccount = {
             authViewModel.clearFormError()
-            if (signedInUser != null) {
-                viewModel.navigateTo(AuraDestination.AccountProfile)
-            } else {
-                viewModel.navigateTo(AuraDestination.Login)
-            }
+            viewModel.navigateTo(AuraDestination.AccountProfile)
         },
         onSearchEngineSelected = { viewModel.updateSearchEngine(it) },
         onCustomSearchEngineSaved = { viewModel.updateCustomSearchEngineUrl(it) },
