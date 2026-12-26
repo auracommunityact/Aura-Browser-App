@@ -34,7 +34,6 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.CreditCard
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -93,15 +92,12 @@ import com.example.veyrasearch.ui.devcenter.DevCenterSection
 import com.example.veyrasearch.ui.profile.AdminDashboard
 import com.example.veyrasearch.ui.profile.AvatarPreviewDialog
 import com.example.veyrasearch.ui.profile.ConfirmProfileActionDialog
-import com.example.veyrasearch.ui.profile.DeveloperAccountCard
-import com.example.veyrasearch.ui.profile.DeveloperServiceCard
 import com.example.veyrasearch.ui.profile.EditProfileBottomSheet
 import com.example.veyrasearch.ui.profile.FeedPreferencesBottomSheet
 import com.example.veyrasearch.ui.profile.LanguagePickerBottomSheet
 import com.example.veyrasearch.ui.profile.LocationRegionBottomSheet
 import com.example.veyrasearch.ui.profile.MyProfilePalette
 import com.example.veyrasearch.ui.profile.ProfileAvatarImage
-import com.example.veyrasearch.ui.profile.ProfileCardSurface
 import com.example.veyrasearch.ui.profile.ProfileGroupLabel
 import com.example.veyrasearch.ui.profile.rememberMyProfilePalette
 import com.example.veyrasearch.ui.profile.rememberProfilePalette
@@ -180,7 +176,6 @@ fun VeyraProfileTab(
     val serverAccount = accountAdmin.accountInfo
     val hasBanner = !accountAdmin.notice.isNullOrBlank() || !accountAdmin.errorMessage.isNullOrBlank()
 
-    var apiKeyLabelInput by rememberSaveable { mutableStateOf("") }
     var localAvatarVersion by remember { mutableStateOf(0) }
     val effectiveAvatarUri = remember(authedUser?.uid, authedUser?.photoUrl, localAvatarVersion) {
         ProfileAvatarStorage.resolveEffectiveAvatarUri(context, authedUser)
@@ -442,144 +437,22 @@ fun VeyraProfileTab(
                 }
             }
 
-            // ==================== PRESERVED DEVELOPER & ADMIN INTEGRATIONS ====================
-            item(key = "profile_section_divider") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = wideCardMaxWidth)
-                        .padding(horizontal = 20.dp)
-                        .padding(top = 24.dp, bottom = 8.dp)
-                ) {
-                    HorizontalDivider(thickness = 1.dp, color = palette.divider)
-                    Spacer(modifier = Modifier.height(14.dp))
-                    ProfileGroupLabel(
-                        palette = legacyPalette,
-                        text = "DEVELOPER • SERVICES & INTEGRATIONS"
-                    )
-                }
-            }
-
-            item(key = "profile_developer_center") {
-                ProfileCardSurface(
-                    palette = legacyPalette,
-                    modifier = Modifier
-                        .widthIn(max = wideCardMaxWidth)
-                        .padding(horizontal = if (isDesktopLayout) 32.dp else 16.dp, vertical = 6.dp)
-                        .testTag("veyra_profile_webmaster_access_card")
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Code,
-                            contentDescription = null,
-                            tint = legacyPalette.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Column {
-                            Text(
-                                text = "Developer Center",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = legacyPalette.textPrimary
-                            )
-                            Text(
-                                text = "Manage your VEYRA developer services and integrations.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = legacyPalette.textSecondary
-                            )
-                        }
-                    }
-
-                    accountAdmin.services.filter { it.available }.forEach { service ->
-                        when (service.launchTarget) {
-                            "WEBMASTER" -> DeveloperServiceCard(
-                                palette = legacyPalette,
-                                service = service,
-                                statusDetail = if (isSignedIn) {
-                                    "Connected: ${authedUser.email} • Properties: ${uiState.submittedSites.size} • Verified: ${uiState.submittedSites.count { it.isVerified }}"
-                                } else {
-                                    "Sign in to manage verified properties, indexing, and sitemaps."
-                                },
-                                primaryButtonLabel = "OPEN WEBMASTER",
-                                onPrimaryClick = onOpenWebmaster
-                            )
-
-                            "SEARCH_API" -> DeveloperServiceCard(
-                                palette = legacyPalette,
-                                service = service,
-                                statusDetail = "Active API Keys: ${uiState.developerGateway.usageSummary.activeKeysCount} • Total Requests: ${uiState.developerGateway.usageSummary.totalRequests}",
-                                primaryButtonLabel = "Manage API Keys",
-                                onPrimaryClick = {
-                                    val devPortalIdx = listState.layoutInfo.totalItemsCount -
-                                        (if (serverAccount?.canAccessAdmin == true) 3 else 2)
-                                    scope.launch {
-                                        listState.animateScrollToItem(index = devPortalIdx.coerceAtLeast(0))
-                                    }
-                                },
-                                secondaryActions = listOf(
-                                    "API Documentation" to { onOpenDeveloperCenter(DevCenterSection.OVERVIEW) },
-                                    "API Playground" to { onOpenDeveloperCenter(DevCenterSection.PLAYGROUND) },
-                                    "Refresh Usage" to onRefreshDeveloperPortal
-                                )
-                            )
-
-                            else -> DeveloperServiceCard(
-                                palette = legacyPalette,
-                                service = service,
-                                statusDetail = "Service status: ${service.status}"
-                            )
-                        }
-                    }
-                }
-            }
-
-            item(key = "profile_developer_account") {
-                DeveloperAccountCard(
-                    palette = legacyPalette,
-                    isAuthenticated = isSignedIn,
-                    isMutating = accountAdmin.isMutating,
-                    developerAccount = accountAdmin.developerAccount,
-                    defaultName = authedUser?.displayName.orEmpty(),
-                    onCreateDeveloperAccount = onCreateDeveloperAccount,
-                    modifier = Modifier
-                        .widthIn(max = wideCardMaxWidth)
-                        .padding(horizontal = if (isDesktopLayout) 32.dp else 16.dp, vertical = 6.dp)
-                )
-            }
-
-            item(key = "profile_developer_portal") {
-                DeveloperPortalCard(
-                    apiKeyLabelInput = apiKeyLabelInput,
-                    onApiKeyLabelChange = { apiKeyLabelInput = it },
-                    isAuthenticated = isSignedIn,
-                    gatewayState = uiState.developerGateway,
-                    notice = uiState.developerPortalNotice,
-                    onCreateApiKey = { label -> onRequestApiKey(label) },
-                    onRefresh = onRefreshDeveloperPortal,
-                    onRevokeKey = onRevokeApiKey,
-                    onRegenerateKey = onRegenerateApiKey,
-                    onDismissNewSecret = onDismissNewApiKeySecret,
-                    onToggleDocs = onToggleDeveloperDocs,
-                    onCopyText = onCopyText,
-                    onDismissNotice = onDismissDevPortalNotice,
-                    onOpenDeveloperCenter = onOpenDeveloperCenter,
-                    modifier = Modifier
-                        .widthIn(max = wideCardMaxWidth)
-                        .padding(horizontal = if (isDesktopLayout) 32.dp else 16.dp, vertical = 6.dp)
-                )
-            }
-
             if (serverAccount != null && serverAccount.canAccessAdmin) {
                 item(key = "group_admin") {
-                    ProfileGroupLabel(
-                        palette = legacyPalette,
-                        text = "ADMINISTRATION • VERIFIED ACCESS",
+                    Column(
                         modifier = Modifier
+                            .fillMaxWidth()
                             .widthIn(max = wideCardMaxWidth)
-                            .padding(horizontal = if (isDesktopLayout) 32.dp else 16.dp, vertical = 6.dp)
-                    )
+                            .padding(horizontal = if (isDesktopLayout) 32.dp else 16.dp)
+                            .padding(top = 24.dp, bottom = 6.dp)
+                    ) {
+                        HorizontalDivider(thickness = 1.dp, color = palette.divider)
+                        Spacer(modifier = Modifier.height(14.dp))
+                        ProfileGroupLabel(
+                            palette = legacyPalette,
+                            text = "ADMINISTRATION • VERIFIED ACCESS"
+                        )
+                    }
                 }
                 item(key = "profile_admin_control_center") {
                     AdminDashboard(
