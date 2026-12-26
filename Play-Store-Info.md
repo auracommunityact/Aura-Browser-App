@@ -11,7 +11,7 @@
 |---|---|---|
 | **App Name** | VEYRA | `app/src/main/res/values/strings.xml:2` |
 | **Application ID / Package Name** | `com.veyra.aurastudio` | `app/build.gradle.kts:15` |
-| **Version** | `1.0.0` (`versionCode = 1`) | `app/build.gradle.kts:18-19` |
+| **Version** | `1.0.1` (`versionCode = 2`) | `app/build.gradle.kts:18-19` |
 | **SDK Levels** | `minSdk = 26`, `targetSdk = 36`, `compileSdk = 36.1` | `app/build.gradle.kts:11,16-17` |
 | **Build Toolchain** | AGP `9.1.1`, Kotlin `2.4.21`, ABI `arm64-v8a` | `gradle/libs.versions.toml:2,11`; `app/build.gradle.kts:46` |
 | **Release Minification** | `isMinifyEnabled = false` | `app/build.gradle.kts:81` |
