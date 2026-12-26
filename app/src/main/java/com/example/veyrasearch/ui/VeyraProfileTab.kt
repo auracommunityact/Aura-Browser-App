@@ -32,7 +32,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.CreditCard
@@ -195,7 +194,6 @@ fun VeyraProfileTab(
     var showFeedSheet by rememberSaveable { mutableStateOf(false) }
     var showClearCacheDialog by rememberSaveable { mutableStateOf(false) }
     var showClearHistoryDialog by rememberSaveable { mutableStateOf(false) }
-    var showLogoutDialog by rememberSaveable { mutableStateOf(false) }
 
     // Zero-permission Android System Photo Picker
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -424,16 +422,6 @@ fun VeyraProfileTab(
                         onClick = { showClearHistoryDialog = true },
                         testTag = "my_profile_row_clear_history"
                     )
-                    if (isSignedIn) {
-                        MyProfileMenuRow(
-                            icon = Icons.AutoMirrored.Outlined.Logout,
-                            label = "Log Out",
-                            iconTint = palette.logoutIcon,
-                            palette = palette,
-                            onClick = { showLogoutDialog = true },
-                            testTag = "my_profile_row_logout"
-                        )
-                    }
                 }
             }
 
@@ -623,18 +611,6 @@ fun VeyraProfileTab(
             palette = palette,
             onConfirm = onClearHistory,
             onDismiss = { showClearHistoryDialog = false }
-        )
-    }
-
-    if (showLogoutDialog) {
-        ConfirmProfileActionDialog(
-            title = "Log Out",
-            message = "You will be signed out of your VEYRA account and session tokens will be cleared. Your local bookmarks, downloads, and browsing data will remain on this device.",
-            confirmLabel = "Log Out",
-            isDestructive = true,
-            palette = palette,
-            onConfirm = onSignOut,
-            onDismiss = { showLogoutDialog = false }
         )
     }
 }

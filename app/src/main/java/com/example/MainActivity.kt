@@ -1872,13 +1872,16 @@ private fun VeyraBrowserApp(
                                         onLogout = {
                                             adminViewModel.clearSession()
                                             authViewModel.logout {
-                                                navigateBackFromProfile()
+                                                if (returnToVeyraSearchProfileAfterAuth) {
+                                                    navigateBackFromProfile()
+                                                }
                                             }
                                         },
                                         onDeleteAccount = {
-                                            adminViewModel.clearSession()
-                                            authViewModel.deleteAccount {
-                                                navigateBackFromProfile()
+                                            com.example.links.VeyraAppLinks.openDeleteAccountPage(context) { url ->
+                                                viewModel.openUrl(url, inNewTab = true)
+                                            }.onFailure {
+                                                viewModel.showMessage("Unable to open the account deletion page.")
                                             }
                                         },
                                         onBack = navigateBackFromProfile,

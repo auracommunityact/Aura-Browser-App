@@ -297,15 +297,6 @@ fun AccountProfileScreen(
                     )
                 }
 
-                if (requiresRecentLogin) {
-                    Text(
-                        text = "Tip: Tap Log Out and sign back in to confirm your identity before deleting your account.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
-                }
-
                 Spacer(Modifier.height(12.dp))
             }
         }
@@ -344,10 +335,10 @@ fun AccountProfileScreen(
     if (showDeleteDialog) {
         AlertDialog(
             onDismissRequest = { showDeleteDialog = false },
-            title = { Text("Delete VEYRA Account?") },
+            title = { Text("Delete Account") },
             text = {
                 Text(
-                    "This permanently deletes your VEYRA authentication account. This action cannot be undone."
+                    "You will be redirected to the official VEYRA account deletion website, where you can verify your Google account and submit an account deletion request."
                 )
             },
             confirmButton = {
@@ -362,7 +353,7 @@ fun AccountProfileScreen(
                     ),
                     modifier = Modifier.testTag("profile_confirm_delete_button")
                 ) {
-                    Text("Delete")
+                    Text("Continue")
                 }
             },
             dismissButton = {
