@@ -4,13 +4,19 @@
 *A new vision of the digital world.*
 
 Published by **Aura Community ACT**  
-Package ID: `com.veyra.aurastudio` • Version: `1.0.0` • Platform: Android (API 24+)
+Package ID: `com.veyra.aurastudio` • Version: `1.0.1` (Build 2) • Platform: Android (API 26+)
 
 ---
 
 ## Overview
 
 **VEYRA Browser** is a modern, privacy-conscious, dark-first Android web browser powered by **Mozilla GeckoView**, **Kotlin**, and **Jetpack Compose**. Every webpage is rendered directly through Mozilla's native Gecko engine (`GeckoRuntime`, `GeckoSession`, `GeckoView`), providing full modern web compatibility, reliable authentication and popup sessions, and local-first privacy controls.
+
+## Documentation
+
+- **[Product Documentation](DOCUMENTATION.md)** — Complete user-facing feature reference, navigation map, settings guide, and implementation status.
+- **[Privacy Policy](PRIVACY_POLICY.md)** — Data collection, local storage, third-party services, permissions, and account deletion disclosures (draft pending publisher/legal review).
+- **[Terms of Service](TERMS_OF_SERVICE.md)** — Usage rules, AI disclaimers, Premium subscription terms, and legal notices (draft pending publisher/legal review).
 
 ## Key Features
 
