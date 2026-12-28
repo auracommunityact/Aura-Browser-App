@@ -194,8 +194,8 @@
     <string name="ai_menu_ask_page">Ask AI Helper about this page</string>
     <string name="ai_download_center_title">AI Helper Download Center</string>
     <string name="ai_download_center_subtitle">Offline On-Device AI Installer</string>
-    <string name="ai_download_install_cta">DOWNLOAD &amp; INSTALL AI MODEL</string>
-    <string name="ai_download_open_assistant_cta">Open AI Helper</string>
+    <string name="ai_download_install_cta">DOWNLOAD &amp; INSTALL</string>
+    <string name="ai_download_open_assistant_cta">Open AI Assistant</string>
     <string name="ai_activity_idle">Ready</string>
     <string name="ai_activity_thinking">Thinking…</string>
     <string name="ai_activity_searching">Searching the web…</string>

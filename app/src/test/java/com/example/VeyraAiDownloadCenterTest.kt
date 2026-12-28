@@ -483,7 +483,7 @@ class VeyraAiDownloadCenterTest {
     }
 
     @Test
-    fun uiScreen_notInstalled_showsPrimaryInstallCtaAndModelInfo() {
+    fun uiScreen_notInstalled_showsOnlyDownloadAndStorageAndPrimaryCta() {
         var clickedInstall = false
         composeRule.setContent {
             VeyraBrowserTheme {
@@ -502,18 +502,29 @@ class VeyraAiDownloadCenterTest {
             }
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("AI Not Installed").assertIsDisplayed()
+        composeRule.onNodeWithText("Download & Storage").assertIsDisplayed()
+        composeRule.onNodeWithTag("ai_dc_bytes_summary").assertIsDisplayed()
+        composeRule.onNodeWithTag("ai_dc_overall_percent").assertIsDisplayed()
+        composeRule.onNodeWithTag("ai_dc_overall_progress").assertIsDisplayed()
+        composeRule.onNodeWithText("Total Download Size").assertIsDisplayed()
+        composeRule.onNodeWithText("Available Device Storage").assertIsDisplayed()
+        composeRule.onNodeWithText("Required Free Space (incl. GGUF assembly)").assertIsDisplayed()
+        composeRule.onNodeWithText("DOWNLOAD & INSTALL").assertIsDisplayed()
         composeRule.onNodeWithTag("ai_dc_primary_download_button").assertIsDisplayed().performClick()
         assertTrue(clickedInstall)
-        composeRule.onNodeWithTag("ai_dc_asset_part_00").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("ai_dc_asset_part_01").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("ai_dc_asset_mmproj").performScrollTo().assertIsDisplayed()
+
+        // Ensure removed branding, asset cards, and technical explanations do not appear
+        composeRule.onNodeWithText("AI Not Installed").assertDoesNotExist()
+        composeRule.onNodeWithText("Google Gemma 4 E2B Instruct").assertDoesNotExist()
+        composeRule.onNodeWithText("MODEL PACKAGE ASSETS (3)").assertDoesNotExist()
+        composeRule.onNodeWithTag("ai_dc_asset_part_00").assertDoesNotExist()
+        composeRule.onNodeWithTag("ai_dc_asset_part_01").assertDoesNotExist()
+        composeRule.onNodeWithTag("ai_dc_asset_mmproj").assertDoesNotExist()
     }
 
     @Test
-    fun uiScreen_aiReady_showsReadyBadgeOpenAssistantAndDeleteConfirmation() {
+    fun uiScreen_aiReady_showsCompletionAndOpenAssistantCta() {
         var openedAssistant = false
-        var deletedFiles = false
         val readyState = AiDownloadUiState(
             status = AiInstallStatus.AI_READY,
             totalDownloadBytes = VeyraAiReleaseCatalog.PRODUCTION_RELEASE_SPEC.totalDownloadBytes,
@@ -551,24 +562,21 @@ class VeyraAiDownloadCenterTest {
                     onResume = {},
                     onCancel = {},
                     onRetryFailed = {},
-                    onDeleteFiles = { deletedFiles = true },
+                    onDeleteFiles = {},
                     onOpenAiAssistant = { openedAssistant = true },
                     onBack = {}
                 )
             }
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("VEYRA AI READY").assertIsDisplayed()
+        composeRule.onNodeWithText("Download & Storage").assertIsDisplayed()
+        composeRule.onNodeWithText("Installation complete").assertIsDisplayed()
         composeRule.onNodeWithTag("ai_dc_open_assistant_button").assertIsDisplayed().performClick()
         assertTrue(openedAssistant)
-
-        composeRule.onNodeWithTag("ai_dc_delete_files_button").assertIsDisplayed().performClick()
-        composeRule.onNodeWithTag("ai_dc_confirm_delete_button").assertIsDisplayed().performClick()
-        assertTrue(deletedFiles)
     }
 
     @Test
-    fun uiScreen_insufficientStorage_showsWarningAndCheckStorageRetryCta() {
+    fun uiScreen_insufficientStorage_showsErrorAndCheckStorageRetryCta() {
         var retried = false
         val lowStorageState = AiDownloadUiState(
             status = AiInstallStatus.INSUFFICIENT_STORAGE,
@@ -602,7 +610,7 @@ class VeyraAiDownloadCenterTest {
             }
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Insufficient Storage").assertIsDisplayed()
+        composeRule.onNodeWithText("Not enough free storage available.").assertIsDisplayed()
         composeRule.onNodeWithTag("ai_dc_retry_button").assertIsDisplayed().performClick()
         composeRule.onNodeWithText("Check Storage & Retry").assertIsDisplayed()
         assertTrue(retried)
