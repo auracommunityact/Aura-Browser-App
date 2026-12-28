@@ -1,0 +1,93 @@
+{
+  "project_info": {
+    "project_number": "545743885694",
+    "firebase_url": "https://gen-lang-client-0843144820-default-rtdb.firebaseio.com",
+    "project_id": "gen-lang-client-0843144820",
+    "storage_bucket": "gen-lang-client-0843144820.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:545743885694:android:ca9f58d951251e59310f2f",
+        "android_client_info": {
+          "package_name": "com.auracommunityact.auradesktop"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "545743885694-tkq9gh4jfqifljkpv2hbvv55s77qcpuu.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.auracommunityact.auradesktop",
+            "certificate_hash": "5ab5edc32e75565a915de36cce272efba30620a7"
+          }
+        },
+        {
+          "client_id": "545743885694-pv84quj42b8f8ncqqqdu4727dk9e69fo.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCfTCHfxSLi1ogmOeAlCAcbTv7fgrrS11I"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "545743885694-pv84quj42b8f8ncqqqdu4727dk9e69fo.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:545743885694:android:bfb1173994cdeb36310f2f",
+        "android_client_info": {
+          "package_name": "com.veyra.aurastudio"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "545743885694-12a0jghgidsrikib574qnkj2b17e7buj.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.veyra.aurastudio",
+            "certificate_hash": "108d8daf73f89a8c5b502bf98911956ed3c0f291"
+          }
+        },
+        {
+          "client_id": "545743885694-9lm0bte49te6liq3ef20ttcdebm31m9u.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.veyra.aurastudio",
+            "certificate_hash": "ca0db4744f345c165b0fe97358be5d76712942aa"
+          }
+        },
+        {
+          "client_id": "545743885694-pv84quj42b8f8ncqqqdu4727dk9e69fo.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCfTCHfxSLi1ogmOeAlCAcbTv7fgrrS11I"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "545743885694-pv84quj42b8f8ncqqqdu4727dk9e69fo.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
