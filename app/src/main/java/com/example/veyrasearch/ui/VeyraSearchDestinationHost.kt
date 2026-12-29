@@ -146,9 +146,11 @@ fun VeyraSearchDestinationHost(
 
     LaunchedEffect(uiState.activeTab, signedInUser?.uid) {
         if (uiState.activeTab == VeyraSearchTab.PROFILE) {
-            veyraSearchViewModel.loadDeveloperPortal(force = true)
-            veyraSearchViewModel.loadAccountAndAdmin(force = true)
-            onEnsureAdminRoleChecked()
+            if (signedInUser != null) {
+                veyraSearchViewModel.loadDeveloperPortal(force = true)
+                veyraSearchViewModel.loadAccountAndAdmin(force = true)
+                onEnsureAdminRoleChecked()
+            }
         } else if (uiState.activeTab == VeyraSearchTab.HOME || uiState.activeTab == VeyraSearchTab.SEARCH) {
             veyraSearchViewModel.syncIndexIfNeeded(force = false)
             while (true) {

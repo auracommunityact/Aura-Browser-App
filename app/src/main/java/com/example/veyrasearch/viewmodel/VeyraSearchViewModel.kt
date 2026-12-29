@@ -50,7 +50,8 @@ class VeyraSearchViewModel(
     private val isOnlineCheck: () -> Boolean = { true },
     private val developerGatewayClient: DeveloperGatewayClient? = null,
     private val idTokenProvider: (suspend () -> String?)? = null,
-    private val accountAdminClient: AccountAdminClient? = null
+    private val accountAdminClient: AccountAdminClient? = null,
+    private val freshIdTokenProvider: (suspend (Boolean) -> String?)? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -1710,8 +1711,14 @@ class VeyraSearchViewModel(
         }
     }
 
-    private suspend fun resolveIdToken(): String? {
-        return runCatching { idTokenProvider?.invoke() }.getOrNull()?.takeIf { it.isNotBlank() }
+    private suspend fun resolveIdToken(forceRefresh: Boolean = false): String? {
+        val provider = freshIdTokenProvider
+        val raw = if (provider != null) {
+            runCatching { provider.invoke(forceRefresh) }.getOrNull()
+        } else {
+            runCatching { idTokenProvider?.invoke() }.getOrNull()
+        }
+        return raw?.takeIf { it.isNotBlank() }
     }
 
     private suspend fun refreshDeveloperUsageSilently(token: String) {
@@ -1760,19 +1767,28 @@ class VeyraSearchViewModel(
             _uiState.update {
                 it.copy(accountAdmin = it.accountAdmin.copy(isLoading = true, errorMessage = null))
             }
-            when (val accRes = client.getMyAccount(token)) {
+            var activeToken = token
+            var accRes = client.getMyAccount(activeToken)
+            if (accRes is DeveloperGatewayResult.Failure && accRes.httpCode == 401) {
+                val refreshedToken = resolveIdToken(forceRefresh = true)
+                if (!refreshedToken.isNullOrBlank()) {
+                    activeToken = refreshedToken
+                    accRes = client.getMyAccount(activeToken)
+                }
+            }
+            when (val finalRes = accRes) {
                 is DeveloperGatewayResult.Success -> {
-                    val account = accRes.data
-                    val devAccount = when (val devRes = client.getDeveloperAccount(token)) {
+                    val account = finalRes.data
+                    val devAccount = when (val devRes = client.getDeveloperAccount(activeToken)) {
                         is DeveloperGatewayResult.Success -> devRes.data
                         else -> null
                     }
-                    val services = when (val svcRes = client.listServices(token)) {
+                    val services = when (val svcRes = client.listServices(activeToken)) {
                         is DeveloperGatewayResult.Success -> svcRes.data.ifEmpty { AccountAdminUiState.defaultRegisteredServices() }
                         else -> AccountAdminUiState.defaultRegisteredServices()
                     }
                     val metrics = if (account.canAccessAdmin) {
-                        when (val dashRes = client.getAdminDashboard(token)) {
+                        when (val dashRes = client.getAdminDashboard(activeToken)) {
                             is DeveloperGatewayResult.Success -> dashRes.data
                             else -> null
                         }
@@ -1797,12 +1813,17 @@ class VeyraSearchViewModel(
                     }
                 }
                 is DeveloperGatewayResult.Failure -> {
+                    val uiError = when (finalRes.httpCode) {
+                        404 -> null
+                        401 -> "Account profile sync failed after sign-in. Your account session is still active."
+                        else -> finalRes.message
+                    }
                     _uiState.update {
                         it.copy(
                             accountAdmin = it.accountAdmin.copy(
                                 isLoading = false,
                                 hasLoadedAccount = true,
-                                errorMessage = if (accRes.httpCode == 404) null else accRes.message
+                                errorMessage = uiError
                             )
                         )
                     }

@@ -318,3 +318,44 @@ test("ADMIN_EMAILS grants ADMIN only when email_verified is true and never downg
   ).json();
   assert.equal(superMe.account.role, "SUPER_ADMIN");
 });
+
+test("null verifier result returns 401 Invalid or expired authentication token", async () => {
+  const db = createFakeDb();
+  const deps = {
+    getDb: () => db,
+    verifyFirebaseIdToken: async () => null,
+    sha256Hex: async (v) => crypto.createHash("sha256").update(String(v)).digest("hex"),
+  };
+  const res = await handleGetMyAccount(authedRequest("https://x/v1/account/me", "tok_expired"), {}, deps);
+  const body = await res.json();
+  assert.equal(res.status, 401);
+  assert.equal(body.error, "Invalid or expired authentication token.");
+});
+
+test("Request-based verifyFirebaseIdToken works through worker adapter", async () => {
+  const db = createFakeDb();
+  const requestBasedVerifier = async (request) => {
+    const auth = request.headers.get("Authorization") || "";
+    if (auth !== "Bearer tok_valid_req") return null;
+    return { uid: "uid_req_1", email: "user@example.com", emailVerified: true };
+  };
+  const deps = {
+    getDb: () => db,
+    verifyFirebaseIdToken: async (tokenOrRequest, runtimeEnv) => {
+      const authRequest =
+        tokenOrRequest instanceof Request
+          ? tokenOrRequest
+          : new Request("https://internal.veyra.invalid/verify", {
+              headers: { Authorization: `Bearer ${String(tokenOrRequest || "").trim()}` },
+            });
+      return await requestBasedVerifier(authRequest, runtimeEnv);
+    },
+    sha256Hex: async (v) => crypto.createHash("sha256").update(String(v)).digest("hex"),
+  };
+
+  const res = await handleGetMyAccount(authedRequest("https://x/v1/account/me", "tok_valid_req"), {}, deps);
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.account.uid, "uid_req_1");
+});
+

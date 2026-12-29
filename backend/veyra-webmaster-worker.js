@@ -732,10 +732,16 @@ export function parseSitemapXml(xmlText, rootDomain) {
 
 export async function verifyFirebaseIdToken(request, env) {
   const authHeader = request.headers.get("Authorization") || "";
-  if (!authHeader.startsWith("Bearer ")) return null;
+  if (!authHeader.startsWith("Bearer ")) {
+    console.warn("[firebase-jwt] reason=missing_bearer");
+    return null;
+  }
   const token = authHeader.slice(7).trim();
   const parts = token.split(".");
-  if (parts.length !== 3) return null;
+  if (parts.length !== 3) {
+    console.warn("[firebase-jwt] reason=malformed_jwt");
+    return null;
+  }
 
   try {
     const header = JSON.parse(new TextDecoder().decode(base64UrlToUint8Array(parts[0])));
@@ -744,12 +750,30 @@ export async function verifyFirebaseIdToken(request, env) {
 
     const projectId = (env.FIREBASE_PROJECT_ID || DEFAULT_PROJECT_ID).trim();
     const nowSec = Math.floor(Date.now() / 1000);
-    if (header.alg !== "RS256" || !header.kid) return null;
-    if (payload.aud !== projectId) return null;
-    if (payload.iss !== `https://securetoken.google.com/${projectId}`) return null;
-    if (typeof payload.sub !== "string" || payload.sub.length === 0) return null;
-    if (typeof payload.exp !== "number" || payload.exp <= nowSec) return null;
-    if (typeof payload.iat !== "number" || payload.iat > nowSec + 300) return null;
+    if (header.alg !== "RS256" || !header.kid) {
+      console.warn("[firebase-jwt] reason=bad_alg_or_kid");
+      return null;
+    }
+    if (payload.aud !== projectId) {
+      console.warn("[firebase-jwt] reason=aud_mismatch");
+      return null;
+    }
+    if (payload.iss !== `https://securetoken.google.com/${projectId}`) {
+      console.warn("[firebase-jwt] reason=iss_mismatch");
+      return null;
+    }
+    if (typeof payload.sub !== "string" || payload.sub.length === 0) {
+      console.warn("[firebase-jwt] reason=missing_sub");
+      return null;
+    }
+    if (typeof payload.exp !== "number" || payload.exp <= nowSec) {
+      console.warn("[firebase-jwt] reason=expired");
+      return null;
+    }
+    if (typeof payload.iat !== "number" || payload.iat > nowSec + 300) {
+      console.warn("[firebase-jwt] reason=iat_future");
+      return null;
+    }
 
     let jwks = env.SUBSCRIPTIONS_KV
       ? await env.SUBSCRIPTIONS_KV.get("cache:firebase_jwks_v1", "json")
@@ -757,7 +781,10 @@ export async function verifyFirebaseIdToken(request, env) {
     let jwk = jwks?.keys?.find((k) => k.kid === header.kid);
     if (!jwk) {
       const res = await fetch(FIREBASE_JWKS_URL);
-      if (!res.ok) return null;
+      if (!res.ok) {
+        console.warn(`[firebase-jwt] reason=jwks_fetch_failed http=${res.status}`);
+        return null;
+      }
       jwks = await res.json();
       if (env.SUBSCRIPTIONS_KV) {
         await env.SUBSCRIPTIONS_KV.put("cache:firebase_jwks_v1", JSON.stringify(jwks), {
@@ -766,7 +793,10 @@ export async function verifyFirebaseIdToken(request, env) {
       }
       jwk = jwks?.keys?.find((k) => k.kid === header.kid);
     }
-    if (!jwk) return null;
+    if (!jwk) {
+      console.warn("[firebase-jwt] reason=jwks_kid_missing");
+      return null;
+    }
 
     const cryptoKey = await crypto.subtle.importKey(
       "jwk",
@@ -777,14 +807,18 @@ export async function verifyFirebaseIdToken(request, env) {
     );
     const signedData = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
     const valid = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", cryptoKey, signatureBytes, signedData);
-    if (!valid) return null;
+    if (!valid) {
+      console.warn("[firebase-jwt] reason=bad_sig");
+      return null;
+    }
 
     return {
       uid: payload.sub,
       email: typeof payload.email === "string" ? payload.email : null,
       emailVerified: Boolean(payload.email_verified),
     };
-  } catch {
+  } catch (err) {
+    console.warn(`[firebase-jwt] reason=parse_error error=${err?.name || "Error"}`);
     return null;
   }
 }
@@ -3548,7 +3582,15 @@ export default {
       // ==================== VEYRA Account, Developer Account & Admin RBAC Routes ====================
       const accountDeps = {
         getDb: (runtimeEnv) => createFirestoreRestClient(runtimeEnv),
-        verifyFirebaseIdToken,
+        verifyFirebaseIdToken: async (tokenOrRequest, runtimeEnv) => {
+          const authRequest =
+            tokenOrRequest instanceof Request
+              ? tokenOrRequest
+              : new Request("https://internal.veyra.invalid/verify", {
+                  headers: { Authorization: `Bearer ${String(tokenOrRequest || "").trim()}` },
+                });
+          return await verifyFirebaseIdToken(authRequest, runtimeEnv);
+        },
         sha256Hex,
       };
       if (method === "GET" && path === "/v1/account/me") {

@@ -550,6 +550,11 @@ private fun VeyraBrowserApp(
                         runCatching {
                             FirebaseAuth.getInstance().currentUser?.getIdToken(false)?.await()?.token
                         }.getOrNull()
+                    },
+                    freshIdTokenProvider = { forceRefresh ->
+                        runCatching {
+                            FirebaseAuth.getInstance().currentUser?.getIdToken(forceRefresh)?.await()?.token
+                        }.getOrNull()
                     }
                 )
             }

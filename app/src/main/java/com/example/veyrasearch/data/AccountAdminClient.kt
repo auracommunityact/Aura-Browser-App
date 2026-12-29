@@ -291,6 +291,12 @@ class AccountAdminClient(
                 }
                 if (!response.isSuccessful) {
                     val serverMsg = json.optString("error").takeIf { it.isNotBlank() }
+                    val serverCode = json.optString("code").takeIf { it.isNotBlank() }
+                    val path = request.url.encodedPath
+                    android.util.Log.w(
+                        "VeyraAccountApi",
+                        "endpoint=$path http=${response.code} code=${serverCode ?: "none"}"
+                    )
                     val fallback = when (response.code) {
                         401 -> "Session expired. Please sign in again."
                         403 -> "Access denied. Server permissions are required."
@@ -300,12 +306,16 @@ class AccountAdminClient(
                     return@withContext DeveloperGatewayResult.Failure(
                         httpCode = response.code,
                         message = serverMsg ?: fallback,
-                        errorCode = json.optString("code").takeIf { it.isNotBlank() }
+                        errorCode = serverCode
                     )
                 }
                 DeveloperGatewayResult.Success(parser(json))
             }
         } catch (e: Exception) {
+            android.util.Log.w(
+                "VeyraAccountApi",
+                "endpoint=${request.url.encodedPath} errorClass=${e.javaClass.simpleName}"
+            )
             DeveloperGatewayResult.Failure(
                 httpCode = -1,
                 message = e.message?.take(120) ?: "Unable to connect to VEYRA account service."

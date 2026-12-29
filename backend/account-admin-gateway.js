@@ -233,18 +233,31 @@ async function writeAuditLog(db, { actor, action, targetAccount, result, detail 
 }
 
 async function authenticateAndResolveAccount(request, env, deps) {
+  let reqPath = "/unknown";
+  try {
+    reqPath = new URL(request.url).pathname;
+  } catch {
+    reqPath = "/unknown";
+  }
   const idToken = extractBearerToken(request);
   if (!idToken) {
+    console.warn(`[account-admin-auth] path=${reqPath} reason=missing_bearer_token`);
     return { error: jsonResponse({ ok: false, error: "Authentication required." }, 401) };
   }
   let claims;
   try {
     claims = await deps.verifyFirebaseIdToken(idToken, env);
-  } catch {
+  } catch (err) {
+    console.warn(`[account-admin-auth] path=${reqPath} reason=verifier_threw error=${err?.name || "Error"}`);
+    return { error: jsonResponse({ ok: false, error: "Invalid or expired authentication token." }, 401) };
+  }
+  if (!claims) {
+    console.warn(`[account-admin-auth] path=${reqPath} reason=verifier_returned_null`);
     return { error: jsonResponse({ ok: false, error: "Invalid or expired authentication token." }, 401) };
   }
   const uid = sanitizeText(claims?.user_id || claims?.sub || claims?.uid || "", 128);
   if (!uid) {
+    console.warn(`[account-admin-auth] path=${reqPath} reason=missing_uid`);
     return { error: jsonResponse({ ok: false, error: "Authenticated user identifier missing." }, 401) };
   }
 
