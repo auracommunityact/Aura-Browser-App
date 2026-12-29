@@ -102,6 +102,9 @@ jobs:
               printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n ' | base64 -d > "$TMP_GS" || true
             fi
             if is_valid_google_services "$TMP_GS"; then
+              if [ -f "app/google-services.json" ] && ! cmp -s "$TMP_GS" "app/google-services.json"; then
+                echo "::warning::GitHub Secret GOOGLE_SERVICES_JSON_BASE64 differs from repository app/google-services.json. Secret will overwrite repo file — verify SHA-1 OAuth entries below match Play App Signing."
+              fi
               cp "$TMP_GS" app/google-services.json
               echo "Restored app/google-services.json for ${EXPECTED_PKG} from GitHub Secret."
             else
@@ -116,6 +119,25 @@ jobs:
             echo "::error::Valid app/google-services.json for '${EXPECTED_PKG}' (with Web OAuth client_type 3) is missing (repo file has: ${REPO_PKGS:-file missing}). Update GitHub Secret GOOGLE_SERVICES_JSON_BASE64 with the google-services.json for '${EXPECTED_PKG}' (raw JSON or Base64)."
             exit 1
           fi
+          python3 - "$EXPECTED_PKG" <<'PY'
+          import json, sys
+          pkg = sys.argv[1]
+          data = json.load(open("app/google-services.json", "r", encoding="utf-8"))
+          pi = data.get("project_info", {})
+          print(f"Firebase project_id={pi.get('project_id')} project_number={pi.get('project_number')}")
+          for c in data.get("client", []):
+              cp = c.get("client_info", {}).get("android_client_info", {}).get("package_name")
+              if cp == pkg:
+                  print(f"Matched client pkg={cp} mobilesdk_app_id={c.get('client_info', {}).get('mobilesdk_app_id')}")
+                  for o in c.get("oauth_client", []):
+                      ct = o.get("client_type")
+                      cid = o.get("client_id", "")
+                      hint = f"{cid[:10]}...{cid[-30:]}" if len(cid) > 45 else cid
+                      if ct == 1:
+                          print(f"  OAuth Android SHA-1={o.get('android_info', {}).get('certificate_hash')} id={hint}")
+                      elif ct == 3:
+                          print(f"  OAuth Web client_type=3 id={hint}")
+          PY
           echo "Verified app/google-services.json for ${EXPECTED_PKG} with OAuth client_type 3."
 
       - name: Prepare and verify production signing keystore

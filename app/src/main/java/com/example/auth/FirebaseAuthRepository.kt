@@ -1,6 +1,9 @@
 package com.example.auth
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
+import android.util.Base64
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
@@ -29,12 +32,14 @@ import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import com.google.firebase.auth.userProfileChangeRequest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 /**
  * Production Firebase Authentication + Jetpack Credential Manager repository for VEYRA Browser.
@@ -53,12 +58,13 @@ class FirebaseAuthRepository(
         private const val TAG = "VeyraAuthRepo"
         private const val RESET_EMAIL_GENERIC_MESSAGE =
             "If an account exists for that email address, password reset instructions have been sent."
+        private val PLAY_ERROR_CODE_REGEX = Regex("\\[(\\d{1,6})]")
     }
 
     private fun getFirebaseAuth(): FirebaseAuth? = try {
         Firebase.auth
     } catch (e: Throwable) {
-        Log.e(TAG, "FirebaseAuth unavailable: ${e.javaClass.simpleName}")
+        Log.e(TAG, "stage=firebase_init_failed errorClass=${e.javaClass.simpleName}")
         null
     }
 
@@ -84,41 +90,87 @@ class FirebaseAuthRepository(
 
     override suspend fun signInWithGoogle(activityContext: Context): AuthActionResult {
         if (!SearchManager.isNetworkAvailable(appContext)) {
+            Log.w(TAG, "stage=google_start aborted=offline")
             return AuthActionResult.Failure("You appear to be offline. Connect to the internet to continue with Google.")
         }
         val auth = getFirebaseAuth()
             ?: return AuthActionResult.Failure("Authentication service is not configured for this build.")
 
         val webClientId = resolveWebClientId()
-            ?: return AuthActionResult.Failure(
-                "Google Sign-In is missing its Web Client ID configuration. Check Firebase setup."
-            )
+            ?: run {
+                Log.e(TAG, "stage=web_client_id_missing pkg=${appContext.packageName}")
+                return AuthActionResult.Failure(
+                    "Google Sign-In is missing its Web Client ID configuration. Check Firebase setup."
+                )
+            }
 
-        val credentialManager = CredentialManager.create(activityContext)
+        val resolvedContext = findActivity(activityContext) ?: activityContext
+        val isActivity = resolvedContext is Activity
+        val firebaseProjectId = runCatching { auth.app.options.projectId }.getOrNull().orEmpty()
+        Log.i(
+            TAG,
+            "stage=google_start pkg=${appContext.packageName} project=$firebaseProjectId " +
+                "isActivity=$isActivity webClientIdHint=${maskClientId(webClientId)} " +
+                "validWebClientIdFormat=${webClientId.endsWith(".apps.googleusercontent.com")}"
+        )
+
+        val credentialManager = CredentialManager.create(resolvedContext)
         val signInOption = GetSignInWithGoogleOption.Builder(webClientId).build()
         val request = GetCredentialRequest.Builder()
             .addCredentialOption(signInOption)
             .build()
 
         return try {
+            Log.i(TAG, "stage=credential_manager_request flow=explicit")
             val response = credentialManager.getCredential(
                 request = request,
-                context = activityContext
+                context = resolvedContext
             )
-            exchangeGoogleCredential(auth, response.credential)
+            exchangeGoogleCredential(auth, response.credential, webClientId, flow = "explicit")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: GetCredentialCancellationException) {
-            Log.w(TAG, "Google sign-in cancelled by user")
-            AuthActionResult.Cancelled
+            val rawMessage = sanitizeDiagnosticMessage(e.errorMessage?.toString() ?: e.message)
+            val embeddedCode = extractPlayErrorCode(rawMessage)
+            val isRealPlayError = embeddedCode != null || isDeveloperOrConfigError(rawMessage)
+            Log.w(
+                TAG,
+                "stage=credential_cancelled flow=explicit type=${e.type} " +
+                    "errorCode=${embeddedCode ?: "none"} isRealError=$isRealPlayError msg=$rawMessage"
+            )
+            if (isRealPlayError) {
+                val codeSuffix = embeddedCode?.let { " [$it]" } ?: ""
+                AuthActionResult.Failure(
+                    "Google sign-in could not be completed$codeSuffix. Please try again."
+                )
+            } else {
+                AuthActionResult.Cancelled
+            }
         } catch (e: NoCredentialException) {
-            Log.w(TAG, "No Google credentials available: ${e.javaClass.simpleName}")
+            val rawMessage = sanitizeDiagnosticMessage(e.errorMessage?.toString() ?: e.message)
+            Log.w(TAG, "stage=no_credential flow=explicit type=${e.type} msg=$rawMessage")
             AuthActionResult.Failure("No Google account is available on this device. Add a Google account in Android Settings or sign in with email.")
         } catch (e: GetCredentialException) {
-            Log.e(TAG, "Credential Manager error: ${e.type}")
-            AuthActionResult.Failure("Google sign-in could not be completed. Please try again.")
+            val rawMessage = sanitizeDiagnosticMessage(e.errorMessage?.toString() ?: e.message)
+            val embeddedCode = extractPlayErrorCode(rawMessage)
+            val codeTag = embeddedCode?.let { " [$it]" }
+                ?: " (${e.type.substringAfterLast('.')})"
+            Log.e(
+                TAG,
+                "stage=credential_error flow=explicit class=${e.javaClass.simpleName} " +
+                    "type=${e.type} errorCode=${embeddedCode ?: "none"} " +
+                    "cause=${e.cause?.javaClass?.simpleName ?: "none"} msg=$rawMessage"
+            )
+            AuthActionResult.Failure("Google sign-in could not be completed$codeTag. Please try again.")
         } catch (e: GoogleIdTokenParsingException) {
-            Log.e(TAG, "Failed to parse Google ID token credential")
+            Log.e(
+                TAG,
+                "stage=id_token_parse_error flow=explicit cause=${e.cause?.javaClass?.simpleName ?: "none"} " +
+                    "msg=${sanitizeDiagnosticMessage(e.message)}"
+            )
             AuthActionResult.Failure("Received an invalid Google sign-in response. Please try again.")
         } catch (e: Exception) {
+            logAuthException(stage = "firebase_sign_in", flow = "explicit", error = e)
             AuthActionResult.Failure(mapAuthException(e, isGoogleFlow = true))
         }
     }
@@ -132,8 +184,9 @@ class FirebaseAuthRepository(
             return AuthActionResult.Cancelled
         }
         val webClientId = resolveWebClientId() ?: return AuthActionResult.Cancelled
+        val resolvedContext = findActivity(activityContext) ?: activityContext
 
-        val credentialManager = CredentialManager.create(activityContext)
+        val credentialManager = CredentialManager.create(resolvedContext)
         val googleIdOption = GetGoogleIdOption.Builder()
             .setFilterByAuthorizedAccounts(true)
             .setServerClientId(webClientId)
@@ -145,34 +198,65 @@ class FirebaseAuthRepository(
             .build()
 
         return try {
+            Log.i(TAG, "stage=credential_manager_request flow=silent isActivity=${resolvedContext is Activity}")
             val response = credentialManager.getCredential(
                 request = request,
-                context = activityContext
+                context = resolvedContext
             )
-            exchangeGoogleCredential(auth, response.credential)
-        } catch (_: GetCredentialCancellationException) {
+            exchangeGoogleCredential(auth, response.credential, webClientId, flow = "silent")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: GetCredentialCancellationException) {
+            Log.d(TAG, "stage=credential_cancelled flow=silent msg=${sanitizeDiagnosticMessage(e.errorMessage?.toString() ?: e.message)}")
             AuthActionResult.Cancelled
         } catch (_: NoCredentialException) {
             AuthActionResult.Cancelled
-        } catch (_: Exception) {
+        } catch (e: GetCredentialException) {
+            Log.w(
+                TAG,
+                "stage=credential_error flow=silent class=${e.javaClass.simpleName} " +
+                    "type=${e.type} msg=${sanitizeDiagnosticMessage(e.errorMessage?.toString() ?: e.message)}"
+            )
+            AuthActionResult.Cancelled
+        } catch (e: Exception) {
+            logAuthException(stage = "firebase_sign_in", flow = "silent", error = e)
             AuthActionResult.Cancelled
         }
     }
 
     private suspend fun exchangeGoogleCredential(
         auth: FirebaseAuth,
-        credential: androidx.credentials.Credential
+        credential: androidx.credentials.Credential,
+        expectedWebClientId: String,
+        flow: String
     ): AuthActionResult {
+        Log.i(
+            TAG,
+            "stage=credential_received flow=$flow class=${credential.javaClass.simpleName} type=${credential.type}"
+        )
         if (credential is CustomCredential &&
             credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
         ) {
             val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
-            val firebaseCredential = GoogleAuthProvider.getCredential(googleIdTokenCredential.idToken, null)
+            val idToken = googleIdTokenCredential.idToken
+            if (idToken.isBlank()) {
+                Log.e(TAG, "stage=id_token_empty flow=$flow")
+                return AuthActionResult.Failure("Received an empty Google sign-in token. Please try again.")
+            }
+            logSafeJwtDiagnostics(idToken = idToken, expectedWebClientId = expectedWebClientId, flow = flow)
+
+            val firebaseCredential = GoogleAuthProvider.getCredential(idToken, null)
+            Log.i(TAG, "stage=firebase_sign_in_start flow=$flow provider=${firebaseCredential.provider}")
             val authResult = auth.signInWithCredential(firebaseCredential).await()
             val user = authResult.user?.toAuthUserProfile()
-                ?: return AuthActionResult.Failure("Google sign-in succeeded but no user profile was returned.")
+                ?: run {
+                    Log.e(TAG, "stage=firebase_sign_in_null_user flow=$flow")
+                    return AuthActionResult.Failure("Google sign-in succeeded but no user profile was returned.")
+                }
+            Log.i(TAG, "stage=firebase_sign_in_success flow=$flow provider=${user.provider} verified=${user.isEmailVerified}")
             return AuthActionResult.Success(user = user, message = "Signed in as ${user.displayName.ifBlank { user.email }}")
         }
+        Log.e(TAG, "stage=credential_unsupported flow=$flow type=${credential.type}")
         return AuthActionResult.Failure("Unsupported credential type returned during Google sign-in.")
     }
 
@@ -345,7 +429,7 @@ class FirebaseAuthRepository(
             is FirebaseAuthUserCollisionException -> "An account with this email already exists. Try logging in instead."
             is FirebaseAuthInvalidCredentialsException -> {
                 if (isGoogleFlow) {
-                    "Google authentication credentials could not be verified. Please try again."
+                    "Google authentication credentials could not be verified (${error.errorCode}). Please try again."
                 } else {
                     "Incorrect email or password. Please check your details and try again."
                 }
@@ -372,6 +456,94 @@ class FirebaseAuthRepository(
             }
             else -> "Unable to complete authentication right now. Please try again."
         }
+    }
+
+    private fun findActivity(context: Context): Activity? {
+        var current: Context? = context
+        var depth = 0
+        while (current is ContextWrapper && depth < 12) {
+            if (current is Activity) return current
+            val base = current.baseContext
+            if (base === current) break
+            current = base
+            depth++
+        }
+        return current as? Activity
+    }
+
+    private fun maskClientId(clientId: String): String {
+        val clean = clientId.trim()
+        return if (clean.length > 26) {
+            "${clean.take(10)}...${clean.takeLast(14)}"
+        } else {
+            clean
+        }
+    }
+
+    private fun extractPlayErrorCode(message: String): String? {
+        return PLAY_ERROR_CODE_REGEX.find(message)?.groupValues?.getOrNull(1)
+    }
+
+    private fun isDeveloperOrConfigError(message: String): Boolean {
+        val lower = message.lowercase()
+        return lower.contains("developer") ||
+            lower.contains("reauth") ||
+            lower.contains("mismatch") ||
+            lower.contains("unregistered") ||
+            lower.contains("not configured") ||
+            lower.contains("not set up") ||
+            lower.contains("invalid") ||
+            lower.contains("error")
+    }
+
+    private fun sanitizeDiagnosticMessage(raw: String?): String {
+        if (raw.isNullOrBlank()) return "none"
+        // Redact email addresses or JWT-like strings if a provider ever echoes one back
+        return raw
+            .replace(Regex("eyJ[A-Za-z0-9_\\-]+\\.[A-Za-z0-9_\\-]+\\.[A-Za-z0-9_\\-]*"), "[REDACTED_JWT]")
+            .replace(Regex("[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}"), "[REDACTED_EMAIL]")
+            .take(180)
+    }
+
+    private fun logSafeJwtDiagnostics(
+        idToken: String,
+        expectedWebClientId: String,
+        flow: String
+    ) {
+        val parts = idToken.split('.')
+        if (parts.size != 3) {
+            Log.w(TAG, "stage=id_token_extracted flow=$flow validSegments=false segmentCount=${parts.size} tokenLen=${idToken.length}")
+            return
+        }
+        runCatching {
+            val payloadBytes = Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+            val payload = JSONObject(String(payloadBytes, Charsets.UTF_8))
+            val iss = payload.optString("iss", "missing")
+            val aud = payload.optString("aud", "")
+            val azpPresent = payload.optString("azp", "").isNotBlank()
+            val expSeconds = payload.optLong("exp", 0L)
+            val nowSeconds = System.currentTimeMillis() / 1000L
+            val clockDelta = if (expSeconds > 0L) expSeconds - nowSeconds else Long.MIN_VALUE
+            Log.i(
+                TAG,
+                "stage=id_token_extracted flow=$flow validSegments=true tokenLen=${idToken.length} " +
+                    "iss=$iss audMatchesWebClientId=${aud == expectedWebClientId} " +
+                    "audHint=${if (aud.isNotBlank()) maskClientId(aud) else "missing"} " +
+                    "azpPresent=$azpPresent expRemainingSec=$clockDelta"
+            )
+        }.onFailure { err ->
+            Log.w(TAG, "stage=id_token_extracted flow=$flow validSegments=true payloadDecodeFailed=${err.javaClass.simpleName}")
+        }
+    }
+
+    private fun logAuthException(stage: String, flow: String, error: Exception) {
+        val code = (error as? FirebaseAuthException)?.errorCode ?: "none"
+        Log.e(
+            TAG,
+            "stage=$stage flow=$flow errorClass=${error.javaClass.simpleName} " +
+                "firebaseCode=$code cause=${error.cause?.javaClass?.simpleName ?: "none"} " +
+                "msg=${sanitizeDiagnosticMessage(error.message)}"
+        )
     }
 
     private fun FirebaseUser.toAuthUserProfile(): AuthUserProfile {
