@@ -3,6 +3,8 @@ package com.example.auth
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Base64
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
@@ -12,6 +14,7 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
+import com.example.BuildConfig
 import com.example.R
 import com.example.search.SearchManager
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
@@ -40,6 +43,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.security.MessageDigest
 
 /**
  * Production Firebase Authentication + Jetpack Credential Manager repository for VEYRA Browser.
@@ -59,7 +63,11 @@ class FirebaseAuthRepository(
         private const val RESET_EMAIL_GENERIC_MESSAGE =
             "If an account exists for that email address, password reset instructions have been sent."
         private val PLAY_ERROR_CODE_REGEX = Regex("\\[(\\d{1,6})]")
+        private const val MAX_UI_REASON_LEN = 80
     }
+
+    private val signingCertSha1: String by lazy { resolveSigningCertSha1() }
+    private val appVersionTag: String = "${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE})"
 
     private fun getFirebaseAuth(): FirebaseAuth? = try {
         Firebase.auth
@@ -109,7 +117,8 @@ class FirebaseAuthRepository(
         val firebaseProjectId = runCatching { auth.app.options.projectId }.getOrNull().orEmpty()
         Log.i(
             TAG,
-            "stage=google_start pkg=${appContext.packageName} project=$firebaseProjectId " +
+            "stage=google_start pkg=${appContext.packageName} ver=$appVersionTag " +
+                "certSha1=$signingCertSha1 project=$firebaseProjectId " +
                 "isActivity=$isActivity webClientIdHint=${maskClientId(webClientId)} " +
                 "validWebClientIdFormat=${webClientId.endsWith(".apps.googleusercontent.com")}"
         )
@@ -121,7 +130,7 @@ class FirebaseAuthRepository(
             .build()
 
         return try {
-            Log.i(TAG, "stage=credential_manager_request flow=explicit")
+            Log.i(TAG, "stage=credential_manager_request flow=explicit ver=$appVersionTag")
             val response = credentialManager.getCredential(
                 request = request,
                 context = resolvedContext
@@ -135,37 +144,46 @@ class FirebaseAuthRepository(
             val isRealPlayError = embeddedCode != null || isDeveloperOrConfigError(rawMessage)
             Log.w(
                 TAG,
-                "stage=credential_cancelled flow=explicit type=${e.type} " +
+                "stage=credential_cancelled flow=explicit ver=$appVersionTag " +
+                    "certSha1=$signingCertSha1 class=${e.javaClass.simpleName} type=${e.type} " +
                     "errorCode=${embeddedCode ?: "none"} isRealError=$isRealPlayError msg=$rawMessage"
             )
             if (isRealPlayError) {
                 val codeSuffix = embeddedCode?.let { " [$it]" } ?: ""
+                val reasonSuffix = formatCompactReason(rawMessage, embeddedCode)
                 AuthActionResult.Failure(
-                    "Google sign-in could not be completed$codeSuffix. Please try again."
+                    "Google sign-in could not be completed$codeSuffix$reasonSuffix. Please try again."
                 )
             } else {
                 AuthActionResult.Cancelled
             }
         } catch (e: NoCredentialException) {
             val rawMessage = sanitizeDiagnosticMessage(e.errorMessage?.toString() ?: e.message)
-            Log.w(TAG, "stage=no_credential flow=explicit type=${e.type} msg=$rawMessage")
+            Log.w(
+                TAG,
+                "stage=no_credential flow=explicit ver=$appVersionTag certSha1=$signingCertSha1 " +
+                    "class=${e.javaClass.simpleName} type=${e.type} msg=$rawMessage"
+            )
             AuthActionResult.Failure("No Google account is available on this device. Add a Google account in Android Settings or sign in with email.")
         } catch (e: GetCredentialException) {
             val rawMessage = sanitizeDiagnosticMessage(e.errorMessage?.toString() ?: e.message)
             val embeddedCode = extractPlayErrorCode(rawMessage)
             val codeTag = embeddedCode?.let { " [$it]" }
                 ?: " (${e.type.substringAfterLast('.')})"
+            val reasonSuffix = formatCompactReason(rawMessage, embeddedCode)
             Log.e(
                 TAG,
-                "stage=credential_error flow=explicit class=${e.javaClass.simpleName} " +
-                    "type=${e.type} errorCode=${embeddedCode ?: "none"} " +
+                "stage=credential_error flow=explicit ver=$appVersionTag certSha1=$signingCertSha1 " +
+                    "class=${e.javaClass.simpleName} type=${e.type} " +
+                    "errorCode=${embeddedCode ?: "none"} " +
                     "cause=${e.cause?.javaClass?.simpleName ?: "none"} msg=$rawMessage"
             )
-            AuthActionResult.Failure("Google sign-in could not be completed$codeTag. Please try again.")
+            AuthActionResult.Failure("Google sign-in could not be completed$codeTag$reasonSuffix. Please try again.")
         } catch (e: GoogleIdTokenParsingException) {
             Log.e(
                 TAG,
-                "stage=id_token_parse_error flow=explicit cause=${e.cause?.javaClass?.simpleName ?: "none"} " +
+                "stage=id_token_parse_error flow=explicit ver=$appVersionTag " +
+                    "class=${e.javaClass.simpleName} cause=${e.cause?.javaClass?.simpleName ?: "none"} " +
                     "msg=${sanitizeDiagnosticMessage(e.message)}"
             )
             AuthActionResult.Failure("Received an invalid Google sign-in response. Please try again.")
@@ -198,7 +216,11 @@ class FirebaseAuthRepository(
             .build()
 
         return try {
-            Log.i(TAG, "stage=credential_manager_request flow=silent isActivity=${resolvedContext is Activity}")
+            Log.i(
+                TAG,
+                "stage=credential_manager_request flow=silent ver=$appVersionTag " +
+                    "certSha1=$signingCertSha1 isActivity=${resolvedContext is Activity}"
+            )
             val response = credentialManager.getCredential(
                 request = request,
                 context = resolvedContext
@@ -207,15 +229,23 @@ class FirebaseAuthRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: GetCredentialCancellationException) {
-            Log.d(TAG, "stage=credential_cancelled flow=silent msg=${sanitizeDiagnosticMessage(e.errorMessage?.toString() ?: e.message)}")
+            val rawMessage = sanitizeDiagnosticMessage(e.errorMessage?.toString() ?: e.message)
+            Log.d(
+                TAG,
+                "stage=credential_cancelled flow=silent ver=$appVersionTag " +
+                    "class=${e.javaClass.simpleName} type=${e.type} " +
+                    "errorCode=${extractPlayErrorCode(rawMessage) ?: "none"} msg=$rawMessage"
+            )
             AuthActionResult.Cancelled
         } catch (_: NoCredentialException) {
             AuthActionResult.Cancelled
         } catch (e: GetCredentialException) {
+            val rawMessage = sanitizeDiagnosticMessage(e.errorMessage?.toString() ?: e.message)
             Log.w(
                 TAG,
-                "stage=credential_error flow=silent class=${e.javaClass.simpleName} " +
-                    "type=${e.type} msg=${sanitizeDiagnosticMessage(e.errorMessage?.toString() ?: e.message)}"
+                "stage=credential_error flow=silent ver=$appVersionTag certSha1=$signingCertSha1 " +
+                    "class=${e.javaClass.simpleName} type=${e.type} " +
+                    "errorCode=${extractPlayErrorCode(rawMessage) ?: "none"} msg=$rawMessage"
             )
             AuthActionResult.Cancelled
         } catch (e: Exception) {
@@ -496,6 +526,58 @@ class FirebaseAuthRepository(
             lower.contains("error")
     }
 
+    private fun formatCompactReason(sanitizedMessage: String, embeddedCode: String?): String {
+        if (sanitizedMessage.isBlank() || sanitizedMessage == "none") return ""
+        var cleaned = sanitizedMessage.trim()
+        if (!embeddedCode.isNullOrBlank()) {
+            cleaned = cleaned.replaceFirst(Regex("^\\[$embeddedCode]\\s*"), "")
+        }
+        cleaned = cleaned
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .trimEnd('.')
+        if (cleaned.isBlank()) return ""
+        val shortened = if (cleaned.length > MAX_UI_REASON_LEN) {
+            cleaned.take(MAX_UI_REASON_LEN).trimEnd() + "…"
+        } else {
+            cleaned
+        }
+        return ": $shortened"
+    }
+
+    private fun resolveSigningCertSha1(): String {
+        return runCatching {
+            val pm = appContext.packageManager
+            val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val info = pm.getPackageInfo(
+                    appContext.packageName,
+                    PackageManager.GET_SIGNING_CERTIFICATES
+                )
+                val signingInfo = info.signingInfo
+                when {
+                    signingInfo == null -> null
+                    signingInfo.hasMultipleSigners() -> signingInfo.apkContentsSigners
+                    else -> signingInfo.signingCertificateHistory
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(
+                    appContext.packageName,
+                    PackageManager.GET_SIGNATURES
+                ).signatures
+            }
+            if (signatures.isNullOrEmpty()) return@runCatching "unavailable"
+            val digest = MessageDigest.getInstance("SHA-1")
+            signatures.take(3).joinToString(",") { sig ->
+                digest.reset()
+                digest.digest(sig.toByteArray())
+                    .joinToString(":") { byte -> "%02X".format(byte) }
+            }
+        }.getOrElse { err ->
+            "unavailable:${err.javaClass.simpleName}"
+        }
+    }
+
     private fun sanitizeDiagnosticMessage(raw: String?): String {
         if (raw.isNullOrBlank()) return "none"
         // Redact email addresses or JWT-like strings if a provider ever echoes one back
@@ -540,7 +622,8 @@ class FirebaseAuthRepository(
         val code = (error as? FirebaseAuthException)?.errorCode ?: "none"
         Log.e(
             TAG,
-            "stage=$stage flow=$flow errorClass=${error.javaClass.simpleName} " +
+            "stage=$stage flow=$flow ver=$appVersionTag certSha1=$signingCertSha1 " +
+                "errorClass=${error.javaClass.simpleName} " +
                 "firebaseCode=$code cause=${error.cause?.javaClass?.simpleName ?: "none"} " +
                 "msg=${sanitizeDiagnosticMessage(error.message)}"
         )

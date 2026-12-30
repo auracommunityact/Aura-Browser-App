@@ -102,11 +102,44 @@ jobs:
               printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n ' | base64 -d > "$TMP_GS" || true
             fi
             if is_valid_google_services "$TMP_GS"; then
-              if [ -f "app/google-services.json" ] && ! cmp -s "$TMP_GS" "app/google-services.json"; then
-                echo "::warning::GitHub Secret GOOGLE_SERVICES_JSON_BASE64 differs from repository app/google-services.json. Secret will overwrite repo file — verify SHA-1 OAuth entries below match Play App Signing."
+              if is_valid_google_services "app/google-services.json"; then
+                if ! cmp -s "$TMP_GS" "app/google-services.json"; then
+                  SECRET_SHAS="$(python3 - "$TMP_GS" "$EXPECTED_PKG" <<'PY'
+          import json, sys
+          data = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+          pkg = sys.argv[2]
+          shas = sorted({
+              o.get("android_info", {}).get("certificate_hash", "").lower()
+              for c in data.get("client", [])
+              if c.get("client_info", {}).get("android_client_info", {}).get("package_name") == pkg
+              for o in c.get("oauth_client", [])
+              if o.get("client_type") == 1 and o.get("android_info", {}).get("certificate_hash")
+          })
+          print(",".join(shas) or "none")
+          PY
+                  )"
+                  REPO_SHAS="$(python3 - "app/google-services.json" "$EXPECTED_PKG" <<'PY'
+          import json, sys
+          data = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+          pkg = sys.argv[2]
+          shas = sorted({
+              o.get("android_info", {}).get("certificate_hash", "").lower()
+              for c in data.get("client", [])
+              if c.get("client_info", {}).get("android_client_info", {}).get("package_name") == pkg
+              for o in c.get("oauth_client", [])
+              if o.get("client_type") == 1 and o.get("android_info", {}).get("certificate_hash")
+          })
+          print(",".join(shas) or "none")
+          PY
+                  )"
+                  echo "::warning::GitHub Secret GOOGLE_SERVICES_JSON_BASE64 differs from valid committed app/google-services.json (repo SHA-1=[${REPO_SHAS}], secret SHA-1=[${SECRET_SHAS}]). Keeping committed app/google-services.json to prevent an outdated secret from overwriting it."
+                else
+                  echo "GitHub Secret GOOGLE_SERVICES_JSON_BASE64 matches committed app/google-services.json."
+                fi
+              else
+                cp "$TMP_GS" app/google-services.json
+                echo "Restored app/google-services.json for ${EXPECTED_PKG} from GitHub Secret (repository file was missing or invalid)."
               fi
-              cp "$TMP_GS" app/google-services.json
-              echo "Restored app/google-services.json for ${EXPECTED_PKG} from GitHub Secret."
             else
               FOUND_PKGS="$(grep -oE '"package_name"[[:space:]]*:[[:space:]]*"[^"]+"' "$TMP_GS" 2>/dev/null | tr '\n' ' ' || true)"
               echo "::warning::GitHub Secret GOOGLE_SERVICES_JSON_BASE64 does not match '${EXPECTED_PKG}' with OAuth client_type 3 (found: ${FOUND_PKGS:-none}). Keeping repository app/google-services.json if valid."
@@ -307,6 +340,8 @@ jobs:
             exit 1
           fi
           APK_SHA256="$(printf '%s\n' "$APK_VERIFY_OUT" | sed -nE 's/.*SHA-256 digest:[[:space:]]*([0-9a-fA-F:]+).*/\1/p' | head -n 1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+          APK_SHA1_RAW="$(printf '%s\n' "$APK_VERIFY_OUT" | sed -nE 's/.*SHA-1 digest:[[:space:]]*([0-9a-fA-F:]+).*/\1/p' | head -n 1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+          APK_SHA1="$(printf '%s' "$APK_SHA1_RAW" | sed 's/../&:/g; s/:$//')"
 
           echo "Verifying AAB archive structure and signature with jarsigner -verify -verbose -certs..."
           AAB_VERIFY_LOG="${{ runner.temp }}/aab-jarsigner-verify.txt"
@@ -481,9 +516,15 @@ jobs:
             exit 1
           fi
           AAB_SHA256="$(printf '%s\n' "$AAB_CERT_OUT" | awk '/SHA256:/ {gsub(/:/, "", $2); print toupper($2); exit}')"
+          AAB_SHA1_RAW="$(printf '%s\n' "$AAB_CERT_OUT" | awk '/SHA1:/ {gsub(/:/, "", $2); print toupper($2); exit}')"
+          AAB_SHA1="$(printf '%s' "$AAB_SHA1_RAW" | sed 's/../&:/g; s/:$//')"
 
           if [ -z "$APK_SHA256" ] || [ -z "$AAB_SHA256" ]; then
             echo "::error::Failed to extract SHA-256 certificate digest from APK or AAB."
+            exit 1
+          fi
+          if [ -z "$APK_SHA1_RAW" ] || [ -z "$AAB_SHA1_RAW" ]; then
+            echo "::error::Failed to extract SHA-1 certificate digest from APK or AAB."
             exit 1
           fi
           if [ -n "${DEBUG_SHA256:-}" ] && { [ "$APK_SHA256" = "$DEBUG_SHA256" ] || [ "$AAB_SHA256" = "$DEBUG_SHA256" ]; }; then
@@ -502,6 +543,10 @@ jobs:
             echo "::error::APK and AAB signing certificates do not match."
             exit 1
           fi
+          if [ "$APK_SHA1_RAW" != "$AAB_SHA1_RAW" ]; then
+            echo "::error::APK and AAB signing certificate SHA-1 fingerprints do not match."
+            exit 1
+          fi
 
           APK_SIZE="$(du -h "$APK_FILE" | cut -f1)"
           AAB_SIZE="$(du -h "$AAB_FILE" | cut -f1)"
@@ -513,7 +558,11 @@ jobs:
             echo "- **Application ID:** \`com.veyra.aurastudio\`"
             echo "- **APK:** \`${APK_FILE}\` (${APK_SIZE}) — **apksigner verified**"
             echo "- **AAB:** \`${AAB_FILE}\` (${AAB_SIZE}) — **jarsigner verified**"
+            echo "- **APK Signing Cert SHA-1:** \`${APK_SHA1}\`"
+            echo "- **AAB Signing Cert SHA-1:** \`${AAB_SHA1}\`"
             echo "- **Shared Release Cert SHA-256:** \`${APK_SHA256}\`"
+            echo ""
+            echo "> Note: Google Play re-signs Play-distributed builds with the **Play App Signing key**. Verify that the Play App Signing SHA-1 (and Internal App Sharing SHA-1, if used) matches an Android OAuth client in Firebase/Google Cloud."
             echo ""
             echo "**APK Certificate Summary:**"
             echo '```'
@@ -521,7 +570,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-          echo "Verified both APK and AAB match expected production certificate SHA-256."
+          echo "Verified APK SHA-1=${APK_SHA1} and AAB SHA-1=${AAB_SHA1} match expected production certificate."
 
       - name: Upload Signed Release APK and AAB Artifacts
         uses: actions/upload-artifact@v4

@@ -3,6 +3,7 @@ package com.example.auth
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -34,6 +35,7 @@ class AuthViewModel(
     val requiresRecentLoginForDelete: StateFlow<Boolean> = _requiresRecentLoginForDelete.asStateFlow()
 
     private var silentAttempted = false
+    private var silentSignInJob: Job? = null
 
     init {
         observeAuthChanges()
@@ -69,12 +71,16 @@ class AuthViewModel(
     }
 
     fun attemptSilentGoogleSignInIfNeeded(activityContext: Context) {
-        if (silentAttempted || repository.currentUser != null || _isBusy.value) return
+        if (silentAttempted || repository.currentUser != null || _isBusy.value || silentSignInJob?.isActive == true) return
         silentAttempted = true
-        viewModelScope.launch {
-            val result = repository.attemptSilentGoogleSignIn(activityContext)
-            if (result is AuthActionResult.Success && result.user != null) {
-                _sessionState.value = AuthSessionState.Authenticated(result.user)
+        silentSignInJob = viewModelScope.launch {
+            try {
+                val result = repository.attemptSilentGoogleSignIn(activityContext)
+                if (result is AuthActionResult.Success && result.user != null) {
+                    _sessionState.value = AuthSessionState.Authenticated(result.user)
+                }
+            } finally {
+                silentSignInJob = null
             }
         }
     }
@@ -85,6 +91,17 @@ class AuthViewModel(
         _formError.value = null
         viewModelScope.launch {
             try {
+                val inFlightSilent = silentSignInJob
+                if (inFlightSilent != null && inFlightSilent.isActive) {
+                    inFlightSilent.cancel()
+                    inFlightSilent.join()
+                    val alreadySignedIn = repository.currentUser
+                    if (alreadySignedIn != null) {
+                        _sessionState.value = AuthSessionState.Authenticated(alreadySignedIn)
+                        onAuthenticated()
+                        return@launch
+                    }
+                }
                 when (val result = repository.signInWithGoogle(activityContext)) {
                     is AuthActionResult.Success -> {
                         result.user?.let { _sessionState.value = AuthSessionState.Authenticated(it) }
