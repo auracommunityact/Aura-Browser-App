@@ -4,7 +4,7 @@
 *A new vision of the digital world.*
 
 Published by **Aura Community ACT**  
-Package ID: `com.veyra.aurastudio` • Version: `1.0.3` (Build 4) • Platform: Android (API 26+)
+Package ID: `com.veyra.aurastudio` • Version: `1.0.4` (Build 5) • Platform: Android (API 26+)
 
 ---
 
