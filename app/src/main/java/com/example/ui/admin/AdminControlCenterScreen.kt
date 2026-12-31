@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -56,6 +57,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.admin.AdminConfig
 import com.example.admin.AdminDashboardData
+import com.example.admin.AdminInvoiceSummary
 import com.example.admin.AdminNotificationDraftInput
 import com.example.admin.AdminSection
 import com.example.admin.AdminServiceStatus
@@ -151,6 +153,14 @@ fun AdminControlCenterScreen(
     onPublishNotification: (String) -> Unit,
     onUserSearchQueryChange: (String) -> Unit,
     onSearchUsers: (String) -> Unit,
+    onInvoiceSearchQueryChange: (String) -> Unit = {},
+    onSearchInvoices: () -> Unit = {},
+    onSelectInvoiceStatusFilter: (String) -> Unit = {},
+    onOpenInvoiceDetail: (String) -> Unit = {},
+    onDismissInvoiceDetail: () -> Unit = {},
+    onDownloadInvoicePdf: (AdminInvoiceSummary) -> Unit = {},
+    onDownloadRefundPdf: (invoiceId: String, invoiceNumber: String, refundId: String) -> Unit = { _, _, _ -> },
+    onResendInvoiceEmail: (AdminInvoiceSummary) -> Unit = {},
     onBack: () -> Unit
 ) {
     // Handle back cleanly between sub-sections before leaving Admin Control Center.
@@ -176,6 +186,7 @@ fun AdminControlCenterScreen(
         AdminSection.WEBMASTER -> "Webmaster Control"
         AdminSection.UPDATES -> "APK Updates"
         AdminSection.NOTIFICATIONS -> "Notifications"
+        AdminSection.INVOICES -> "Invoices & Billing"
         AdminSection.USERS -> "Users Directory"
         AdminSection.LOGS -> "Activity Logs"
     }
@@ -248,6 +259,18 @@ fun AdminControlCenterScreen(
                     onClearMessages = onClearMessages,
                     onSaveDraft = onSaveNotificationDraft,
                     onPublish = onPublishNotification
+                )
+                AdminSection.INVOICES -> AdminInvoicesScreen(
+                    uiState = uiState,
+                    onClearMessages = onClearMessages,
+                    onQueryChange = onInvoiceSearchQueryChange,
+                    onSearch = onSearchInvoices,
+                    onSelectStatusFilter = onSelectInvoiceStatusFilter,
+                    onOpenDetail = onOpenInvoiceDetail,
+                    onDismissDetail = onDismissInvoiceDetail,
+                    onDownloadPdf = onDownloadInvoicePdf,
+                    onDownloadRefundPdf = onDownloadRefundPdf,
+                    onResendEmail = onResendInvoiceEmail
                 )
                 AdminSection.USERS -> AdminUsersScreen(
                     uiState = uiState,
@@ -483,6 +506,13 @@ private fun AdminDashboardContent(
                 subtitle = "Draft & publish across 6 categories with audience targeting",
                 testTag = "admin_module_notifications",
                 onClick = { onSelectSection(AdminSection.NOTIFICATIONS) }
+            )
+            AdminModuleCard(
+                icon = Icons.Default.ReceiptLong,
+                title = "Invoices & Billing",
+                subtitle = "Search invoices, view refunds, download PDFs, resend receipt emails",
+                testTag = "admin_module_invoices",
+                onClick = { onSelectSection(AdminSection.INVOICES) }
             )
             AdminModuleCard(
                 icon = Icons.Default.Group,

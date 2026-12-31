@@ -57,7 +57,9 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.auth.AuthUserProfile
 import com.example.designsystem.VeyraTopBar
+import com.example.premium.InvoiceSummary
 import com.example.premium.PremiumEntitlementSnapshot
+import com.example.ui.premium.BillingInvoicesSection
 import com.example.ui.premium.VeyraPremiumEntryCard
 import com.example.ui.theme.VeyraErrorRed
 import com.example.ui.theme.VeyraSuccessGreen
@@ -74,7 +76,13 @@ fun AccountProfileScreen(
     premiumEntitlement: PremiumEntitlementSnapshot = PremiumEntitlementSnapshot(),
     onOpenPremium: () -> Unit = {},
     isSuperAdmin: Boolean = false,
-    onOpenAdminControlCenter: () -> Unit = {}
+    onOpenAdminControlCenter: () -> Unit = {},
+    invoices: List<InvoiceSummary> = emptyList(),
+    isLoadingInvoices: Boolean = false,
+    downloadingInvoiceId: String? = null,
+    invoiceErrorMessage: String? = null,
+    onRefreshInvoices: () -> Unit = {},
+    onDownloadInvoicePdf: (InvoiceSummary) -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
@@ -199,6 +207,16 @@ fun AccountProfileScreen(
                     entitlement = premiumEntitlement,
                     onClick = onOpenPremium,
                     testTagName = "profile_premium_entry_card"
+                )
+
+                // Customer Billing History / My Invoices
+                BillingInvoicesSection(
+                    invoices = invoices,
+                    isLoading = isLoadingInvoices,
+                    downloadingInvoiceId = downloadingInvoiceId,
+                    errorMessage = invoiceErrorMessage,
+                    onRefresh = onRefreshInvoices,
+                    onDownloadPdf = onDownloadInvoicePdf
                 )
 
                 // Super Admin Control Center entry — visible strictly when backend verifies SUPER_ADMIN role

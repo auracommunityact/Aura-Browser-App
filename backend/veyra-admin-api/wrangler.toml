@@ -36,6 +36,7 @@ service = "veyra-payments-api"
 # Required encrypted Worker secrets (NEVER commit values here):
 #   npx wrangler secret put ADMIN_SESSION_SECRET
 #   npx wrangler secret put WEBMASTER_ADMIN_SECRET
+#   npx wrangler secret put PAYMENTS_ADMIN_SECRET
 #
 # Optional encrypted Worker secrets:
 #   npx wrangler secret put GOOGLE_CLIENT_ID
@@ -43,3 +44,4 @@ service = "veyra-payments-api"
 #   npx wrangler secret put FCM_SERVICE_ACCOUNT_JSON
 #   npx wrangler secret put USERS_READ_TOKEN
 #   npx wrangler secret put USERS_API_BASE_URL
+

@@ -372,6 +372,108 @@ class VeyraPaymentsApiClient(
         }
     }
 
+    suspend fun fetchCustomerInvoices(
+        firebaseIdToken: String
+    ): PaymentsApiResult<List<InvoiceSummary>> = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url(buildEndpointUrl(PremiumBillingConfig.ENDPOINT_INVOICES))
+            .get()
+            .header("Authorization", "Bearer $firebaseIdToken")
+            .header("Accept", "application/json")
+            .build()
+
+        executeRequest(request, PremiumBillingConfig.ENDPOINT_INVOICES) { bodyText ->
+            val json = parseJsonOrNull(bodyText)
+                ?: return@executeRequest PaymentsApiResult.Success(emptyList())
+            val arr = json.optJSONArray("invoices") ?: JSONArray()
+            val list = mutableListOf<InvoiceSummary>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.firstNonBlankString("invoice_id") ?: continue
+                list.add(
+                    InvoiceSummary(
+                        invoiceId = id,
+                        invoiceNumber = obj.firstNonBlankString("invoice_number") ?: id,
+                        orderNumber = obj.firstNonBlankString("order_number") ?: id,
+                        productName = obj.firstNonBlankString("product_name") ?: "VEYRA Premium",
+                        durationLabel = obj.firstNonBlankString("duration_label"),
+                        amountSubunits = obj.optLong("amount_subunits", 0L),
+                        finalCostSubunits = obj.optLong("final_cost_subunits", 0L),
+                        totalRefundSubunits = obj.optLong("total_refund_subunits", 0L),
+                        currency = obj.firstNonBlankString("currency") ?: "INR",
+                        status = obj.firstNonBlankString("status") ?: "PENDING",
+                        razorpayPaymentId = obj.firstNonBlankString("razorpay_payment_id"),
+                        paymentSource = obj.firstNonBlankString("payment_source") ?: "Razorpay",
+                        orderDateEpochMs = obj.optLongOrNull("order_date", "created_at")
+                            ?.let { normalizeEpochMs(it) },
+                        emailDeliveryStatus = obj.firstNonBlankString("email_delivery_status")
+                            ?: "PENDING_EMAIL_CONFIG",
+                        refundCount = obj.optInt("refund_count", 0)
+                    )
+                )
+            }
+            PaymentsApiResult.Success(list)
+        }
+    }
+
+    suspend fun downloadCustomerInvoicePdf(
+        firebaseIdToken: String,
+        invoiceId: String
+    ): PaymentsApiResult<ByteArray> = downloadBinaryPdf(
+        endpoint = "${PremiumBillingConfig.ENDPOINT_INVOICES}/${invoiceId.trim()}/pdf",
+        firebaseIdToken = firebaseIdToken
+    )
+
+    suspend fun downloadCustomerRefundPdf(
+        firebaseIdToken: String,
+        invoiceId: String,
+        refundId: String
+    ): PaymentsApiResult<ByteArray> = downloadBinaryPdf(
+        endpoint = "${PremiumBillingConfig.ENDPOINT_INVOICES}/${invoiceId.trim()}/refunds/${refundId.trim()}/pdf",
+        firebaseIdToken = firebaseIdToken
+    )
+
+    private suspend fun downloadBinaryPdf(
+        endpoint: String,
+        firebaseIdToken: String
+    ): PaymentsApiResult<ByteArray> = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url(buildEndpointUrl(endpoint))
+            .get()
+            .header("Authorization", "Bearer $firebaseIdToken")
+            .header("Accept", "application/pdf")
+            .build()
+        try {
+            httpClient.newCall(request).execute().use { response ->
+                when (response.code) {
+                    in 200..299 -> {
+                        val bytes = response.body?.bytes()
+                            ?: return@use PaymentsApiResult.ServerError(502, "Empty PDF response.")
+                        PaymentsApiResult.Success(bytes)
+                    }
+                    401 -> PaymentsApiResult.Unauthorized(
+                        "Authentication expired. Please sign in with Google again."
+                    )
+                    403 -> PaymentsApiResult.ServerError(
+                        403,
+                        "You are not authorized to download this invoice."
+                    )
+                    404 -> PaymentsApiResult.EndpointNotImplemented(endpoint, 404)
+                    else -> PaymentsApiResult.ServerError(
+                        response.code,
+                        "Unable to download invoice PDF (HTTP ${response.code})."
+                    )
+                }
+            }
+        } catch (e: IOException) {
+            Log.w(TAG, "Network error downloading PDF $endpoint: ${e.javaClass.simpleName}")
+            PaymentsApiResult.NetworkError("Unable to download invoice PDF. Check your connection.")
+        } catch (e: Throwable) {
+            Log.e(TAG, "Unexpected PDF download error $endpoint: ${e.javaClass.simpleName}")
+            PaymentsApiResult.ServerError(500, "Unexpected error downloading invoice PDF.")
+        }
+    }
+
     private fun <T> executeRequest(
         request: Request,
         endpoint: String,

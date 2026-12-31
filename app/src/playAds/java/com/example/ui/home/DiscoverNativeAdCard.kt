@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
+import com.example.ads.NativeAdPayload
 import com.google.android.gms.ads.nativead.AdChoicesView
 import com.google.android.gms.ads.nativead.MediaView
 import com.google.android.gms.ads.nativead.NativeAd
@@ -170,15 +171,11 @@ fun DiscoverNativeAdLoadingCard(
 
 /**
  * Official Google AdMob [NativeAdView] card styled to match VEYRA's Discover editorial feed.
- *
- * Registers every native ad asset directly with [NativeAdView] (headline, body, media,
- * icon, advertiser, call-to-action, and AdChoices overlay) and displays a clearly visible
- * "Ad" / "Sponsored" label. No manual click or impression simulation is performed.
  */
 @Composable
 fun DiscoverNativeAdCard(
     slotKey: String,
-    nativeAd: NativeAd,
+    nativeAd: NativeAdPayload,
     modifier: Modifier = Modifier
 ) {
     val colorScheme = MaterialTheme.colorScheme
@@ -216,10 +213,6 @@ fun DiscoverNativeAdCard(
     }
 }
 
-/**
- * Simple 16:9 aspect-ratio container ensuring Google Mobile Ads [MediaView]
- * matches VEYRA's Discover image framing and satisfies video min-dimension policies.
- */
 private class AspectRatioMediaContainer(
     context: Context,
     private val ratioWidth: Float = 16f,
@@ -311,7 +304,6 @@ private class NativeAdViewHolder(
         if (boundNativeAd === nativeAd) return
         boundNativeAd = nativeAd
 
-        // Register official NativeAdView asset references
         rootView.mediaView = mediaView
         rootView.headlineView = headlineView
         rootView.bodyView = bodyView
@@ -320,7 +312,6 @@ private class NativeAdViewHolder(
         rootView.callToActionView = callToActionButton
         rootView.adChoicesView = adChoicesView
 
-        // Media asset (hide container cleanly if creative supplies no media)
         val hasMedia = nativeAd.mediaContent != null &&
             (nativeAd.mediaContent?.hasVideoContent() == true || !nativeAd.images.isNullOrEmpty() || nativeAd.mediaContent?.aspectRatio != 0f)
         if (hasMedia) {
@@ -330,11 +321,9 @@ private class NativeAdViewHolder(
             mediaContainer.visibility = View.GONE
         }
 
-        // Headline
         headlineView.text = nativeAd.headline.orEmpty()
         headlineView.visibility = if (nativeAd.headline.isNullOrBlank()) View.GONE else View.VISIBLE
 
-        // Short description / body
         val body = nativeAd.body
         if (!body.isNullOrBlank()) {
             bodyView.text = body
@@ -343,7 +332,6 @@ private class NativeAdViewHolder(
             bodyView.visibility = View.GONE
         }
 
-        // Advertiser / app icon
         val icon = nativeAd.icon?.drawable
         if (icon != null) {
             iconView.setImageDrawable(icon)
@@ -353,7 +341,6 @@ private class NativeAdViewHolder(
             iconView.visibility = View.GONE
         }
 
-        // Advertiser label (always keep explicit "Sponsored" visible alongside)
         val advertiser = nativeAd.advertiser?.takeIf { it.isNotBlank() }
             ?: nativeAd.store?.takeIf { it.isNotBlank() }
         if (!advertiser.isNullOrBlank()) {
@@ -366,7 +353,6 @@ private class NativeAdViewHolder(
             topBarSponsoredLabel.text = sponsoredText
         }
 
-        // Call-to-action button
         val cta = nativeAd.callToAction
         if (!cta.isNullOrBlank()) {
             callToActionButton.text = cta
@@ -375,7 +361,6 @@ private class NativeAdViewHolder(
             callToActionButton.visibility = View.GONE
         }
 
-        // Finalize native ad registration so SDK tracks real impressions & clicks
         rootView.setNativeAd(nativeAd)
     }
 
@@ -401,7 +386,6 @@ private class NativeAdViewHolder(
                 )
             }
 
-            // 1. Dedicated header bar with clear "Ad" badge, "Sponsored" label, and AdChoices overlay
             val headerRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -460,7 +444,6 @@ private class NativeAdViewHolder(
                 )
             }
 
-            // 2. Main 16:9 MediaView matching DiscoverNewsCard's editorial hero image
             val mediaContainer = AspectRatioMediaContainer(context).apply {
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -476,7 +459,6 @@ private class NativeAdViewHolder(
             }
             mediaContainer.addView(mediaView)
 
-            // 3. Body content block matching DiscoverNewsCard padding and typography
             val contentBlock = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(context.dp(16f), context.dp(14f), context.dp(16f), context.dp(14f))
@@ -511,7 +493,6 @@ private class NativeAdViewHolder(
                 }
             }
 
-            // 4. Footer attribution (icon + advertiser + Sponsored tag) and CTA button
             val footerRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL

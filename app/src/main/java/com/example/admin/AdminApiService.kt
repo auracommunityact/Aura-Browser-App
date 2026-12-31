@@ -127,7 +127,8 @@ class AdminApiService(
                         integrations = AdminIntegrationsStatus(
                             webmasterOverrideConfigured = integrationsObj.optBoolean("webmaster_override_configured", false),
                             fcmConfigured = integrationsObj.optBoolean("fcm_configured", false),
-                            usersDirectorySyncConfigured = integrationsObj.optBoolean("users_directory_sync_configured", false)
+                            usersDirectorySyncConfigured = integrationsObj.optBoolean("users_directory_sync_configured", false),
+                            invoicingAdminConfigured = integrationsObj.optBoolean("invoicing_admin_configured", false)
                         ),
                         recentNotifications = parseNotificationList(json.optJSONArray("recent_notifications")),
                         recentActivity = parseAuditLogList(json.optJSONArray("recent_activity"))
@@ -433,6 +434,203 @@ class AdminApiService(
                 )
             }
         }
+
+    suspend fun fetchInvoices(
+        sessionToken: String,
+        query: String = "",
+        statusFilter: String = "ALL"
+    ): AdminApiResult<AdminInvoicesListResponse> = withContext(Dispatchers.IO) {
+        val params = mutableListOf<String>()
+        if (query.isNotBlank()) {
+            params.add("q=${URLEncoder.encode(query.trim(), Charsets.UTF_8.name())}")
+        }
+        val cleanStatus = statusFilter.trim().uppercase()
+        if (cleanStatus.isNotEmpty() && cleanStatus != "ALL") {
+            params.add("status=${URLEncoder.encode(cleanStatus, Charsets.UTF_8.name())}")
+        }
+        val path = if (params.isEmpty()) {
+            AdminConfig.ENDPOINT_INVOICES
+        } else {
+            "${AdminConfig.ENDPOINT_INVOICES}?${params.joinToString("&")}"
+        }
+        val request = authorizedGet(path, sessionToken)
+        execute(request) { json ->
+            val list = mutableListOf<AdminInvoiceSummary>()
+            val arr = json.optJSONArray("invoices") ?: JSONArray()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                parseInvoiceSummary(o)?.let { list.add(it) }
+            }
+            AdminApiResult.Success(
+                AdminInvoicesListResponse(
+                    count = json.optInt("count", list.size),
+                    query = json.optStringOrNull("query"),
+                    statusFilter = json.optStringOrNull("status"),
+                    invoices = list
+                )
+            )
+        }
+    }
+
+    suspend fun fetchInvoiceDetail(
+        sessionToken: String,
+        invoiceId: String
+    ): AdminApiResult<AdminInvoiceDetail> = withContext(Dispatchers.IO) {
+        val request = authorizedGet(
+            "${AdminConfig.ENDPOINT_INVOICES}/${URLEncoder.encode(invoiceId.trim(), Charsets.UTF_8.name())}",
+            sessionToken
+        )
+        execute(request) { json ->
+            val inv = json.optJSONObject("invoice")
+                ?: return@execute AdminApiResult.ServerError(500, "invalid_response", "Missing invoice payload.")
+            val customer = inv.optJSONObject("customer")
+            val summary = AdminInvoiceSummary(
+                invoiceId = inv.optString("invoice_id"),
+                invoiceNumber = inv.optString("invoice_number"),
+                orderNumber = inv.optString("order_number"),
+                uid = inv.optStringOrNull("uid"),
+                customerEmail = customer?.optStringOrNull("email"),
+                customerName = customer?.optStringOrNull("name"),
+                productName = inv.optString("product_name", "VEYRA Premium"),
+                durationLabel = inv.optStringOrNull("duration_label"),
+                amountSubunits = inv.optLong("total_subunits", 0L),
+                finalCostSubunits = inv.optLong("final_cost_subunits", 0L),
+                totalRefundSubunits = inv.optLong("total_refund_subunits", 0L),
+                currency = inv.optString("currency", "INR"),
+                status = inv.optString("status", "PENDING"),
+                razorpayPaymentId = inv.optStringOrNull("razorpay_payment_id"),
+                razorpayOrderId = inv.optStringOrNull("razorpay_order_id"),
+                razorpaySubscriptionId = inv.optStringOrNull("razorpay_subscription_id"),
+                paymentSource = inv.optString("payment_source", "Razorpay"),
+                orderDateEpochMs = inv.optLong("order_date", 0L).takeIf { it > 0L },
+                emailDeliveryStatus = inv.optString("email_delivery_status", "PENDING_EMAIL_CONFIG"),
+                refundCount = inv.optJSONArray("refunds")?.length() ?: 0
+            )
+            val refunds = mutableListOf<AdminInvoiceRefundItem>()
+            val rArr = inv.optJSONArray("refunds") ?: JSONArray()
+            for (i in 0 until rArr.length()) {
+                val r = rArr.optJSONObject(i) ?: continue
+                refunds.add(
+                    AdminInvoiceRefundItem(
+                        refundId = r.optString("refund_id"),
+                        refundNumber = r.optString("refund_number"),
+                        amountSubunits = r.optLong("amount_subunits", 0L),
+                        currency = r.optString("currency", summary.currency),
+                        status = r.optString("status", "processed"),
+                        refundedTo = r.optStringOrNull("refunded_to"),
+                        createdAtEpochMs = r.optLong("created_at", 0L).takeIf { it > 0L }
+                    )
+                )
+            }
+            AdminApiResult.Success(
+                AdminInvoiceDetail(
+                    summary = summary,
+                    billingAddress = customer?.optStringOrNull("billing_address"),
+                    paymentLinkId = inv.optStringOrNull("payment_link_id"),
+                    transactionReference = inv.optStringOrNull("transaction_reference"),
+                    approvalStatus = inv.optStringOrNull("approval_status"),
+                    taxLabel = inv.optStringOrNull("tax_label"),
+                    taxAmountSubunits = inv.optLong("tax_amount_subunits", 0L),
+                    refunds = refunds
+                )
+            )
+        }
+    }
+
+    suspend fun downloadInvoicePdf(
+        sessionToken: String,
+        invoiceId: String
+    ): AdminApiResult<ByteArray> = executePdfDownload(
+        "${AdminConfig.ENDPOINT_INVOICES}/${URLEncoder.encode(invoiceId.trim(), Charsets.UTF_8.name())}/pdf",
+        sessionToken
+    )
+
+    suspend fun downloadRefundPdf(
+        sessionToken: String,
+        invoiceId: String,
+        refundId: String
+    ): AdminApiResult<ByteArray> = executePdfDownload(
+        "${AdminConfig.ENDPOINT_INVOICES}/${URLEncoder.encode(invoiceId.trim(), Charsets.UTF_8.name())}/refunds/${URLEncoder.encode(refundId.trim(), Charsets.UTF_8.name())}/pdf",
+        sessionToken
+    )
+
+    suspend fun resendInvoiceEmail(
+        sessionToken: String,
+        invoiceId: String
+    ): AdminApiResult<AdminInvoiceResendResult> = withContext(Dispatchers.IO) {
+        val request = authorizedPost(
+            "${AdminConfig.ENDPOINT_INVOICES}/${URLEncoder.encode(invoiceId.trim(), Charsets.UTF_8.name())}/resend",
+            sessionToken,
+            JSONObject()
+        )
+        execute(request) { json ->
+            AdminApiResult.Success(
+                AdminInvoiceResendResult(
+                    ok = json.optBoolean("ok", false),
+                    emailDeliveryStatus = json.optString("email_delivery_status", "PENDING_EMAIL_CONFIG"),
+                    detail = json.optStringOrNull("detail")
+                )
+            )
+        }
+    }
+
+    private suspend fun executePdfDownload(
+        path: String,
+        sessionToken: String
+    ): AdminApiResult<ByteArray> = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url(url(path))
+            .get()
+            .header("Accept", "application/pdf")
+            .header("Authorization", "Bearer $sessionToken")
+            .build()
+        try {
+            httpClient.newCall(request).execute().use { response ->
+                when {
+                    response.isSuccessful -> {
+                        val bytes = response.body?.bytes()
+                            ?: return@use AdminApiResult.ServerError(502, "empty_pdf", "Empty PDF response.")
+                        AdminApiResult.Success(bytes)
+                    }
+                    response.code == 401 -> AdminApiResult.Unauthorized("unauthorized", "Admin session expired.")
+                    response.code == 403 -> AdminApiResult.Forbidden("forbidden", "Super Admin access required.")
+                    else -> AdminApiResult.ServerError(response.code, "pdf_error", "Failed to download PDF (HTTP ${response.code}).")
+                }
+            }
+        } catch (e: IOException) {
+            Log.w(TAG, "Admin PDF download failed: ${e.javaClass.simpleName}")
+            AdminApiResult.NetworkError("Unable to reach Admin API to download PDF.")
+        } catch (e: Exception) {
+            Log.w(TAG, "Admin PDF unexpected failure: ${e.javaClass.simpleName}")
+            AdminApiResult.ServerError(500, "client_error", "Unexpected error downloading PDF.")
+        }
+    }
+
+    private fun parseInvoiceSummary(o: JSONObject): AdminInvoiceSummary? {
+        val id = o.optStringOrNull("invoice_id") ?: return null
+        return AdminInvoiceSummary(
+            invoiceId = id,
+            invoiceNumber = o.optString("invoice_number", id),
+            orderNumber = o.optString("order_number", id),
+            uid = o.optStringOrNull("uid"),
+            customerEmail = o.optStringOrNull("customer_email"),
+            customerName = o.optStringOrNull("customer_name"),
+            productName = o.optString("product_name", "VEYRA Premium"),
+            durationLabel = o.optStringOrNull("duration_label"),
+            amountSubunits = o.optLong("amount_subunits", 0L),
+            finalCostSubunits = o.optLong("final_cost_subunits", 0L),
+            totalRefundSubunits = o.optLong("total_refund_subunits", 0L),
+            currency = o.optString("currency", "INR"),
+            status = o.optString("status", "PENDING"),
+            razorpayPaymentId = o.optStringOrNull("razorpay_payment_id"),
+            razorpayOrderId = o.optStringOrNull("razorpay_order_id"),
+            razorpaySubscriptionId = o.optStringOrNull("razorpay_subscription_id"),
+            paymentSource = o.optString("payment_source", "Razorpay"),
+            orderDateEpochMs = o.optLong("order_date", 0L).takeIf { it > 0L },
+            emailDeliveryStatus = o.optString("email_delivery_status", "PENDING_EMAIL_CONFIG"),
+            refundCount = o.optInt("refund_count", 0)
+        )
+    }
 
     private fun url(path: String): String = "${baseUrl.trimEnd('/')}$path"
 

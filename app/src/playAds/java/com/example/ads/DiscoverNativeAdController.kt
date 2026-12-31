@@ -21,12 +21,15 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.lang.ref.WeakReference
 
+/** Play build alias binding Discover native ad slots to AdMob's [NativeAd]. */
+typealias NativeAdPayload = NativeAd
+
 /**
  * Render state for a single Discover feed native ad slot.
  */
 sealed interface NativeAdSlotState {
     data object Loading : NativeAdSlotState
-    data class Loaded(val nativeAd: NativeAd) : NativeAdSlotState
+    data class Loaded(val nativeAd: NativeAdPayload) : NativeAdSlotState
     data class Failed(val errorCode: Int, val message: String) : NativeAdSlotState
 }
 

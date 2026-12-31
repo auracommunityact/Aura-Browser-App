@@ -206,6 +206,7 @@ class AdminViewModel(
             AdminSection.WEBMASTER -> loadWebmasterSites()
             AdminSection.UPDATES -> loadUpdates()
             AdminSection.NOTIFICATIONS -> loadNotifications()
+            AdminSection.INVOICES -> loadInvoices(_uiState.value.invoiceSearchQuery, _uiState.value.invoiceStatusFilter)
             AdminSection.USERS -> loadUsers(_uiState.value.userSearchQuery)
             AdminSection.LOGS -> loadAuditLogs()
         }
@@ -462,6 +463,120 @@ class AdminViewModel(
             repository.loadAuditLogs().also { res ->
                 if (res is AdminApiResult.Success) {
                     _uiState.update { it.copy(logsData = res.data) }
+                }
+            }
+        }
+    }
+
+    fun updateInvoiceSearchQuery(query: String) {
+        _uiState.update { it.copy(invoiceSearchQuery = query) }
+    }
+
+    fun selectInvoiceStatusFilter(status: String) {
+        _uiState.update { it.copy(invoiceStatusFilter = status) }
+        loadInvoices(_uiState.value.invoiceSearchQuery, status)
+    }
+
+    fun loadInvoices(
+        query: String = _uiState.value.invoiceSearchQuery,
+        statusFilter: String = _uiState.value.invoiceStatusFilter
+    ) {
+        runProtectedLoad {
+            repository.loadInvoices(query, statusFilter).also { res ->
+                if (res is AdminApiResult.Success) {
+                    _uiState.update { it.copy(invoicesData = res.data) }
+                }
+            }
+        }
+    }
+
+    fun openInvoiceDetail(invoiceId: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(busyInvoiceId = invoiceId, errorMessage = null) }
+            when (val res = repository.loadInvoiceDetail(invoiceId)) {
+                is AdminApiResult.Success -> _uiState.update {
+                    it.copy(busyInvoiceId = null, selectedInvoiceDetail = res.data)
+                }
+                else -> {
+                    _uiState.update { it.copy(busyInvoiceId = null) }
+                    handleFailure(res, isSubmitting = false)
+                }
+            }
+        }
+    }
+
+    fun dismissInvoiceDetail() {
+        _uiState.update { it.copy(selectedInvoiceDetail = null) }
+    }
+
+    fun downloadInvoicePdf(
+        invoice: AdminInvoiceSummary,
+        onPdfBytes: (bytes: ByteArray, fileName: String) -> Unit
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(busyInvoiceId = invoice.invoiceId, errorMessage = null) }
+            when (val res = repository.downloadInvoicePdf(invoice.invoiceId)) {
+                is AdminApiResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            busyInvoiceId = null,
+                            statusBannerMessage = "Invoice ${invoice.invoiceNumber} PDF downloaded."
+                        )
+                    }
+                    onPdfBytes(res.data, "VEYRA-Invoice-${invoice.invoiceNumber}.pdf")
+                }
+                else -> {
+                    _uiState.update { it.copy(busyInvoiceId = null) }
+                    handleFailure(res, isSubmitting = false)
+                }
+            }
+        }
+    }
+
+    fun downloadRefundPdf(
+        invoiceId: String,
+        invoiceNumber: String,
+        refundId: String,
+        onPdfBytes: (bytes: ByteArray, fileName: String) -> Unit
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(busyInvoiceId = invoiceId, errorMessage = null) }
+            when (val res = repository.downloadRefundPdf(invoiceId, refundId)) {
+                is AdminApiResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            busyInvoiceId = null,
+                            statusBannerMessage = "Refund receipt PDF downloaded."
+                        )
+                    }
+                    onPdfBytes(res.data, "VEYRA-Refund-$invoiceNumber-$refundId.pdf")
+                }
+                else -> {
+                    _uiState.update { it.copy(busyInvoiceId = null) }
+                    handleFailure(res, isSubmitting = false)
+                }
+            }
+        }
+    }
+
+    fun resendInvoiceEmail(invoice: AdminInvoiceSummary) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(busyInvoiceId = invoice.invoiceId, errorMessage = null, statusBannerMessage = null)
+            }
+            when (val res = repository.resendInvoiceEmail(invoice.invoiceId)) {
+                is AdminApiResult.Success -> {
+                    val msg = if (res.data.ok) {
+                        "Invoice ${invoice.invoiceNumber} email sent to ${invoice.customerEmail ?: "customer"}."
+                    } else {
+                        res.data.detail ?: "Email status: ${res.data.emailDeliveryStatus}."
+                    }
+                    _uiState.update { it.copy(busyInvoiceId = null, statusBannerMessage = msg) }
+                    loadInvoices()
+                }
+                else -> {
+                    _uiState.update { it.copy(busyInvoiceId = null) }
+                    handleFailure(res, isSubmitting = true)
                 }
             }
         }

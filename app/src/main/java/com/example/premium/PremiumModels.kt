@@ -46,6 +46,7 @@ object PremiumBillingConfig {
     const val ENDPOINT_PAYMENT_LINK_INITIATE = "/api/payment-links/initiate"
     const val ENDPOINT_PAYMENT_LINK_VERIFY = "/api/payment-links/verify"
     const val ENDPOINT_PREMIUM_STATUS = "/api/subscriptions/status"
+    const val ENDPOINT_INVOICES = "/api/invoices"
 
     private val TRUSTED_PAYMENT_LINK_URLS = setOf(
         MONTHLY_PAYMENT_LINK_URL,
@@ -259,6 +260,62 @@ data class PaymentHistoryEntry(
 }
 
 /**
+ * Customer-facing billing invoice summary returned by `GET /api/invoices`.
+ * Original PDFs are downloaded privately via Firebase Bearer auth (never public URLs).
+ */
+data class InvoiceSummary(
+    val invoiceId: String,
+    val invoiceNumber: String,
+    val orderNumber: String,
+    val productName: String,
+    val durationLabel: String?,
+    val amountSubunits: Long,
+    val finalCostSubunits: Long,
+    val totalRefundSubunits: Long,
+    val currency: String,
+    val status: String,
+    val razorpayPaymentId: String?,
+    val paymentSource: String,
+    val orderDateEpochMs: Long?,
+    val emailDeliveryStatus: String,
+    val refundCount: Int
+) {
+    val formattedAmount: String
+        get() = formatCurrencyAmount(amountSubunits, currency)
+
+    val formattedRefund: String
+        get() = formatCurrencyAmount(totalRefundSubunits, currency)
+}
+
+data class InvoiceRefundEntry(
+    val refundId: String,
+    val refundNumber: String,
+    val amountSubunits: Long,
+    val currency: String,
+    val status: String,
+    val refundedTo: String?,
+    val createdAtEpochMs: Long?
+) {
+    val formattedAmount: String
+        get() = formatCurrencyAmount(amountSubunits, currency)
+}
+
+data class InvoiceDetail(
+    val summary: InvoiceSummary,
+    val customerName: String?,
+    val customerEmail: String?,
+    val billingAddress: String?,
+    val razorpayOrderId: String?,
+    val razorpaySubscriptionId: String?,
+    val paymentLinkId: String?,
+    val transactionReference: String?,
+    val approvalStatus: String?,
+    val taxLabel: String?,
+    val taxAmountSubunits: Long,
+    val refunds: List<InvoiceRefundEntry>
+)
+
+/**
  * Authoritative entitlement snapshot derived exclusively from server-verified responses.
  */
 data class PremiumEntitlementSnapshot(
@@ -373,7 +430,11 @@ data class PremiumUiState(
     val showVerifyPaymentIdDialog: Boolean = false,
     val highlightedFeature: PremiumFeature? = null,
     val statusNotice: PremiumStatusNotice? = null,
-    val backendReadiness: BackendReadinessInfo = BackendReadinessInfo()
+    val backendReadiness: BackendReadinessInfo = BackendReadinessInfo(),
+    val invoices: List<InvoiceSummary> = emptyList(),
+    val isLoadingInvoices: Boolean = false,
+    val downloadingInvoiceId: String? = null,
+    val invoiceErrorMessage: String? = null
 ) {
     val isBusy: Boolean
         get() = isRefreshingStatus || isInitiatingPaymentLink || isVerifyingPayment || isCancellingSubscription

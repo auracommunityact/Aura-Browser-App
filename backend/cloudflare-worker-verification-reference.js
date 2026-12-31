@@ -39,12 +39,28 @@
  *   - POST /api/webhooks/razorpay
  */
 
+import {
+  applyRefundToInvoice,
+  buildInvoiceSummary,
+  getInvoiceById,
+  getInvoicePdfBytes,
+  getRefundPdfBytes,
+  INVOICE_STATUS,
+  issueInvoiceForCapturedPayment,
+  listInvoicesForUser,
+  recordNonPaidInvoice,
+  resendInvoiceEmail,
+  searchInvoicesForAdmin,
+} from "./veyra-invoice-service.js";
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_HISTORY_ENTRIES = 50;
 const FIREBASE_JWKS_URL =
   "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
 const PAYMENT_ID_PATTERN = /^pay_[A-Za-z0-9]{8,40}$/;
 const SUBSCRIPTION_ID_PATTERN = /^sub_[A-Za-z0-9]{8,40}$/;
+const REFUND_ID_PATTERN = /^rfnd_[A-Za-z0-9]{8,40}$/;
+const INVOICE_ID_PATTERN = /^inv_[A-Za-z0-9_-]{6,80}$/;
 const SIGNATURE_HEX_PATTERN = /^[a-fA-F0-9]{64}$/;
 
 export const PREMIUM_PLANS = {
@@ -864,10 +880,33 @@ async function applyVerifiedPaymentForUser({ env, uid, payment, validation }) {
     }),
   ]);
 
+  let issuedInvoice = null;
+  try {
+    const invoiceRes = await issueInvoiceForCapturedPayment({
+      env,
+      uid,
+      payment,
+      planKey: validation.planKey,
+      customerEmail: normalizeEmail(payment?.email),
+      source: "payment_link",
+    });
+    issuedInvoice = invoiceRes?.invoice || null;
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        event: "invoice_generation_failed",
+        source: "payment_link",
+        payment_id: paymentId,
+        error_name: err?.name || "Error",
+      })
+    );
+  }
+
   return {
     duplicate: false,
     extended: window.extended_from_existing_expiry,
     record: updatedRecord,
+    invoice: issuedInvoice ? buildInvoiceSummary(issuedInvoice) : null,
   };
 }
 
@@ -1044,9 +1083,50 @@ async function applyAuthoritativeSubscriptionState({
 
   await Promise.all(writes);
 
+  let issuedInvoice = null;
+  if (paymentId && payment) {
+    const rawPayStatus = String(payment.status || "").toLowerCase();
+    try {
+      if (isPaymentCaptured) {
+        const invRes = await issueInvoiceForCapturedPayment({
+          env,
+          uid,
+          payment,
+          subscription,
+          planKey,
+          customerEmail: normalizeEmail(payment?.email || subscription?.notes?.email),
+          source: "subscription",
+        });
+        issuedInvoice = invRes?.invoice || null;
+      } else if (rawPayStatus === "failed") {
+        const invRes = await recordNonPaidInvoice({
+          env,
+          uid,
+          payment,
+          subscription,
+          planKey,
+          customerEmail: normalizeEmail(payment?.email || subscription?.notes?.email),
+          status: INVOICE_STATUS.FAILED,
+          source: "subscription",
+        });
+        issuedInvoice = invRes?.invoice || null;
+      }
+    } catch (err) {
+      console.error(
+        JSON.stringify({
+          event: "invoice_generation_failed",
+          source: "subscription",
+          payment_id: paymentId,
+          error_name: err?.name || "Error",
+        })
+      );
+    }
+  }
+
   return {
     duplicate: false,
     record: updatedRecord,
+    invoice: issuedInvoice ? buildInvoiceSummary(issuedInvoice) : null,
   };
 }
 
@@ -1938,6 +2018,67 @@ export async function handleRazorpayWebhook(request, env) {
         );
       }
       await Promise.all(writes);
+
+      if (PAYMENT_ID_PATTERN.test(paymentId)) {
+        await recordNonPaidInvoice({
+          env,
+          uid,
+          payment: webhookPayment,
+          planKey: normalizePlanKey(existing.plan),
+          customerEmail: normalizeEmail(webhookPayment?.email),
+          status: INVOICE_STATUS.FAILED,
+          source: SUBSCRIPTION_ID_PATTERN.test(subId) ? "subscription" : "payment_link",
+          reason: webhookPayment?.error_description || "Payment failed at Razorpay",
+        }).catch(() => null);
+      }
+    }
+  } else if (
+    eventName === "refund.created" ||
+    eventName === "refund.processed" ||
+    eventName === "refund.failed" ||
+    eventName === "payment.refunded"
+  ) {
+    const webhookRefund = payload?.payload?.refund?.entity || null;
+    const paymentId = String(webhookRefund?.payment_id || webhookPayment?.id || "").trim();
+    if (PAYMENT_ID_PATTERN.test(paymentId)) {
+      const authoritativePayment = await fetchRazorpayJson(
+        env,
+        `/payments/${encodeURIComponent(paymentId)}`
+      ).catch(() => webhookPayment);
+
+      let refundEntity = webhookRefund;
+      if (webhookRefund?.id && REFUND_ID_PATTERN.test(String(webhookRefund.id))) {
+        refundEntity = await fetchRazorpayJson(
+          env,
+          `/refunds/${encodeURIComponent(String(webhookRefund.id))}`
+        ).catch(() => webhookRefund);
+      }
+
+      if (refundEntity?.id) {
+        await applyRefundToInvoice({
+          env,
+          paymentId,
+          refund: refundEntity,
+          payment: authoritativePayment,
+        }).catch(() => null);
+      } else {
+        // payment.refunded payload may omit refund entity; fetch refunds list for this payment
+        const refundList = await fetchRazorpayJson(
+          env,
+          `/payments/${encodeURIComponent(paymentId)}/refunds`
+        ).catch(() => null);
+        const items = Array.isArray(refundList?.items) ? refundList.items : [];
+        for (const r of items) {
+          if (r?.id) {
+            await applyRefundToInvoice({
+              env,
+              paymentId,
+              refund: r,
+              payment: authoritativePayment,
+            }).catch(() => null);
+          }
+        }
+      }
     }
   } else if (eventName === "payment_link.paid" || eventName === "payment.captured") {
     const paymentId = String(webhookPayment?.id || "").trim();
@@ -2041,6 +2182,216 @@ export async function handleRazorpayWebhook(request, env) {
   return jsonResponse({ received: true, event: eventName });
 }
 
+function pdfResponse(pdfBytes, filename) {
+  return new Response(pdfBytes, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/pdf",
+      "Content-Disposition": `attachment; filename="${String(filename).replace(/[^A-Za-z0-9._-]/g, "_")}"`,
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+      "X-Frame-Options": "DENY",
+      "Referrer-Policy": "no-referrer",
+    },
+  });
+}
+
+function timingSafeEqualString(a, b) {
+  const sa = String(a || "");
+  const sb = String(b || "");
+  if (!sa || sa.length !== sb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < sa.length; i++) {
+    diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function verifyInternalAdminSecret(request, env) {
+  const configured = String(env.PAYMENTS_ADMIN_SECRET || "").trim();
+  if (!configured) {
+    return {
+      ok: false,
+      status: 503,
+      error: "Admin invoice endpoint is not configured (set PAYMENTS_ADMIN_SECRET).",
+    };
+  }
+  const headerSecret =
+    request.headers.get("X-Internal-Admin-Secret") ||
+    (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
+  if (!headerSecret || !timingSafeEqualString(configured, headerSecret)) {
+    return { ok: false, status: 401, error: "Unauthorized internal admin request." };
+  }
+  return { ok: true };
+}
+
+/**
+ * GET /api/invoices — Customer's own invoices & billing history (Firebase auth required).
+ */
+export async function handleListCustomerInvoices(request, env, authVerifier = verifyFirebaseIdToken) {
+  const verifiedUser = await authVerifier(request, env);
+  if (!verifiedUser?.uid) {
+    return jsonResponse({ error: "Unauthorized" }, 401);
+  }
+  const invoices = await listInvoicesForUser(env, verifiedUser.uid);
+  return jsonResponse({
+    ok: true,
+    uid: verifiedUser.uid,
+    count: invoices.length,
+    invoices,
+  });
+}
+
+/**
+ * GET /api/invoices/:invoiceId — Single invoice metadata (strict ownership check).
+ */
+export async function handleGetCustomerInvoice(
+  request,
+  env,
+  invoiceId,
+  authVerifier = verifyFirebaseIdToken
+) {
+  const verifiedUser = await authVerifier(request, env);
+  if (!verifiedUser?.uid) {
+    return jsonResponse({ error: "Unauthorized" }, 401);
+  }
+  if (!INVOICE_ID_PATTERN.test(invoiceId)) {
+    return jsonResponse({ error: "Invalid invoice ID." }, 400);
+  }
+  const invoice = await getInvoiceById(env, invoiceId);
+  if (!invoice) {
+    return jsonResponse({ error: "Invoice not found." }, 404);
+  }
+  if (invoice.uid !== verifiedUser.uid) {
+    return jsonResponse({ error: "Forbidden: this invoice belongs to another account." }, 403);
+  }
+  return jsonResponse({ ok: true, invoice });
+}
+
+/**
+ * GET /api/invoices/:invoiceId/pdf — Private authenticated PDF download (never public URL).
+ */
+export async function handleDownloadCustomerInvoicePdf(
+  request,
+  env,
+  invoiceId,
+  authVerifier = verifyFirebaseIdToken
+) {
+  const verifiedUser = await authVerifier(request, env);
+  if (!verifiedUser?.uid) {
+    return jsonResponse({ error: "Unauthorized" }, 401);
+  }
+  if (!INVOICE_ID_PATTERN.test(invoiceId)) {
+    return jsonResponse({ error: "Invalid invoice ID." }, 400);
+  }
+  const invoice = await getInvoiceById(env, invoiceId);
+  if (!invoice) {
+    return jsonResponse({ error: "Invoice not found." }, 404);
+  }
+  if (invoice.uid !== verifiedUser.uid) {
+    return jsonResponse({ error: "Forbidden: this invoice belongs to another account." }, 403);
+  }
+  const pdfBytes = await getInvoicePdfBytes(env, invoice);
+  return pdfResponse(pdfBytes, `VEYRA-Invoice-${invoice.invoice_number}.pdf`);
+}
+
+/**
+ * GET /api/invoices/:invoiceId/refunds/:refundId/pdf — Private authenticated Refund Receipt PDF download.
+ */
+export async function handleDownloadCustomerRefundPdf(
+  request,
+  env,
+  invoiceId,
+  refundId,
+  authVerifier = verifyFirebaseIdToken
+) {
+  const verifiedUser = await authVerifier(request, env);
+  if (!verifiedUser?.uid) {
+    return jsonResponse({ error: "Unauthorized" }, 401);
+  }
+  if (!INVOICE_ID_PATTERN.test(invoiceId) || !REFUND_ID_PATTERN.test(refundId)) {
+    return jsonResponse({ error: "Invalid invoice or refund ID." }, 400);
+  }
+  const invoice = await getInvoiceById(env, invoiceId);
+  if (!invoice) {
+    return jsonResponse({ error: "Invoice not found." }, 404);
+  }
+  if (invoice.uid !== verifiedUser.uid) {
+    return jsonResponse({ error: "Forbidden: this invoice belongs to another account." }, 403);
+  }
+  const pdfBytes = await getRefundPdfBytes(env, invoice, refundId);
+  if (!pdfBytes) {
+    return jsonResponse({ error: "Refund receipt not found." }, 404);
+  }
+  return pdfResponse(pdfBytes, `VEYRA-Refund-${invoice.invoice_number}-${refundId}.pdf`);
+}
+
+/**
+ * Internal Admin Invoice Endpoints (called exclusively by veyra-admin-api via Service Binding).
+ */
+export async function handleAdminListInvoices(request, env, url) {
+  const auth = verifyInternalAdminSecret(request, env);
+  if (!auth.ok) return jsonResponse({ ok: false, error: auth.error }, auth.status);
+
+  const query = url.searchParams.get("q") || "";
+  const status = url.searchParams.get("status") || "";
+  const limit = Number.parseInt(url.searchParams.get("limit") || "100", 10);
+  const invoices = await searchInvoicesForAdmin(env, { query, status, limit });
+  return jsonResponse({
+    ok: true,
+    count: invoices.length,
+    query: query.trim() || null,
+    status: status.trim().toUpperCase() || null,
+    invoices,
+  });
+}
+
+export async function handleAdminGetInvoice(request, env, invoiceId) {
+  const auth = verifyInternalAdminSecret(request, env);
+  if (!auth.ok) return jsonResponse({ ok: false, error: auth.error }, auth.status);
+  if (!INVOICE_ID_PATTERN.test(invoiceId)) {
+    return jsonResponse({ ok: false, error: "Invalid invoice ID." }, 400);
+  }
+  const invoice = await getInvoiceById(env, invoiceId);
+  if (!invoice) return jsonResponse({ ok: false, error: "Invoice not found." }, 404);
+  return jsonResponse({ ok: true, invoice });
+}
+
+export async function handleAdminDownloadInvoicePdf(request, env, invoiceId) {
+  const auth = verifyInternalAdminSecret(request, env);
+  if (!auth.ok) return jsonResponse({ ok: false, error: auth.error }, auth.status);
+  if (!INVOICE_ID_PATTERN.test(invoiceId)) {
+    return jsonResponse({ ok: false, error: "Invalid invoice ID." }, 400);
+  }
+  const invoice = await getInvoiceById(env, invoiceId);
+  if (!invoice) return jsonResponse({ ok: false, error: "Invoice not found." }, 404);
+  const pdfBytes = await getInvoicePdfBytes(env, invoice);
+  return pdfResponse(pdfBytes, `VEYRA-Invoice-${invoice.invoice_number}.pdf`);
+}
+
+export async function handleAdminDownloadRefundPdf(request, env, invoiceId, refundId) {
+  const auth = verifyInternalAdminSecret(request, env);
+  if (!auth.ok) return jsonResponse({ ok: false, error: auth.error }, auth.status);
+  if (!INVOICE_ID_PATTERN.test(invoiceId) || !REFUND_ID_PATTERN.test(refundId)) {
+    return jsonResponse({ ok: false, error: "Invalid invoice or refund ID." }, 400);
+  }
+  const invoice = await getInvoiceById(env, invoiceId);
+  if (!invoice) return jsonResponse({ ok: false, error: "Invoice not found." }, 404);
+  const pdfBytes = await getRefundPdfBytes(env, invoice, refundId);
+  if (!pdfBytes) return jsonResponse({ ok: false, error: "Refund receipt not found." }, 404);
+  return pdfResponse(pdfBytes, `VEYRA-Refund-${invoice.invoice_number}-${refundId}.pdf`);
+}
+
+export async function handleAdminResendInvoiceEmail(request, env, invoiceId) {
+  const auth = verifyInternalAdminSecret(request, env);
+  if (!auth.ok) return jsonResponse({ ok: false, error: auth.error }, auth.status);
+  if (!INVOICE_ID_PATTERN.test(invoiceId)) {
+    return jsonResponse({ ok: false, error: "Invalid invoice ID." }, 400);
+  }
+  const result = await resendInvoiceEmail(env, invoiceId);
+  return jsonResponse(result, result.status || 200);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -2053,6 +2404,7 @@ export default {
         service: "veyra-payments-api",
         mode: "subscriptions_and_payment_links",
         renewal_mode: "automatic",
+        invoicing_enabled: true,
       });
     }
     if (method === "POST" && path === "/api/auth/verify") {
@@ -2090,6 +2442,54 @@ export default {
     }
     if (method === "POST" && path === "/api/webhooks/razorpay") {
       return handleRazorpayWebhook(request, env);
+    }
+
+    // Customer Invoice / Billing History routes (strictly Firebase-authenticated + owner-scoped)
+    if (method === "GET" && path === "/api/invoices") {
+      return handleListCustomerInvoices(request, env);
+    }
+    const custRefundPdfMatch = path.match(/^\/api\/invoices\/([^/]+)\/refunds\/([^/]+)\/pdf$/);
+    if (method === "GET" && custRefundPdfMatch) {
+      return handleDownloadCustomerRefundPdf(
+        request,
+        env,
+        decodeURIComponent(custRefundPdfMatch[1]),
+        decodeURIComponent(custRefundPdfMatch[2])
+      );
+    }
+    const custPdfMatch = path.match(/^\/api\/invoices\/([^/]+)\/pdf$/);
+    if (method === "GET" && custPdfMatch) {
+      return handleDownloadCustomerInvoicePdf(request, env, decodeURIComponent(custPdfMatch[1]));
+    }
+    const custInvMatch = path.match(/^\/api\/invoices\/([^/]+)$/);
+    if (method === "GET" && custInvMatch) {
+      return handleGetCustomerInvoice(request, env, decodeURIComponent(custInvMatch[1]));
+    }
+
+    // Internal Admin Invoice routes (strictly PAYMENTS_ADMIN_SECRET protected)
+    if (method === "GET" && path === "/api/admin/invoices") {
+      return handleAdminListInvoices(request, env, url);
+    }
+    const admRefundPdfMatch = path.match(/^\/api\/admin\/invoices\/([^/]+)\/refunds\/([^/]+)\/pdf$/);
+    if (method === "GET" && admRefundPdfMatch) {
+      return handleAdminDownloadRefundPdf(
+        request,
+        env,
+        decodeURIComponent(admRefundPdfMatch[1]),
+        decodeURIComponent(admRefundPdfMatch[2])
+      );
+    }
+    const admPdfMatch = path.match(/^\/api\/admin\/invoices\/([^/]+)\/pdf$/);
+    if (method === "GET" && admPdfMatch) {
+      return handleAdminDownloadInvoicePdf(request, env, decodeURIComponent(admPdfMatch[1]));
+    }
+    const admResendMatch = path.match(/^\/api\/admin\/invoices\/([^/]+)\/resend$/);
+    if (method === "POST" && admResendMatch) {
+      return handleAdminResendInvoiceEmail(request, env, decodeURIComponent(admResendMatch[1]));
+    }
+    const admInvMatch = path.match(/^\/api\/admin\/invoices\/([^/]+)$/);
+    if (method === "GET" && admInvMatch) {
+      return handleAdminGetInvoice(request, env, decodeURIComponent(admInvMatch[1]));
     }
 
     return jsonResponse({ error: "Not found" }, 404);

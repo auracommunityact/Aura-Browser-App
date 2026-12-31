@@ -103,6 +103,24 @@ class AdminRepository(
     suspend fun loadAuditLogs(): AdminApiResult<AdminAuditLogsResponse> =
         withToken { apiService.fetchAuditLogs(it) }
 
+    suspend fun loadInvoices(
+        query: String = "",
+        statusFilter: String = "ALL"
+    ): AdminApiResult<AdminInvoicesListResponse> =
+        withToken { apiService.fetchInvoices(it, query, statusFilter) }
+
+    suspend fun loadInvoiceDetail(invoiceId: String): AdminApiResult<AdminInvoiceDetail> =
+        withToken { apiService.fetchInvoiceDetail(it, invoiceId) }
+
+    suspend fun downloadInvoicePdf(invoiceId: String): AdminApiResult<ByteArray> =
+        withToken { apiService.downloadInvoicePdf(it, invoiceId) }
+
+    suspend fun downloadRefundPdf(invoiceId: String, refundId: String): AdminApiResult<ByteArray> =
+        withToken { apiService.downloadRefundPdf(it, invoiceId, refundId) }
+
+    suspend fun resendInvoiceEmail(invoiceId: String): AdminApiResult<AdminInvoiceResendResult> =
+        withToken { apiService.resendInvoiceEmail(it, invoiceId) }
+
     private suspend fun <T> withToken(
         block: suspend (String) -> AdminApiResult<T>
     ): AdminApiResult<T> {

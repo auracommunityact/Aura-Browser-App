@@ -15,8 +15,8 @@ android {
     applicationId = "com.veyra.aurastudio"
     minSdk = 26
     targetSdk = 36
-    versionCode = 5
-    versionName = "1.0.4"
+    versionCode = 6
+    versionName = "1.0.5"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -79,15 +79,53 @@ android {
     release {
       isCrunchPngs = false
       isMinifyEnabled = false
+      buildConfigField("boolean", "ADS_ENABLED", "true")
+      buildConfigField("String", "DISTRIBUTION_STORE", "\"play\"")
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      buildConfigField("boolean", "ADS_ENABLED", "true")
+      buildConfigField("String", "DISTRIBUTION_STORE", "\"play\"")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
+    }
+    create("amazonRelease") {
+      initWith(getByName("release"))
+      matchingFallbacks += listOf("release")
+      buildConfigField("boolean", "ADS_ENABLED", "false")
+      buildConfigField("String", "DISTRIBUTION_STORE", "\"amazon\"")
+      signingConfig = signingConfigs.getByName("release")
+    }
+    create("amazonDebug") {
+      initWith(getByName("debug"))
+      matchingFallbacks += listOf("debug")
+      buildConfigField("boolean", "ADS_ENABLED", "false")
+      buildConfigField("String", "DISTRIBUTION_STORE", "\"amazon\"")
+      signingConfig = signingConfigs.getByName("debugConfig")
+    }
+  }
+  sourceSets {
+    getByName("debug") {
+      java.srcDir("src/playAds/java")
+      res.srcDir("src/playAds/res")
+      manifest.srcFile("src/playAds/AndroidManifest.xml")
+    }
+    getByName("release") {
+      java.srcDir("src/playAds/java")
+      res.srcDir("src/playAds/res")
+      manifest.srcFile("src/playAds/AndroidManifest.xml")
+    }
+    getByName("amazonDebug") {
+      java.srcDir("src/amazon/java")
+      manifest.srcFile("src/amazon/AndroidManifest.xml")
+    }
+    getByName("amazonRelease") {
+      java.srcDir("src/amazon/java")
+      manifest.srcFile("src/amazon/AndroidManifest.xml")
     }
   }
   compileOptions {
@@ -126,6 +164,30 @@ secrets {
 }
 
 // googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
+
+// Defense-in-depth: prevent any advertising, UMP, measurement, or Privacy Sandbox AdServices
+// library from ever entering Amazon Appstore build classpaths transitively.
+configurations.configureEach {
+  if (name.contains("amazon", ignoreCase = true)) {
+    exclude(group = "com.google.android.gms", module = "play-services-ads")
+    exclude(group = "com.google.android.gms", module = "play-services-ads-lite")
+    exclude(group = "com.google.android.gms", module = "play-services-ads-base")
+    exclude(group = "com.google.android.gms", module = "play-services-ads-api")
+    exclude(group = "com.google.android.gms", module = "play-services-ads-identifier")
+    exclude(group = "com.google.android.gms", module = "play-services-appset")
+    exclude(group = "com.google.android.play", module = "hsdp")
+    exclude(group = "com.google.android.ump", module = "user-messaging-platform")
+    exclude(group = "com.google.android.gms", module = "play-services-measurement")
+    exclude(group = "com.google.android.gms", module = "play-services-measurement-api")
+    exclude(group = "com.google.android.gms", module = "play-services-measurement-base")
+    exclude(group = "com.google.android.gms", module = "play-services-measurement-impl")
+    exclude(group = "com.google.android.gms", module = "play-services-measurement-sdk")
+    exclude(group = "com.google.android.gms", module = "play-services-measurement-sdk-api")
+    exclude(group = "com.google.firebase", module = "firebase-analytics")
+    exclude(group = "androidx.privacysandbox.ads", module = "ads-adservices")
+    exclude(group = "androidx.privacysandbox.ads", module = "ads-adservices-java")
+  }
+}
 
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
@@ -178,7 +240,8 @@ dependencies {
   implementation(libs.okhttp)
   implementation(libs.jsoup)
   implementation(libs.play.services.location)
-  implementation(libs.play.services.ads)
+  "debugImplementation"(libs.play.services.ads)
+  "releaseImplementation"(libs.play.services.ads)
   implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)

@@ -18,6 +18,7 @@ object AdminConfig {
     const val ENDPOINT_NOTIFICATIONS = "/v1/admin/notifications"
     const val ENDPOINT_USERS = "/v1/admin/users"
     const val ENDPOINT_LOGS = "/v1/admin/logs"
+    const val ENDPOINT_INVOICES = "/v1/admin/invoices"
 }
 
 enum class AdminSection {
@@ -25,6 +26,7 @@ enum class AdminSection {
     WEBMASTER,
     UPDATES,
     NOTIFICATIONS,
+    INVOICES,
     USERS,
     LOGS
 }
@@ -108,7 +110,8 @@ data class AdminDashboardMetrics(
 data class AdminIntegrationsStatus(
     val webmasterOverrideConfigured: Boolean,
     val fcmConfigured: Boolean,
-    val usersDirectorySyncConfigured: Boolean
+    val usersDirectorySyncConfigured: Boolean,
+    val invoicingAdminConfigured: Boolean = false
 )
 
 data class AdminAppVersionInfo(
@@ -295,6 +298,63 @@ data class AdminNotificationDraftInput(
     val idempotencyKey: String? = null
 )
 
+data class AdminInvoiceRefundItem(
+    val refundId: String,
+    val refundNumber: String,
+    val amountSubunits: Long,
+    val currency: String,
+    val status: String,
+    val refundedTo: String?,
+    val createdAtEpochMs: Long?
+)
+
+data class AdminInvoiceSummary(
+    val invoiceId: String,
+    val invoiceNumber: String,
+    val orderNumber: String,
+    val uid: String?,
+    val customerEmail: String?,
+    val customerName: String?,
+    val productName: String,
+    val durationLabel: String?,
+    val amountSubunits: Long,
+    val finalCostSubunits: Long,
+    val totalRefundSubunits: Long,
+    val currency: String,
+    val status: String,
+    val razorpayPaymentId: String?,
+    val razorpayOrderId: String?,
+    val razorpaySubscriptionId: String?,
+    val paymentSource: String,
+    val orderDateEpochMs: Long?,
+    val emailDeliveryStatus: String,
+    val refundCount: Int
+)
+
+data class AdminInvoiceDetail(
+    val summary: AdminInvoiceSummary,
+    val billingAddress: String?,
+    val paymentLinkId: String?,
+    val transactionReference: String?,
+    val approvalStatus: String?,
+    val taxLabel: String?,
+    val taxAmountSubunits: Long,
+    val refunds: List<AdminInvoiceRefundItem>
+)
+
+data class AdminInvoicesListResponse(
+    val count: Int,
+    val query: String?,
+    val statusFilter: String?,
+    val invoices: List<AdminInvoiceSummary>
+)
+
+data class AdminInvoiceResendResult(
+    val ok: Boolean,
+    val emailDeliveryStatus: String,
+    val detail: String?
+)
+
 /**
  * UI state for the Super Admin Control Center and its management screens.
  */
@@ -314,5 +374,10 @@ data class AdminUiState(
     val notificationsData: AdminNotificationsListResponse? = null,
     val usersData: AdminUsersListResponse? = null,
     val userSearchQuery: String = "",
-    val logsData: AdminAuditLogsResponse? = null
+    val logsData: AdminAuditLogsResponse? = null,
+    val invoicesData: AdminInvoicesListResponse? = null,
+    val invoiceSearchQuery: String = "",
+    val invoiceStatusFilter: String = "ALL",
+    val selectedInvoiceDetail: AdminInvoiceDetail? = null,
+    val busyInvoiceId: String? = null
 )

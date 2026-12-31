@@ -15,11 +15,31 @@ RAZORPAY_MONTHLY_TOTAL_COUNT = "120"
 RAZORPAY_YEARLY_PLAN_ID = "plan_UAhRPaNcy1lpQh"
 RAZORPAY_YEARLY_TOTAL_COUNT = "10"
 
+# Invoice & Receipt Branding (do NOT fabricate GSTIN/TAX_RATE_PERCENT unless legitimately registered)
+COMPANY_BRAND_NAME = "VEYRA"
+COMPANY_LEGAL_NAME = "AURA COMMUNITY ACT"
+COMPANY_WEBSITE = "https://veyra.auracommunityact.me"
+COMPANY_SUPPORT_EMAIL = "support@auracommunityact.me"
+# Optional: set only if legally registered:
+# COMPANY_ADDRESS = ""
+# COMPANY_GSTIN = ""
+# TAX_RATE_PERCENT = "18"
+# TAX_LABEL = "GST (18%)"
+# INVOICE_FROM_EMAIL = "billing@auracommunityact.me"
+
 [[kv_namespaces]]
 binding = "SUBSCRIPTIONS_KV"
 id = "4901602612454002a26d669badb6d123"
+
+# Optional private R2 bucket for archival PDF storage (falls back cleanly to SUBSCRIPTIONS_KV):
+# [[r2_buckets]]
+# binding = "INVOICES_BUCKET"
+# bucket_name = "veyra-invoices-private"
 
 # Configure these using encrypted Cloudflare Worker secrets:
 # RAZORPAY_KEY_ID
 # RAZORPAY_KEY_SECRET
 # RAZORPAY_WEBHOOK_SECRET
+# PAYMENTS_ADMIN_SECRET   (must match veyra-admin-api secret)
+# RESEND_API_KEY          (optional — enables automatic invoice/refund PDF email delivery)
+

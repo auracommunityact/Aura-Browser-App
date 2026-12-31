@@ -1867,6 +1867,7 @@ private fun VeyraBrowserApp(
                                 val user = signedInUser
                                 LaunchedEffect(user?.uid) {
                                     adminViewModel.retryIfUnverified(user?.uid)
+                                    premiumViewModel.loadCustomerInvoices(user)
                                 }
                                 if (user != null) {
                                     AccountProfileScreen(
@@ -1897,6 +1898,23 @@ private fun VeyraBrowserApp(
                                         isSuperAdmin = adminUiState.isSuperAdmin,
                                         onOpenAdminControlCenter = {
                                             viewModel.navigateTo(AuraDestination.AdminControlCenter)
+                                        },
+                                        invoices = premiumUiState.invoices,
+                                        isLoadingInvoices = premiumUiState.isLoadingInvoices,
+                                        downloadingInvoiceId = premiumUiState.downloadingInvoiceId,
+                                        invoiceErrorMessage = premiumUiState.invoiceErrorMessage,
+                                        onRefreshInvoices = {
+                                            premiumViewModel.loadCustomerInvoices(user)
+                                        },
+                                        onDownloadInvoicePdf = { invoice ->
+                                            premiumViewModel.downloadInvoicePdf(invoice, user) { bytes, fileName ->
+                                                com.example.premium.InvoicePdfHelper
+                                                    .saveAndOpenPdf(context, bytes, fileName)
+                                                    .onSuccess { msg -> viewModel.showMessage(msg) }
+                                                    .onFailure {
+                                                        viewModel.showMessage("Invoice downloaded, but no PDF viewer is available.")
+                                                    }
+                                            }
                                         }
                                     )
                                 } else {
@@ -2293,6 +2311,7 @@ private fun AdminControlCenterDestinationHost(
         }
     }
 
+    val adminContext = androidx.compose.ui.platform.LocalContext.current
     AdminControlCenterScreen(
         uiState = adminUiState,
         onSelectSection = adminViewModel::selectSection,
@@ -2311,6 +2330,32 @@ private fun AdminControlCenterDestinationHost(
         onPublishNotification = adminViewModel::publishNotification,
         onUserSearchQueryChange = adminViewModel::updateUserSearchQuery,
         onSearchUsers = adminViewModel::loadUsers,
+        onInvoiceSearchQueryChange = adminViewModel::updateInvoiceSearchQuery,
+        onSearchInvoices = { adminViewModel.loadInvoices() },
+        onSelectInvoiceStatusFilter = adminViewModel::selectInvoiceStatusFilter,
+        onOpenInvoiceDetail = adminViewModel::openInvoiceDetail,
+        onDismissInvoiceDetail = adminViewModel::dismissInvoiceDetail,
+        onDownloadInvoicePdf = { invoice ->
+            adminViewModel.downloadInvoicePdf(invoice) { bytes, fileName ->
+                com.example.premium.InvoicePdfHelper
+                    .saveAndOpenPdf(adminContext, bytes, fileName)
+                    .onSuccess { msg -> viewModel.showMessage(msg) }
+                    .onFailure {
+                        viewModel.showMessage("Invoice downloaded, but no PDF viewer is available.")
+                    }
+            }
+        },
+        onDownloadRefundPdf = { invoiceId, invoiceNumber, refundId ->
+            adminViewModel.downloadRefundPdf(invoiceId, invoiceNumber, refundId) { bytes, fileName ->
+                com.example.premium.InvoicePdfHelper
+                    .saveAndOpenPdf(adminContext, bytes, fileName)
+                    .onSuccess { msg -> viewModel.showMessage(msg) }
+                    .onFailure {
+                        viewModel.showMessage("Refund receipt downloaded, but no PDF viewer is available.")
+                    }
+            }
+        },
+        onResendInvoiceEmail = adminViewModel::resendInvoiceEmail,
         onBack = {
             viewModel.returnToMainView()
         }

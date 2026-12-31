@@ -23,7 +23,7 @@ enum class AdSdkInitState {
 }
 
 /**
- * Process-wide safe initializer for the Google Mobile Ads SDK.
+ * Process-wide safe initializer for the Google Mobile Ads SDK (Google Play variants only).
  *
  * Runs initialization off the main thread so app cold start and the Home screen
  * are never blocked. Ensures `MobileAds.initialize` is invoked at most once.

@@ -1434,4 +1434,95 @@ class PremiumViewModel(
             )
         }
     }
+
+    fun loadCustomerInvoices(signedInUser: AuthUserProfile?) {
+        if (signedInUser == null) {
+            _uiState.update {
+                it.copy(
+                    invoices = emptyList(),
+                    isLoadingInvoices = false,
+                    invoiceErrorMessage = null
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingInvoices = true, invoiceErrorMessage = null) }
+            val token = tokenProvider.getIdToken(forceRefresh = false).getOrElse { err ->
+                _uiState.update {
+                    it.copy(
+                        isLoadingInvoices = false,
+                        invoiceErrorMessage = err.message ?: "Sign in again to load your invoices."
+                    )
+                }
+                return@launch
+            }
+            when (val res = apiClient.fetchCustomerInvoices(token)) {
+                is PaymentsApiResult.Success -> _uiState.update {
+                    it.copy(
+                        invoices = res.data,
+                        isLoadingInvoices = false,
+                        invoiceErrorMessage = null
+                    )
+                }
+                is PaymentsApiResult.EndpointNotImplemented -> _uiState.update {
+                    it.copy(
+                        isLoadingInvoices = false,
+                        invoiceErrorMessage = "Billing invoices endpoint is not yet deployed on the server."
+                    )
+                }
+                is PaymentsApiResult.Unauthorized -> _uiState.update {
+                    it.copy(isLoadingInvoices = false, invoiceErrorMessage = res.message)
+                }
+                is PaymentsApiResult.NetworkError -> _uiState.update {
+                    it.copy(isLoadingInvoices = false, invoiceErrorMessage = res.message)
+                }
+                is PaymentsApiResult.ServerError -> _uiState.update {
+                    it.copy(isLoadingInvoices = false, invoiceErrorMessage = res.message)
+                }
+            }
+        }
+    }
+
+    fun downloadInvoicePdf(
+        invoice: InvoiceSummary,
+        signedInUser: AuthUserProfile?,
+        onPdfReady: (bytes: ByteArray, fileName: String) -> Unit
+    ) {
+        if (signedInUser == null) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(downloadingInvoiceId = invoice.invoiceId, invoiceErrorMessage = null) }
+            val token = tokenProvider.getIdToken(forceRefresh = false).getOrElse { err ->
+                _uiState.update {
+                    it.copy(
+                        downloadingInvoiceId = null,
+                        invoiceErrorMessage = err.message ?: "Sign in again to download this invoice."
+                    )
+                }
+                return@launch
+            }
+            when (val res = apiClient.downloadCustomerInvoicePdf(token, invoice.invoiceId)) {
+                is PaymentsApiResult.Success -> {
+                    _uiState.update { it.copy(downloadingInvoiceId = null) }
+                    onPdfReady(res.data, "VEYRA-Invoice-${invoice.invoiceNumber}.pdf")
+                }
+                is PaymentsApiResult.EndpointNotImplemented -> _uiState.update {
+                    it.copy(
+                        downloadingInvoiceId = null,
+                        invoiceErrorMessage = "Invoice PDF was not found on the server."
+                    )
+                }
+                is PaymentsApiResult.Unauthorized -> _uiState.update {
+                    it.copy(downloadingInvoiceId = null, invoiceErrorMessage = res.message)
+                }
+                is PaymentsApiResult.NetworkError -> _uiState.update {
+                    it.copy(downloadingInvoiceId = null, invoiceErrorMessage = res.message)
+                }
+                is PaymentsApiResult.ServerError -> _uiState.update {
+                    it.copy(downloadingInvoiceId = null, invoiceErrorMessage = res.message)
+                }
+            }
+        }
+    }
 }
+

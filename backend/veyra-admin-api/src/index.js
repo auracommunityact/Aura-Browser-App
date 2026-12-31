@@ -592,6 +592,49 @@ async function routeAdminRequest({ request, url, pathname, method, env, session,
     return await handleAuditLogsList(url, env, corsHeaders);
   }
 
+  if (pathname === "/v1/admin/invoices" && method === "GET") {
+    return await handleInvoicesList(url, env, corsHeaders);
+  }
+
+  const invRefundPdfMatch = pathname.match(/^\/v1\/admin\/invoices\/([^/]+)\/refunds\/([^/]+)\/pdf$/);
+  if (invRefundPdfMatch && method === "GET") {
+    return await handleInvoiceRefundPdf(
+      request,
+      decodeURIComponent(invRefundPdfMatch[1]),
+      decodeURIComponent(invRefundPdfMatch[2]),
+      env,
+      session,
+      corsHeaders
+    );
+  }
+
+  const invPdfMatch = pathname.match(/^\/v1\/admin\/invoices\/([^/]+)\/pdf$/);
+  if (invPdfMatch && method === "GET") {
+    return await handleInvoicePdf(
+      request,
+      decodeURIComponent(invPdfMatch[1]),
+      env,
+      session,
+      corsHeaders
+    );
+  }
+
+  const invResendMatch = pathname.match(/^\/v1\/admin\/invoices\/([^/]+)\/resend$/);
+  if (invResendMatch && method === "POST") {
+    return await handleInvoiceResend(
+      request,
+      decodeURIComponent(invResendMatch[1]),
+      env,
+      session,
+      corsHeaders
+    );
+  }
+
+  const invDetailMatch = pathname.match(/^\/v1\/admin\/invoices\/([^/]+)$/);
+  if (invDetailMatch && method === "GET") {
+    return await handleInvoiceDetail(decodeURIComponent(invDetailMatch[1]), env, corsHeaders);
+  }
+
   return jsonResponse(
     { ok: false, error: "not_found", message: "Admin endpoint not found." },
     404,
@@ -728,6 +771,9 @@ async function handleDashboard(env, session, corsHeaders) {
             String(env.USERS_API_BASE_URL).trim() &&
             env.USERS_READ_TOKEN &&
             String(env.USERS_READ_TOKEN).trim()
+        ),
+        invoicing_admin_configured: Boolean(
+          env.PAYMENTS_ADMIN_SECRET && String(env.PAYMENTS_ADMIN_SECRET).trim()
         ),
       },
       recent_notifications: (recentNotificationsRes.results || []).map(mapNotificationRow),
@@ -1805,6 +1851,179 @@ async function handleAuditLogsList(url, env, corsHeaders) {
       logs: (rowsRes.results || []).map(mapAuditLogRow),
     },
     200,
+    corsHeaders
+  );
+}
+
+// ============================================================================
+// Admin Billing / Invoices Proxy Handlers (`veyra-payments-api`)
+// ============================================================================
+
+async function callPaymentsAdmin(env, pathWithQuery, init = {}) {
+  const adminSecret = String(env.PAYMENTS_ADMIN_SECRET || "").trim();
+  if (!adminSecret) {
+    throw new HttpError(
+      503,
+      "invoices_unconfigured",
+      "PAYMENTS_ADMIN_SECRET is not configured on veyra-admin-api."
+    );
+  }
+  const baseUrl = String(env.PAYMENTS_API_BASE_URL || "https://veyra-payments-api.auralearning.workers.dev")
+    .trim()
+    .replace(/\/+$/, "");
+  const headers = {
+    "X-Internal-Admin-Secret": adminSecret,
+    ...(init.headers || {}),
+  };
+  const fetcher =
+    env.PAYMENTS_SERVICE && typeof env.PAYMENTS_SERVICE.fetch === "function"
+      ? (u, opts) => env.PAYMENTS_SERVICE.fetch(u, opts)
+      : (u, opts) => fetch(u, opts);
+
+  return await fetcher(`${baseUrl}${pathWithQuery}`, {
+    ...init,
+    headers,
+  });
+}
+
+async function handleInvoicesList(url, env, corsHeaders) {
+  const params = new URLSearchParams();
+  const q = url.searchParams.get("q");
+  const status = url.searchParams.get("status");
+  const limit = url.searchParams.get("limit");
+  if (q) params.set("q", q);
+  if (status) params.set("status", status);
+  if (limit) params.set("limit", limit);
+  const qs = params.toString();
+
+  const upstream = await callPaymentsAdmin(env, `/api/admin/invoices${qs ? `?${qs}` : ""}`, {
+    method: "GET",
+  });
+  const data = await safeReadJson(upstream);
+  return jsonResponse(
+    data || { ok: false, error: "upstream_error", message: "Invalid response from payments service." },
+    upstream.status,
+    corsHeaders
+  );
+}
+
+async function handleInvoiceDetail(invoiceId, env, corsHeaders) {
+  const upstream = await callPaymentsAdmin(
+    env,
+    `/api/admin/invoices/${encodeURIComponent(invoiceId)}`,
+    { method: "GET" }
+  );
+  const data = await safeReadJson(upstream);
+  return jsonResponse(
+    data || { ok: false, error: "upstream_error", message: "Invalid response from payments service." },
+    upstream.status,
+    corsHeaders
+  );
+}
+
+async function handleInvoicePdf(request, invoiceId, env, session, corsHeaders) {
+  const upstream = await callPaymentsAdmin(
+    env,
+    `/api/admin/invoices/${encodeURIComponent(invoiceId)}/pdf`,
+    { method: "GET" }
+  );
+  if (!upstream.ok) {
+    const errBody = await safeReadJson(upstream);
+    return jsonResponse(
+      errBody || { ok: false, error: "invoice_pdf_error", message: "Failed to fetch invoice PDF." },
+      upstream.status,
+      corsHeaders
+    );
+  }
+  const pdfBytes = await upstream.arrayBuffer();
+  await writeAuditLog(env.ADMIN_DB, {
+    actorEmail: session.email,
+    actorRole: session.role,
+    action: "INVOICE_PDF_DOWNLOAD",
+    targetType: "INVOICE",
+    targetId: invoiceId,
+    outcome: "SUCCESS",
+    summary: `Downloaded invoice PDF ${invoiceId}.`,
+    clientIpHash: await hashClientIp(request, env.ADMIN_SESSION_SECRET),
+  });
+  return new Response(pdfBytes, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/pdf",
+      "Content-Disposition":
+        upstream.headers.get("Content-Disposition") ||
+        `attachment; filename="VEYRA-Invoice-${invoiceId}.pdf"`,
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+      "X-Frame-Options": "DENY",
+      "Referrer-Policy": "no-referrer",
+      ...corsHeaders,
+    },
+  });
+}
+
+async function handleInvoiceRefundPdf(request, invoiceId, refundId, env, session, corsHeaders) {
+  const upstream = await callPaymentsAdmin(
+    env,
+    `/api/admin/invoices/${encodeURIComponent(invoiceId)}/refunds/${encodeURIComponent(refundId)}/pdf`,
+    { method: "GET" }
+  );
+  if (!upstream.ok) {
+    const errBody = await safeReadJson(upstream);
+    return jsonResponse(
+      errBody || { ok: false, error: "refund_pdf_error", message: "Failed to fetch refund receipt PDF." },
+      upstream.status,
+      corsHeaders
+    );
+  }
+  const pdfBytes = await upstream.arrayBuffer();
+  await writeAuditLog(env.ADMIN_DB, {
+    actorEmail: session.email,
+    actorRole: session.role,
+    action: "REFUND_PDF_DOWNLOAD",
+    targetType: "INVOICE_REFUND",
+    targetId: `${invoiceId}:${refundId}`,
+    outcome: "SUCCESS",
+    summary: `Downloaded refund receipt PDF ${refundId} for ${invoiceId}.`,
+    clientIpHash: await hashClientIp(request, env.ADMIN_SESSION_SECRET),
+  });
+  return new Response(pdfBytes, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/pdf",
+      "Content-Disposition":
+        upstream.headers.get("Content-Disposition") ||
+        `attachment; filename="VEYRA-Refund-${refundId}.pdf"`,
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+      "X-Frame-Options": "DENY",
+      "Referrer-Policy": "no-referrer",
+      ...corsHeaders,
+    },
+  });
+}
+
+async function handleInvoiceResend(request, invoiceId, env, session, corsHeaders) {
+  const upstream = await callPaymentsAdmin(
+    env,
+    `/api/admin/invoices/${encodeURIComponent(invoiceId)}/resend`,
+    { method: "POST" }
+  );
+  const data = await safeReadJson(upstream);
+  await writeAuditLog(env.ADMIN_DB, {
+    actorEmail: session.email,
+    actorRole: session.role,
+    action: "INVOICE_EMAIL_RESEND",
+    targetType: "INVOICE",
+    targetId: invoiceId,
+    outcome: data?.ok ? "SUCCESS" : "PENDING",
+    summary: `Resend invoice email requested for ${invoiceId} (${data?.email_delivery_status || "UNKNOWN"}).`,
+    metadata: { email_delivery_status: data?.email_delivery_status || null },
+    clientIpHash: await hashClientIp(request, env.ADMIN_SESSION_SECRET),
+  });
+  return jsonResponse(
+    data || { ok: false, error: "upstream_error", message: "Invalid response from payments service." },
+    upstream.status,
     corsHeaders
   );
 }
