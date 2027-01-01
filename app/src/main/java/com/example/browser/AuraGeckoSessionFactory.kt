@@ -98,6 +98,7 @@ interface GeckoSessionEventCallbacks {
         isIncognito: Boolean
     )
     fun onScrollChanged(tabId: String, scrollX: Int, scrollY: Int) {}
+    fun onSessionStateChanged(tabId: String, serializedState: String) {}
 }
 
 /**
@@ -701,6 +702,17 @@ object AuraGeckoSessionFactory {
                     )
                 } else {
                     callbacks.onSecurityStateChanged(tabId, evaluated)
+                }
+            }
+
+            override fun onSessionStateChange(
+                session: GeckoSession,
+                sessionState: GeckoSession.SessionState
+            ) {
+                if (isPopup || isIncognito) return
+                val serialized = runCatching { sessionState.toString() }.getOrNull()
+                if (!serialized.isNullOrBlank()) {
+                    callbacks.onSessionStateChanged(tabId, serialized)
                 }
             }
         }

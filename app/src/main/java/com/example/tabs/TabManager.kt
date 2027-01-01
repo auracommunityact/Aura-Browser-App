@@ -35,6 +35,8 @@ import org.json.JSONObject
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.PanZoomController
+import org.mozilla.geckoview.ScreenLength
 import java.lang.ref.WeakReference
 
 /**
@@ -81,16 +83,28 @@ class TabManager(
     private val evaluateSafeBrowsing: (requestUrl: String) -> SafeBrowsingVerdict = { SafeBrowsingVerdict.Safe },
     private val onContentBlocked: (uri: String, isAntiTrackingAdOrTracker: Boolean, isSafeBrowsingThreat: Boolean) -> Unit = { _, _, _ -> },
     private val onLoadErrorObserved: (tabId: String, error: WebErrorState) -> Unit = { _, _ -> },
-    private val onGeckoRuntimeReady: () -> Unit = {}
+    private val onGeckoRuntimeReady: () -> Unit = {},
+    private val onSessionSnapshotChanged: (snapshot: NormalSessionSnapshot, immediate: Boolean) -> Unit = { _, _ -> },
+    private val onTabSessionStateCaptured: (tabId: String, serializedState: String, isIncognito: Boolean) -> Unit = { _, _, _ -> },
+    private val readSavedTabSessionState: (tabId: String, storedPath: String?) -> String? = { _, _ -> null },
+    private val onTabStateDeleted: (tabId: String) -> Unit = {}
 ) {
     private val sessions = LinkedHashMap<String, GeckoSession>()
     private val activeMediaSessions = HashMap<String, org.mozilla.geckoview.MediaSession>()
     private val pendingAutoOpenSessionIds = HashSet<String>()
+    private val pendingRestoreTabIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val pendingScrollRestoreByTab = java.util.Collections.synchronizedMap(HashMap<String, Int>())
     private val sessionViewOwners = HashMap<String, WeakReference<GeckoView>>()
     private val lastOriginsByTab = HashMap<String, String>()
     private val popupsAllowedOrigins = HashSet<String>()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val manifestInspector = WebAppManifestInspector()
+    @Volatile
+    private var isPersistenceEnabled: Boolean = false
+    @Volatile
+    private var hasUserModifiedTabsBeforeRestore: Boolean = false
+    @Volatile
+    private var lastPersistedScrollY: Int = 0
     // Seed synchronously from PcModeStore so even the very first tab inherits isPcModeEnabled immediately
     private var currentPreferences: BrowserPreferences = BrowserPreferences(
         pcModeEnabled = PcModeStore.isPcModeEnabled(context)
@@ -128,7 +142,10 @@ class TabManager(
             if (originChanged) {
                 onOriginNavigated(tabId, oldOrigin, newOrigin)
             }
+            val validUrl = TabSessionStateSanitizer.sanitizeNavigableUrl(url)
+            var isNormal = false
             updateTab(tabId) { tab ->
+                isNormal = !tab.isIncognito
                 val nextSecurity = if (originChanged || !tab.securityState.isGeckoVerified) {
                     SiteSecurityEvaluator.initialStateForNavigation(url)
                 } else {
@@ -136,6 +153,7 @@ class TabManager(
                 }
                 tab.copy(
                     url = url,
+                    lastValidUrl = validUrl ?: tab.lastValidUrl,
                     isHomePage = false,
                     isSecure = nextSecurity.isVerifiedHttps,
                     securityState = nextSecurity,
@@ -143,6 +161,9 @@ class TabManager(
                     webAppManifest = if (originChanged) null else tab.webAppManifest,
                     lastUpdatedAt = System.currentTimeMillis()
                 )
+            }
+            if (isNormal) {
+                emitNormalSnapshot(immediate = false)
             }
         }
 
@@ -161,7 +182,7 @@ class TabManager(
             val tabSnapshot = _tabs.value.firstOrNull { it.id == tabId }
             val siteRule = tabSnapshot?.let { siteRuleLookup?.invoke(url, it.isIncognito) }
             val resolvedDesktop = siteRule?.desktopMode
-                ?: (currentPreferences.pcModeEnabled || currentPreferences.desktopModeDefault)
+                ?: (tabSnapshot?.isDesktopMode == true || currentPreferences.pcModeEnabled || currentPreferences.desktopModeDefault)
             updateTab(tabId) { tab ->
                 tab.copy(
                     url = url,
@@ -178,6 +199,9 @@ class TabManager(
                 )
             }
             if (tabSnapshot != null) {
+                if (!tabSnapshot.isIncognito) {
+                    emitNormalSnapshot(immediate = false)
+                }
                 applyPerSiteRuleToSession(
                     tabId = tabId,
                     url = url,
@@ -199,20 +223,42 @@ class TabManager(
         }
 
         override fun onPageStopped(tabId: String, success: Boolean) {
+            pendingRestoreTabIds.remove(tabId)
             val targetTab = _tabs.value.firstOrNull { it.id == tabId }
             updateTab(tabId) { tab ->
+                val validOnSuccess = if (success) {
+                    TabSessionStateSanitizer.sanitizeNavigableUrl(tab.url)
+                } else {
+                    null
+                }
                 tab.copy(
                     isLoading = false,
                     progress = if (success) 100 else 0,
+                    lastValidUrl = validOnSuccess ?: tab.lastValidUrl,
                     lastUpdatedAt = System.currentTimeMillis()
                 )
             }
             val latest = _tabs.value.firstOrNull { it.id == tabId } ?: targetTab
+            val pendingScrollY = pendingScrollRestoreByTab.remove(tabId)
+            if (success && pendingScrollY != null && pendingScrollY > 0) {
+                val liveSession = sessions[tabId]
+                if (liveSession != null) {
+                    runCatching {
+                        liveSession.panZoomController.scrollTo(
+                            ScreenLength.fromPixels(0.0),
+                            ScreenLength.fromPixels(pendingScrollY.toDouble()),
+                            PanZoomController.SCROLL_BEHAVIOR_AUTO
+                        )
+                    }.onFailure { err ->
+                        Log.w(TAG, "Scroll restore failed for tab $tabId: ${err.javaClass.simpleName}")
+                    }
+                }
+            }
             if (success && latest != null && !latest.isIncognito && latest.url.isNotBlank() && !latest.url.startsWith("about:")) {
                 val displayTitle = latest.title.takeIf { it.isNotBlank() }
                     ?: SearchUrlResolver.extractHost(latest.url)
                 onVisitRecorded(displayTitle, latest.url)
-                notifyNormalSessionChanged()
+                notifyNormalSessionChanged(immediate = true)
             }
         }
 
@@ -230,12 +276,30 @@ class TabManager(
         }
 
         override fun onTitleChanged(tabId: String, title: String) {
-            updateTab(tabId) { tab -> tab.copy(title = title) }
+            var isNormal = false
+            var changed = false
+            updateTab(tabId) { tab ->
+                isNormal = !tab.isIncognito
+                if (tab.title != title) {
+                    changed = true
+                    tab.copy(title = title, lastUpdatedAt = System.currentTimeMillis())
+                } else {
+                    tab
+                }
+            }
+            if (isNormal && changed) {
+                emitNormalSnapshot(immediate = false)
+            }
         }
 
         override fun onFaviconDiscovered(tabId: String, pageUrl: String, iconUrl: String) {
             val tab = _tabs.value.firstOrNull { it.id == tabId }
             if (tab != null && !tab.isIncognito) {
+                val cleanIcon = TabSessionStateSanitizer.sanitizeFaviconUrl(iconUrl)
+                if (cleanIcon != null && tab.faviconUrl != cleanIcon) {
+                    updateTab(tabId) { it.copy(faviconUrl = cleanIcon) }
+                    emitNormalSnapshot(immediate = false)
+                }
                 onFaviconDiscovered(pageUrl, iconUrl)
             }
         }
@@ -252,16 +316,27 @@ class TabManager(
             canGoBack: Boolean?,
             canGoForward: Boolean?
         ) {
+            var isNormal = false
+            var changed = false
             updateTab(tabId) { tab ->
-                tab.copy(
-                    canGoBack = canGoBack ?: tab.canGoBack,
-                    canGoForward = canGoForward ?: tab.canGoForward
-                )
+                isNormal = !tab.isIncognito
+                val nextBack = canGoBack ?: tab.canGoBack
+                val nextForward = canGoForward ?: tab.canGoForward
+                if (nextBack != tab.canGoBack || nextForward != tab.canGoForward) {
+                    changed = true
+                    tab.copy(canGoBack = nextBack, canGoForward = nextForward)
+                } else {
+                    tab
+                }
+            }
+            if (isNormal && changed) {
+                emitNormalSnapshot(immediate = false)
             }
         }
 
         override fun onLoadError(tabId: String, error: WebErrorState) {
             updateTab(tabId) { tab ->
+                // Preserve lastValidUrl so recovery can restore the last known working page
                 tab.copy(
                     isLoading = false,
                     progress = 0,
@@ -274,16 +349,25 @@ class TabManager(
         override fun onSessionCrashed(tabId: String) {
             val tab = _tabs.value.firstOrNull { it.id == tabId } ?: return
             closeSession(tabId)
+            // Keep saved SessionState & lastValidUrl intact so reload/restore recovers cleanly
+            if (!tab.isIncognito && !tab.isHomePage && (tab.url.isNotBlank() || tab.lastValidUrl.isNotBlank())) {
+                pendingRestoreTabIds.add(tabId)
+            }
+            val safeRecoveryUrl = tab.lastValidUrl.ifBlank { tab.url }
             updateTab(tabId) {
                 it.copy(
                     isLoading = false,
                     progress = 0,
+                    isSuspended = false,
                     errorState = WebErrorState(
                         errorCode = -999,
-                        description = "This webpage process stopped unexpectedly. Tap Retry to reload safely.",
-                        failingUrl = it.url
+                        description = "This webpage process stopped unexpectedly. Tap Retry to restore safely.",
+                        failingUrl = safeRecoveryUrl
                     )
                 )
+            }
+            if (!tab.isIncognito) {
+                emitNormalSnapshot(immediate = true)
             }
         }
 
@@ -418,14 +502,30 @@ class TabManager(
         }
 
         override fun onScrollChanged(tabId: String, scrollX: Int, scrollY: Int) {
+            val clampedY = scrollY.coerceAtLeast(0)
             if (tabId == _activeTabId.value) {
-                _activeTabScrollY.value = scrollY.coerceAtLeast(0)
+                _activeTabScrollY.value = clampedY
             }
+            var isNormal = false
+            updateTab(tabId) { tab ->
+                isNormal = !tab.isIncognito
+                if (tab.scrollY != clampedY) tab.copy(scrollY = clampedY) else tab
+            }
+            if (isNormal && tabId == _activeTabId.value && kotlin.math.abs(clampedY - lastPersistedScrollY) >= 64) {
+                lastPersistedScrollY = clampedY
+                emitNormalSnapshot(immediate = false)
+            }
+        }
+
+        override fun onSessionStateChanged(tabId: String, serializedState: String) {
+            val tab = _tabs.value.firstOrNull { it.id == tabId } ?: return
+            if (tab.isIncognito || tab.isHomePage) return
+            onTabSessionStateCaptured(tabId, serializedState, false)
         }
     }
 
     init {
-        createTab(isIncognito = false)
+        createTabInternal(isIncognito = false, markUserModified = false)
     }
 
     private fun runOnMainThread(action: () -> Unit) {
@@ -768,11 +868,10 @@ class TabManager(
                 }
             }
             sessions[tabId] = created
-            if (tab.isSuspended) {
-                updateTab(tabId) { it.copy(isSuspended = false, lastAccessedAt = System.currentTimeMillis()) }
-                if (!tab.isHomePage && tab.url.isNotBlank()) {
-                    created.loadUri(tab.url)
-                }
+            val wasPendingRestore = pendingRestoreTabIds.remove(tabId)
+            val needsRestore = tab.isSuspended || wasPendingRestore
+            if (needsRestore) {
+                restoreTabStateOrFallback(tab = tab, session = created)
             }
             enforceSmartTabMemoryLimit()
             created
@@ -833,7 +932,100 @@ class TabManager(
         )
         toSuspend.forEach { suspendId ->
             closeSession(suspendId)
+            val suspendedTab = _tabs.value.firstOrNull { it.id == suspendId }
+            if (suspendedTab != null && !suspendedTab.isIncognito && !suspendedTab.isHomePage) {
+                pendingRestoreTabIds.add(suspendId)
+            }
             updateTab(suspendId) { it.copy(isSuspended = true, isLoading = false, progress = 0) }
+        }
+    }
+
+    /**
+     * Attempts to restore a tab's serialized GeckoView `SessionState` first; falls back to
+     * loading its last valid URL if state is absent, corrupted, or `restoreState` throws.
+     * Never causes duplicate reloads or blank screens.
+     */
+    private fun restoreTabStateOrFallback(tab: BrowserTab, session: GeckoSession) {
+        if (tab.isHomePage) {
+            updateTab(tab.id) { it.copy(isSuspended = false, isLoading = false, progress = 0) }
+            return
+        }
+        val fallbackUrl = TabSessionStateSanitizer.sanitizeNavigableUrl(tab.url)
+            ?: TabSessionStateSanitizer.sanitizeNavigableUrl(tab.lastValidUrl)
+
+        var stateRestored = false
+        if (!tab.isIncognito) {
+            val savedJson = runCatching {
+                readSavedTabSessionState(tab.id, tab.sessionStatePath)
+            }.getOrNull()
+            if (!savedJson.isNullOrBlank() && TabSessionStateSanitizer.isValidRestorableStateJson(savedJson)) {
+                val parsedState = runCatching {
+                    GeckoSession.SessionState.fromString(savedJson)
+                }.getOrNull()
+                if (parsedState != null) {
+                    stateRestored = runCatching {
+                        session.restoreState(parsedState)
+                        true
+                    }.onFailure { err ->
+                        Log.w(TAG, "GeckoSession.restoreState failed for tab ${tab.id}; falling back to URL: ${err.javaClass.simpleName}")
+                    }.getOrDefault(false)
+                }
+            }
+        }
+
+        if (stateRestored) {
+            pendingScrollRestoreByTab.remove(tab.id)
+            updateTab(tab.id) {
+                it.copy(
+                    isSuspended = false,
+                    errorState = null,
+                    lastAccessedAt = System.currentTimeMillis()
+                )
+            }
+        } else if (fallbackUrl != null) {
+            if (tab.scrollY > 0) {
+                pendingScrollRestoreByTab[tab.id] = tab.scrollY
+            } else {
+                pendingScrollRestoreByTab.remove(tab.id)
+            }
+            updateTab(tab.id) {
+                it.copy(
+                    url = fallbackUrl,
+                    lastValidUrl = it.lastValidUrl.ifBlank { fallbackUrl },
+                    isSuspended = false,
+                    isLoading = true,
+                    progress = 0,
+                    errorState = null,
+                    lastAccessedAt = System.currentTimeMillis()
+                )
+            }
+            runCatching {
+                session.loadUri(fallbackUrl)
+            }.onFailure { err ->
+                pendingScrollRestoreByTab.remove(tab.id)
+                Log.w(TAG, "Fallback loadUri failed for tab ${tab.id}: ${err.javaClass.simpleName}")
+                updateTab(tab.id) {
+                    it.copy(
+                        isLoading = false,
+                        progress = 0,
+                        errorState = WebErrorState(
+                            errorCode = -1004,
+                            description = "Could not restore this page right now. Tap Retry to reload.",
+                            failingUrl = fallbackUrl
+                        )
+                    )
+                }
+            }
+        } else {
+            updateTab(tab.id) {
+                it.copy(
+                    isHomePage = true,
+                    isSuspended = false,
+                    isLoading = false,
+                    progress = 0,
+                    errorState = null
+                )
+            }
         }
     }
 
@@ -889,7 +1081,26 @@ class TabManager(
         switchToNewTab: Boolean = true,
         ghostIdentityId: String? = null,
         ghostContextId: String? = null
+    ): BrowserTab = createTabInternal(
+        initialUrl = initialUrl,
+        isIncognito = isIncognito,
+        switchToNewTab = switchToNewTab,
+        ghostIdentityId = ghostIdentityId,
+        ghostContextId = ghostContextId,
+        markUserModified = true
+    )
+
+    private fun createTabInternal(
+        initialUrl: String? = null,
+        isIncognito: Boolean = false,
+        switchToNewTab: Boolean = true,
+        ghostIdentityId: String? = null,
+        ghostContextId: String? = null,
+        markUserModified: Boolean = true
     ): BrowserTab {
+        if (markUserModified) {
+            hasUserModifiedTabsBeforeRestore = true
+        }
         val rawSafeUrl = initialUrl?.takeIf { it.isNotBlank() }
         val pcActive = currentPreferences.pcModeEnabled || PcModeStore.isPcModeEnabled(context)
         val safeUrl = if (rawSafeUrl != null && pcActive) {
@@ -906,6 +1117,7 @@ class TabManager(
         } else {
             SiteSecurityState()
         }
+        val sanitizedInitialUrl = TabSessionStateSanitizer.sanitizeNavigableUrl(safeUrl).orEmpty()
         val tab = BrowserTab(
             url = safeUrl.orEmpty(),
             title = if (safeUrl != null) SearchUrlResolver.extractHost(safeUrl) else if (isIncognito) "Ghost Tab" else "New Tab",
@@ -917,6 +1129,8 @@ class TabManager(
             isSuspended = false,
             ghostIdentityId = if (isIncognito) ghostIdentityId else null,
             ghostContextId = resolvedPrivateContext,
+            lastValidUrl = sanitizedInitialUrl,
+            createdAt = now,
             lastUpdatedAt = now,
             lastAccessedAt = now
         )
@@ -937,13 +1151,14 @@ class TabManager(
             }
             session?.loadUri(safeUrl)
         }
-        if (!isIncognito) notifyNormalSessionChanged()
+        if (!isIncognito) notifyNormalSessionChanged(immediate = true)
         return tab
     }
 
     fun selectTab(tabId: String) {
         val target = _tabs.value.firstOrNull { it.id == tabId } ?: return
         val previousId = _activeTabId.value
+        val activeChanged = previousId != tabId
         if (previousId != null && previousId != tabId) {
             if (_activePopupWindow.value?.parentTabId == previousId) {
                 closeActivePopup()
@@ -955,8 +1170,10 @@ class TabManager(
             }
         }
         _activeTabId.value = tabId
+        _activeTabScrollY.value = target.scrollY
+        lastPersistedScrollY = target.scrollY
         updateTab(tabId) { it.copy(lastAccessedAt = System.currentTimeMillis()) }
-        if (target.isSuspended && !target.isHomePage && target.url.isNotBlank()) {
+        if (target.isSuspended && !target.isHomePage && (target.url.isNotBlank() || target.lastValidUrl.isNotBlank())) {
             wakeSuspendedTab(tabId)
         } else {
             promoteActiveSession(sessions[tabId])
@@ -979,6 +1196,12 @@ class TabManager(
             )
         }
         enforceSmartTabMemoryLimit()
+        if (activeChanged && !target.isIncognito) {
+            emitNormalSnapshot(immediate = true)
+        } else if (activeChanged) {
+            // Keep persisted active normal tab unchanged when temporarily viewing Ghost mode
+            emitNormalSnapshot(immediate = false)
+        }
     }
 
     /**
@@ -1014,6 +1237,8 @@ class TabManager(
 
     fun loadUrlInTab(tabId: String, url: String) {
         if (url.isBlank()) return
+        hasUserModifiedTabsBeforeRestore = true
+        pendingRestoreTabIds.remove(tabId)
         val pcActive = currentPreferences.pcModeEnabled || PcModeStore.isPcModeEnabled(context)
         val effectiveUrl = if (pcActive) {
             DesktopSpoofInjector.rewriteMobileSubdomainToDesktop(url) ?: url
@@ -1040,6 +1265,8 @@ class TabManager(
         updateTab(tabId) {
             it.copy(
                 url = effectiveUrl,
+                lastValidUrl = TabSessionStateSanitizer.sanitizeNavigableUrl(it.lastValidUrl)
+                    ?: TabSessionStateSanitizer.sanitizeNavigableUrl(effectiveUrl).orEmpty(),
                 isHomePage = false,
                 isSuspended = false,
                 isDesktopMode = resolvedDesktop,
@@ -1051,6 +1278,9 @@ class TabManager(
                 lastUpdatedAt = now,
                 lastAccessedAt = now
             )
+        }
+        if (tabBeforeLoad != null && !tabBeforeLoad.isIncognito) {
+            emitNormalSnapshot(immediate = true)
         }
         runOnMainThread {
             val session = getOrCreateSession(tabId) ?: return@runOnMainThread
@@ -1089,20 +1319,36 @@ class TabManager(
         if (_activePopupWindow.value?.parentTabId == tabId) {
             closeActivePopup()
         }
+        pendingRestoreTabIds.remove(tabId)
         val oldOrigin = lastOriginsByTab.remove(tabId)
         if (oldOrigin != null) {
             onOriginNavigated(tabId, oldOrigin, null)
         }
         sessions[tabId]?.stop()
+        var isNormal = false
         updateTab(tabId) {
+            isNormal = !it.isIncognito
             it.copy(
+                url = "",
+                lastValidUrl = "",
+                title = if (it.isIncognito) "Ghost Tab" else "New Tab",
+                faviconUrl = null,
+                sessionStatePath = null,
+                scrollY = 0,
                 isHomePage = true,
                 isLoading = false,
                 progress = 0,
+                canGoBack = false,
+                canGoForward = false,
                 errorState = null,
                 pendingSslError = null,
-                webAppManifest = null
+                webAppManifest = null,
+                lastUpdatedAt = System.currentTimeMillis()
             )
+        }
+        if (isNormal) {
+            onTabStateDeleted(tabId)
+            emitNormalSnapshot(immediate = true)
         }
     }
 
@@ -1409,6 +1655,8 @@ class TabManager(
         }
         onTabClosedCallback(tabId)
         lastOriginsByTab.remove(tabId)
+        pendingRestoreTabIds.remove(tabId)
+        pendingScrollRestoreByTab.remove(tabId)
 
         if (!removed.isIncognito && !removed.isHomePage && removed.url.isNotBlank()) {
             onClosedTabSaved(removed.title, removed.url)
@@ -1431,21 +1679,29 @@ class TabManager(
 
         if (remaining.isEmpty()) {
             _tabs.value = emptyList()
-            createTab(isIncognito = false)
+            if (!removed.isIncognito) {
+                onTabStateDeleted(tabId)
+            }
+            createTabInternal(isIncognito = false, markUserModified = true)
         } else {
             _tabs.value = remaining
+            if (!removed.isIncognito) {
+                onTabStateDeleted(tabId)
+            }
             if (_activeTabId.value == tabId) {
                 val nextIndex = (index - 1).coerceAtLeast(0).coerceAtMost(remaining.lastIndex)
                 val nextId = remaining[nextIndex].id
                 _activeTabId.value = nextId
                 val nextTab = remaining[nextIndex]
-                if (nextTab.isSuspended && !nextTab.isHomePage && nextTab.url.isNotBlank()) {
+                _activeTabScrollY.value = nextTab.scrollY
+                lastPersistedScrollY = nextTab.scrollY
+                if (nextTab.isSuspended && !nextTab.isHomePage && (nextTab.url.isNotBlank() || nextTab.lastValidUrl.isNotBlank())) {
                     wakeSuspendedTab(nextId)
                 } else {
                     promoteActiveSession(sessions[nextId])
                 }
             }
-            if (!removed.isIncognito) notifyNormalSessionChanged()
+            if (!removed.isIncognito) notifyNormalSessionChanged(immediate = true)
         }
     }
 
@@ -1458,8 +1714,13 @@ class TabManager(
         toClose.forEach { tab ->
             onTabClosedCallback(tab.id)
             lastOriginsByTab.remove(tab.id)
-            if (!tab.isIncognito && !tab.isHomePage && tab.url.isNotBlank()) {
-                onClosedTabSaved(tab.title, tab.url)
+            pendingRestoreTabIds.remove(tab.id)
+            pendingScrollRestoreByTab.remove(tab.id)
+            if (!tab.isIncognito) {
+                onTabStateDeleted(tab.id)
+                if (!tab.isHomePage && tab.url.isNotBlank()) {
+                    onClosedTabSaved(tab.title, tab.url)
+                }
             }
             closeSession(tab.id)
         }
@@ -1472,19 +1733,21 @@ class TabManager(
         val remaining = _tabs.value.filter { it.isIncognito != incognitoMode }
         if (remaining.isEmpty()) {
             _tabs.value = emptyList()
-            createTab(isIncognito = false)
+            createTabInternal(isIncognito = false, markUserModified = true)
         } else {
             _tabs.value = remaining
             if (_activeTabId.value !in remaining.map { it.id }) {
                 val nextTab = remaining.first()
                 _activeTabId.value = nextTab.id
-                if (nextTab.isSuspended && !nextTab.isHomePage && nextTab.url.isNotBlank()) {
+                if (nextTab.isSuspended && !nextTab.isHomePage && (nextTab.url.isNotBlank() || nextTab.lastValidUrl.isNotBlank())) {
                     wakeSuspendedTab(nextTab.id)
                 } else {
                     promoteActiveSession(sessions[nextTab.id])
                 }
             }
-            notifyNormalSessionChanged()
+            if (!incognitoMode) {
+                notifyNormalSessionChanged(immediate = true)
+            }
         }
     }
 
@@ -1511,13 +1774,229 @@ class TabManager(
         }
     }
 
+    /**
+     * Enables persistent session auto-saving once the initial startup restore check completes
+     * (prevents the blank placeholder tab created in [init] from wiping a saved session).
+     */
+    fun markPersistenceReady() {
+        isPersistenceEnabled = true
+    }
+
+    fun isPersistenceReady(): Boolean = isPersistenceEnabled
+
+    /**
+     * Restores the persisted normal browsing session in exact saved tab order and activates
+     * the exact saved active tab without reloading background tabs unnecessarily.
+     *
+     * Returns the restored active [BrowserTab], or `null` if no restorable session existed
+     * or the user already opened/navigated a tab before startup loading finished.
+     */
+    fun restorePersistedSession(restored: RestoredBrowserSession): BrowserTab? {
+        if (!restored.hasRestorableTabs) {
+            isPersistenceEnabled = true
+            return null
+        }
+
+        val currentTabs = _tabs.value
+        val onlyInitialPlaceholder = currentTabs.size == 1 &&
+            !currentTabs.first().isIncognito &&
+            currentTabs.first().isHomePage &&
+            currentTabs.first().url.isBlank()
+
+        val mergeWithUserTabs = hasUserModifiedTabsBeforeRestore && !onlyInitialPlaceholder
+
+        val restoredBrowserTabs = restored.tabs.map { record ->
+            val fallbackUrl = record.resolveFallbackUrl().orEmpty()
+            val effectiveHome = record.isHomePage || fallbackUrl.isBlank()
+            BrowserTab(
+                id = record.tabId,
+                url = if (effectiveHome) "" else record.url.ifBlank { fallbackUrl },
+                lastValidUrl = if (effectiveHome) "" else record.lastValidUrl.ifBlank { fallbackUrl },
+                title = record.title.ifBlank {
+                    if (effectiveHome) "New Tab" else SearchUrlResolver.extractHost(fallbackUrl)
+                },
+                faviconUrl = if (effectiveHome) null else record.faviconUrl,
+                sessionStatePath = if (effectiveHome) null else record.sessionStatePath,
+                isIncognito = false,
+                isDesktopMode = record.isDesktopMode || currentPreferences.desktopModeDefault || currentPreferences.pcModeEnabled,
+                isLoading = false,
+                progress = 0,
+                isSecure = !effectiveHome && fallbackUrl.startsWith("https://", ignoreCase = true),
+                securityState = if (effectiveHome) {
+                    SiteSecurityState()
+                } else {
+                    SiteSecurityEvaluator.initialStateForNavigation(fallbackUrl)
+                },
+                canGoBack = if (effectiveHome) false else record.canGoBack,
+                canGoForward = if (effectiveHome) false else record.canGoForward,
+                isHomePage = effectiveHome,
+                // Keep all restored web tabs lazy so background tabs never reload unnecessarily
+                isSuspended = !effectiveHome,
+                scrollY = record.scrollY,
+                createdAt = record.createdAt,
+                lastUpdatedAt = record.lastUpdatedAt,
+                lastAccessedAt = record.lastAccessedAt
+            )
+        }
+
+        if (restoredBrowserTabs.isEmpty()) {
+            isPersistenceEnabled = true
+            return null
+        }
+
+        if (mergeWithUserTabs) {
+            // Preserve tabs opened via deep link / user interaction during startup AND merge saved
+            // tabs ahead of them so no previously open tabs are ever lost on the next snapshot save.
+            val existingIds = currentTabs.mapTo(HashSet()) { it.id }
+            val existingNormalTabs = currentTabs.filter { !it.isIncognito }
+            val existingIncognito = currentTabs.filter { it.isIncognito }
+            val tabsToPrepend = restoredBrowserTabs.filter { it.id !in existingIds }
+            if (tabsToPrepend.isNotEmpty()) {
+                _tabs.value = tabsToPrepend + existingNormalTabs + existingIncognito
+                tabsToPrepend.forEach { tab ->
+                    if (!tab.isHomePage && (tab.url.isNotBlank() || tab.lastValidUrl.isNotBlank())) {
+                        pendingRestoreTabIds.add(tab.id)
+                    }
+                }
+            }
+            if (_activeTabId.value == null) {
+                _activeTabId.value = existingNormalTabs.firstOrNull()?.id
+                    ?: currentTabs.firstOrNull()?.id
+                    ?: tabsToPrepend.firstOrNull()?.id
+            }
+            isPersistenceEnabled = true
+            emitNormalSnapshot(immediate = false)
+            return null
+        }
+
+        val placeholderIds = if (onlyInitialPlaceholder) currentTabs.map { it.id } else emptyList()
+        placeholderIds.forEach { closeSession(it) }
+
+        val targetActiveId = restored.activeTabId
+            ?.takeIf { id -> restoredBrowserTabs.any { it.id == id } }
+            ?: restoredBrowserTabs.maxByOrNull { it.lastAccessedAt }?.id
+            ?: restoredBrowserTabs.first().id
+
+        // Preserve any incognito tabs somehow created before restore finished
+        val existingIncognito = currentTabs.filter { it.isIncognito }
+        _tabs.value = restoredBrowserTabs + existingIncognito
+        _activeTabId.value = targetActiveId
+
+        val activeTab = restoredBrowserTabs.first { it.id == targetActiveId }
+        _activeTabScrollY.value = activeTab.scrollY
+        lastPersistedScrollY = activeTab.scrollY
+
+        restoredBrowserTabs.forEach { tab ->
+            if (!tab.isHomePage && (tab.url.isNotBlank() || tab.lastValidUrl.isNotBlank())) {
+                pendingRestoreTabIds.add(tab.id)
+            }
+        }
+
+        isPersistenceEnabled = true
+        emitNormalSnapshot(immediate = false)
+        return activeTab
+    }
+
+    /**
+     * Updates stored favicon URL on any open normal tab matching the given page URL/domain.
+     */
+    fun updateTabFavicon(pageUrl: String, iconUrl: String) {
+        val cleanIcon = TabSessionStateSanitizer.sanitizeFaviconUrl(iconUrl) ?: return
+        val targetOrigin = OriginNormalizer.normalizeOrigin(pageUrl) ?: return
+        var updatedAny = false
+        _tabs.update { current ->
+            current.map { tab ->
+                if (!tab.isIncognito &&
+                    !tab.isHomePage &&
+                    OriginNormalizer.normalizeOrigin(tab.url) == targetOrigin &&
+                    tab.faviconUrl != cleanIcon
+                ) {
+                    updatedAny = true
+                    tab.copy(faviconUrl = cleanIcon)
+                } else {
+                    tab
+                }
+            }
+        }
+        if (updatedAny) {
+            emitNormalSnapshot(immediate = false)
+        }
+    }
+
+    /**
+     * Builds an immutable snapshot of all normal (non-incognito) tabs for persistence.
+     */
+    fun exportNormalSessionSnapshot(): NormalSessionSnapshot {
+        val normalTabs = _tabs.value.filter { !it.isIncognito }
+        val activeId = _activeTabId.value
+            ?.takeIf { id -> normalTabs.any { it.id == id } }
+            ?: normalTabs.maxByOrNull { it.lastAccessedAt }?.id
+            ?: normalTabs.firstOrNull()?.id
+
+        val records = normalTabs.mapIndexed { index, tab ->
+            val cleanUrl = TabSessionStateSanitizer.sanitizeNavigableUrl(tab.url).orEmpty()
+            val cleanLastValid = TabSessionStateSanitizer.sanitizeNavigableUrl(tab.lastValidUrl)
+                ?: cleanUrl
+            val isHome = tab.isHomePage || (cleanUrl.isBlank() && cleanLastValid.isBlank())
+            PersistedTabRecord(
+                tabId = tab.id,
+                url = if (isHome) "" else cleanUrl,
+                lastValidUrl = if (isHome) "" else cleanLastValid,
+                title = TabSessionStateSanitizer.sanitizeTitle(tab.title, cleanLastValid.ifBlank { cleanUrl }, isHome),
+                faviconUrl = if (isHome) null else TabSessionStateSanitizer.sanitizeFaviconUrl(tab.faviconUrl),
+                sessionStatePath = if (isHome) null else tab.sessionStatePath,
+                tabOrder = index,
+                isHomePage = isHome,
+                isDesktopMode = tab.isDesktopMode,
+                canGoBack = if (isHome) false else tab.canGoBack,
+                canGoForward = if (isHome) false else tab.canGoForward,
+                scrollY = tab.scrollY.coerceAtLeast(0),
+                isSuspended = tab.isSuspended,
+                createdAt = tab.createdAt,
+                lastUpdatedAt = tab.lastUpdatedAt,
+                lastAccessedAt = tab.lastAccessedAt
+            )
+        }
+        return NormalSessionSnapshot(
+            tabs = records,
+            activeTabId = activeId,
+            capturedAt = System.currentTimeMillis()
+        )
+    }
+
+    /**
+     * Releases background GeckoSessions under OS memory pressure while keeping all tab
+     * metadata and saved session states intact for instant restoration on return.
+     */
+    fun onMemoryPressure(isCritical: Boolean) {
+        val activeId = _activeTabId.value
+        val splitId = protectedSplitTabId
+        sessions.keys.toList().forEach { tabId ->
+            val isProtected = tabId == activeId || tabId == splitId
+            if (!isProtected || isCritical) {
+                val tab = _tabs.value.firstOrNull { it.id == tabId }
+                if (tab != null && !isProtected) {
+                    closeSession(tabId)
+                    if (!tab.isIncognito && !tab.isHomePage) {
+                        pendingRestoreTabIds.add(tabId)
+                    }
+                    updateTab(tabId) { it.copy(isSuspended = true, isLoading = false, progress = 0) }
+                }
+            }
+        }
+        emitNormalSnapshot(immediate = true)
+    }
+
     fun onPause() {
         if (GeckoRuntimeProvider.webAuthnActivityDelegate.hasPendingRequest()) {
             return
         }
         sessions.values.forEach { throttleBackgroundSession(it) }
         _activePopupWindow.value?.session?.let { throttleBackgroundSession(it) }
-        enforceSmartTabMemoryLimit()
+        // Keep up to MAX_WARM_SESSIONS alive on routine backgrounding so returning from
+        // Home or Recent Apps never reloads recently viewed tabs just because time passed.
+        enforceSmartTabMemoryLimit(idleThresholdMs = Long.MAX_VALUE)
+        emitNormalSnapshot(immediate = true)
     }
 
     fun onResume() {
@@ -1528,11 +2007,16 @@ class TabManager(
         _activePopupWindow.value?.session?.let { promoteActiveSession(it) }
     }
 
-    fun destroyAll() {
+    fun destroyAll(skipFlush: Boolean = false) {
+        if (!skipFlush) {
+            emitNormalSnapshot(immediate = true)
+        }
         closeActivePopup()
         val hasIncognito = _tabs.value.any { it.isIncognito }
         _tabs.value.forEach { onTabClosedCallback(it.id) }
         lastOriginsByTab.clear()
+        pendingRestoreTabIds.clear()
+        pendingScrollRestoreByTab.clear()
         sessions.values.forEach { session ->
             try {
                 session.stop()
@@ -1572,11 +2056,17 @@ class TabManager(
         }
     }
 
-    private fun notifyNormalSessionChanged() {
+    private fun emitNormalSnapshot(immediate: Boolean) {
+        if (!isPersistenceEnabled) return
+        onSessionSnapshotChanged(exportNormalSessionSnapshot(), immediate)
+    }
+
+    private fun notifyNormalSessionChanged(immediate: Boolean = false) {
         val urls = _tabs.value
             .filter { !it.isIncognito && !it.isHomePage && it.url.isNotBlank() }
             .map { it.url }
         onSessionChanged(urls)
+        emitNormalSnapshot(immediate = immediate)
     }
 
     companion object {

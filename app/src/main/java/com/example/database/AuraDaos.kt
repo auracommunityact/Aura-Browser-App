@@ -352,3 +352,59 @@ interface AiAssistantDao {
     suspend fun clearMessagesForConversation(conversationId: Long)
 }
 
+@Dao
+interface TabSessionDao {
+    @Query("SELECT * FROM persisted_tabs ORDER BY tabOrder ASC")
+    fun observeAllTabs(): Flow<List<PersistedTabEntity>>
+
+    @Query("SELECT * FROM persisted_tabs ORDER BY tabOrder ASC")
+    suspend fun getAllTabsSnapshot(): List<PersistedTabEntity>
+
+    @Query("SELECT * FROM browser_session_meta WHERE id = 1 LIMIT 1")
+    fun observeSessionMeta(): Flow<BrowserSessionMetaEntity?>
+
+    @Query("SELECT * FROM browser_session_meta WHERE id = 1 LIMIT 1")
+    suspend fun getSessionMeta(): BrowserSessionMetaEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTabs(tabs: List<PersistedTabEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTab(tab: PersistedTabEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSessionMeta(meta: BrowserSessionMetaEntity)
+
+    @Query("UPDATE persisted_tabs SET sessionStatePath = :path, lastUpdatedAt = :updatedAt WHERE tabId = :tabId")
+    suspend fun updateSessionStatePath(tabId: String, path: String?, updatedAt: Long)
+
+    @Query("UPDATE browser_session_meta SET activeTabId = :activeTabId, lastSavedAt = :savedAt, wasCleanExit = :wasCleanExit WHERE id = 1")
+    suspend fun updateSessionMetaStatus(activeTabId: String?, savedAt: Long, wasCleanExit: Boolean)
+
+    @Query("DELETE FROM persisted_tabs WHERE tabId NOT IN (:keepIds)")
+    suspend fun deleteTabsNotIn(keepIds: List<String>)
+
+    @Query("DELETE FROM persisted_tabs WHERE tabId = :tabId")
+    suspend fun deleteTabById(tabId: String)
+
+    @Query("DELETE FROM persisted_tabs")
+    suspend fun clearAllTabs()
+
+    @Query("DELETE FROM browser_session_meta")
+    suspend fun clearSessionMeta()
+
+    @androidx.room.Transaction
+    suspend fun replaceSessionSnapshot(
+        tabs: List<PersistedTabEntity>,
+        meta: BrowserSessionMetaEntity
+    ) {
+        if (tabs.isEmpty()) {
+            clearAllTabs()
+        } else {
+            val keepIds = tabs.map { it.tabId }
+            deleteTabsNotIn(keepIds)
+            upsertTabs(tabs)
+        }
+        upsertSessionMeta(meta)
+    }
+}

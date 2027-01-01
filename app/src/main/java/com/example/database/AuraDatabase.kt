@@ -16,9 +16,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         WebsitePermissionEntity::class,
         WebsiteNotificationEntity::class,
         AiConversationEntity::class,
-        AiMessageEntity::class
+        AiMessageEntity::class,
+        PersistedTabEntity::class,
+        BrowserSessionMetaEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class AuraDatabase : RoomDatabase() {
@@ -29,6 +31,7 @@ abstract class AuraDatabase : RoomDatabase() {
     abstract fun websitePermissionDao(): WebsitePermissionDao
     abstract fun websiteNotificationDao(): WebsiteNotificationDao
     abstract fun aiAssistantDao(): AiAssistantDao
+    abstract fun tabSessionDao(): TabSessionDao
 
     companion object {
         @Volatile
@@ -145,13 +148,59 @@ abstract class AuraDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `persisted_tabs` (
+                        `tabId` TEXT NOT NULL,
+                        `url` TEXT NOT NULL,
+                        `lastValidUrl` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `faviconUrl` TEXT,
+                        `sessionStatePath` TEXT,
+                        `tabOrder` INTEGER NOT NULL,
+                        `isHomePage` INTEGER NOT NULL DEFAULT 0,
+                        `isDesktopMode` INTEGER NOT NULL DEFAULT 0,
+                        `canGoBack` INTEGER NOT NULL DEFAULT 0,
+                        `canGoForward` INTEGER NOT NULL DEFAULT 0,
+                        `scrollY` INTEGER NOT NULL DEFAULT 0,
+                        `isSuspended` INTEGER NOT NULL DEFAULT 0,
+                        `createdAt` INTEGER NOT NULL,
+                        `lastUpdatedAt` INTEGER NOT NULL,
+                        `lastAccessedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`tabId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_persisted_tabs_tabOrder` ON `persisted_tabs` (`tabOrder`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_persisted_tabs_lastAccessedAt` ON `persisted_tabs` (`lastAccessedAt`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `browser_session_meta` (
+                        `id` INTEGER NOT NULL,
+                        `activeTabId` TEXT,
+                        `schemaVersion` INTEGER NOT NULL DEFAULT 1,
+                        `lastSavedAt` INTEGER NOT NULL,
+                        `wasCleanExit` INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AuraDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     AuraDatabase::class.java,
                     "aura_browser.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .fallbackToDestructiveMigration(dropAllTables = false)
                     .build()
                     .also { INSTANCE = it }

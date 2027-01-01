@@ -231,6 +231,11 @@ data class BrowserTab(
     val webAppManifest: WebAppManifestInfo? = null,
     val ghostIdentityId: String? = null,
     val ghostContextId: String? = null,
+    val lastValidUrl: String = "",
+    val faviconUrl: String? = null,
+    val sessionStatePath: String? = null,
+    val scrollY: Int = 0,
+    val createdAt: Long = System.currentTimeMillis(),
     val lastUpdatedAt: Long = System.currentTimeMillis(),
     val lastAccessedAt: Long = System.currentTimeMillis()
 )

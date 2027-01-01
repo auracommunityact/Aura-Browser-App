@@ -148,3 +148,37 @@ data class AiMessageEntity(
     val timestamp: Long = System.currentTimeMillis()
 )
 
+@Entity(
+    tableName = "persisted_tabs",
+    indices = [
+        Index(value = ["tabOrder"]),
+        Index(value = ["lastAccessedAt"])
+    ]
+)
+data class PersistedTabEntity(
+    @PrimaryKey val tabId: String,
+    val url: String,
+    val lastValidUrl: String,
+    val title: String,
+    val faviconUrl: String? = null,
+    val sessionStatePath: String? = null,
+    val tabOrder: Int,
+    val isHomePage: Boolean = false,
+    val isDesktopMode: Boolean = false,
+    val canGoBack: Boolean = false,
+    val canGoForward: Boolean = false,
+    val scrollY: Int = 0,
+    val isSuspended: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis(),
+    val lastUpdatedAt: Long = System.currentTimeMillis(),
+    val lastAccessedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "browser_session_meta")
+data class BrowserSessionMetaEntity(
+    @PrimaryKey val id: Int = 1,
+    val activeTabId: String? = null,
+    val schemaVersion: Int = 1,
+    val lastSavedAt: Long = System.currentTimeMillis(),
+    val wasCleanExit: Boolean = false
+)

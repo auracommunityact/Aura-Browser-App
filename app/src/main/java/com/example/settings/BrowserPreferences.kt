@@ -102,7 +102,7 @@ data class BrowserPreferences(
     val customSearchEngineUrl: String = "",
     val savePasswordsEnabled: Boolean = true,
     val autofillEnabled: Boolean = true,
-    val startupBehavior: StartupBehavior = StartupBehavior.OPEN_HOME,
+    val startupBehavior: StartupBehavior = StartupBehavior.RESTORE_LAST_SESSION,
     val homepageEnabled: Boolean = true,
     val defaultHomepageUrl: String = "",
     val showHomeButton: Boolean = true,
@@ -268,7 +268,7 @@ class BrowserPreferencesRepository(private val context: Context) {
             savePasswordsEnabled = prefs[Keys.SAVE_PASSWORDS_ENABLED] ?: true,
             autofillEnabled = prefs[Keys.AUTOFILL_ENABLED] ?: true,
             startupBehavior = prefs[Keys.STARTUP_BEHAVIOR]?.let { runCatching { StartupBehavior.valueOf(it) }.getOrNull() }
-                ?: StartupBehavior.OPEN_HOME,
+                ?: StartupBehavior.RESTORE_LAST_SESSION,
             homepageEnabled = prefs[Keys.HOMEPAGE_ENABLED] ?: true,
             defaultHomepageUrl = prefs[Keys.DEFAULT_HOMEPAGE_URL] ?: "",
             showHomeButton = prefs[Keys.SHOW_HOME_BUTTON] ?: true,

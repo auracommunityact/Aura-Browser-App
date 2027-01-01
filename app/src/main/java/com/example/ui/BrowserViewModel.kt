@@ -114,6 +114,7 @@ import com.example.tabs.PendingFileUploadRequest
 import com.example.tabs.PendingGeckoPrompt
 import com.example.tabs.PendingGoogleOAuthPrompt
 import com.example.tabs.TabManager
+import com.example.tabs.TabSessionRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -137,6 +138,10 @@ class BrowserViewModel(
     private val bookmarkRepo = BookmarkRepository(database.bookmarkDao())
     private val downloadManager = AuraDownloadManager(appContext, database.downloadDao())
     private val settingsRepo = BrowserPreferencesRepository(appContext)
+    private val tabSessionRepo = TabSessionRepository(
+        context = appContext,
+        dao = database.tabSessionDao()
+    )
     val faviconManager = FaviconManager(appContext, viewModelScope)
     val oauthPkceManager = OAuthPkceManager()
     private val shortcutManager = VeyraShortcutManager(appContext)
@@ -241,6 +246,26 @@ class BrowserViewModel(
             viewModelScope.launch(Dispatchers.IO) {
                 settingsRepo.saveNormalSessionUrls(normalUrls)
             }
+        },
+        onSessionSnapshotChanged = { snapshot, immediate ->
+            if (immediate) {
+                tabSessionRepo.flushAsync(snapshot, wasCleanExit = false)
+            } else {
+                tabSessionRepo.scheduleSave(snapshot)
+            }
+        },
+        onTabSessionStateCaptured = { tabId, serializedState, isIncognito ->
+            tabSessionRepo.saveTabSessionStateAsync(
+                tabId = tabId,
+                rawSessionStateJson = serializedState,
+                isIncognito = isIncognito
+            )
+        },
+        readSavedTabSessionState = { tabId, storedPath ->
+            tabSessionRepo.readTabSessionState(tabId, storedPath)
+        },
+        onTabStateDeleted = { tabId ->
+            tabSessionRepo.deleteTabStateAsync(tabId)
         },
         onDownloadRequested = { tabId, request ->
             val pageOrigin = tabs.value.firstOrNull { it.id == tabId }?.url?.ifBlank { request.url } ?: request.url
@@ -621,6 +646,9 @@ class BrowserViewModel(
     private fun persistResolvedFavicon(domainKey: String, resolvedIconUrl: String) {
         viewModelScope.launch(Dispatchers.IO) {
             historyRepo.updateFaviconForDomain(domainKey, resolvedIconUrl)
+            withContext(Dispatchers.Main) {
+                tabManager.updateTabFavicon(pageUrl = "https://$domainKey", iconUrl = resolvedIconUrl)
+            }
             val currentShortcuts = preferences.value.customShortcuts
             var updatedAny = false
             val nextShortcuts = currentShortcuts.map { shortcut ->
@@ -653,16 +681,27 @@ class BrowserViewModel(
                     startupApplied = true
                     when (prefs.startupBehavior) {
                         StartupBehavior.RESTORE_LAST_SESSION -> {
-                            if (prefs.savedSessionUrls.isNotEmpty()) {
-                                tabManager.restoreNormalSession(prefs.savedSessionUrls)
+                            val restored = tabSessionRepo.loadSessionOnStartup(
+                                legacyFallbackUrls = prefs.savedSessionUrls
+                            )
+                            val restoredActive = tabManager.restorePersistedSession(restored)
+                            if (restoredActive != null &&
+                                _currentDestination.value == AuraDestination.Home &&
+                                !restoredActive.isHomePage &&
+                                (restoredActive.url.isNotBlank() || restoredActive.lastValidUrl.isNotBlank())
+                            ) {
+                                _currentDestination.value = AuraDestination.Browser
                             }
                         }
                         StartupBehavior.OPEN_HOMEPAGE -> {
+                            tabManager.markPersistenceReady()
                             if (prefs.defaultHomepageUrl.isNotBlank()) {
                                 openUrl(prefs.defaultHomepageUrl, inNewTab = false)
                             }
                         }
-                        StartupBehavior.OPEN_HOME -> Unit
+                        StartupBehavior.OPEN_HOME -> {
+                            tabManager.markPersistenceReady()
+                        }
                     }
                 }
             }
@@ -1106,11 +1145,25 @@ class BrowserViewModel(
     }
 
     fun onAppEnteredBackground() {
+        flushTabSessionNow(wasCleanExit = true)
         val hasGhostTabs = tabs.value.any { it.isIncognito }
         ghostController.onAppEnteredBackground(hasOpenGhostTabs = hasGhostTabs)
         if (!securityAuthManager.isSavedPasswordsUnlocked.value) {
             savedPasswordsRepo.clearInMemoryCache()
         }
+    }
+
+    fun flushTabSessionNow(wasCleanExit: Boolean = false) {
+        if (!tabManager.isPersistenceReady()) return
+        tabSessionRepo.flushAsync(
+            snapshot = tabManager.exportNormalSessionSnapshot(),
+            wasCleanExit = wasCleanExit
+        )
+    }
+
+    fun onMemoryPressure(isCritical: Boolean) {
+        tabManager.onMemoryPressure(isCritical = isCritical)
+        flushTabSessionNow(wasCleanExit = false)
     }
 
     fun lockGhostModeManually() {
@@ -2920,12 +2973,13 @@ class BrowserViewModel(
     }
 
     override fun onCleared() {
+        flushTabSessionNow(wasCleanExit = true)
         super.onCleared()
         connectivityMonitor.stop()
         ghostController.cleanup()
         privateDnsController.cleanup()
         dismissPendingGeckoPrompt()
         permissionManager.revokeAllPending()
-        tabManager.destroyAll()
+        tabManager.destroyAll(skipFlush = true)
     }
 }

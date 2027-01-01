@@ -390,6 +390,8 @@ class MainActivity : FragmentActivity() {
         }
         if (!isChangingConfigurations) {
             activeViewModel?.onAppEnteredBackground()
+        } else {
+            activeViewModel?.flushTabSessionNow(wasCleanExit = false)
         }
         PrivacyManager.flushCookies()
     }
@@ -408,7 +410,35 @@ class MainActivity : FragmentActivity() {
         activePremiumViewModel?.onReturnedFromPaymentLink(activeSignedInUser)
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        when {
+            level == android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+                level == android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> {
+                // App simply moved to background: persist session immediately while preserving
+                // all warm GeckoSession instances so returning via Recent Apps never reloads pages.
+                activeViewModel?.flushTabSessionNow(wasCleanExit = false)
+            }
+            level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level >= android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE -> {
+                val isCritical = level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                    level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+                activeViewModel?.onMemoryPressure(isCritical = isCritical)
+            }
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onLowMemory() {
+        super.onLowMemory()
+        activeViewModel?.onMemoryPressure(isCritical = true)
+    }
+
     override fun onDestroy() {
+        if (!isChangingConfigurations) {
+            activeViewModel?.flushTabSessionNow(wasCleanExit = true)
+        }
         GeckoRuntimeProvider.webAuthnActivityDelegate.unbindLauncher(
             launcher = webAuthnBridgeLauncher,
             cancelInFlight = !isChangingConfigurations
