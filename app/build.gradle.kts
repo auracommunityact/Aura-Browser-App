@@ -110,21 +110,25 @@ android {
   }
   sourceSets {
     getByName("debug") {
-      java.srcDir("src/playAds/java")
-      res.srcDir("src/playAds/res")
+      java.directories.add("src/playAds/java")
+      kotlin.directories.add("src/playAds/java")
+      res.directories.add("src/playAds/res")
       manifest.srcFile("src/playAds/AndroidManifest.xml")
     }
     getByName("release") {
-      java.srcDir("src/playAds/java")
-      res.srcDir("src/playAds/res")
+      java.directories.add("src/playAds/java")
+      kotlin.directories.add("src/playAds/java")
+      res.directories.add("src/playAds/res")
       manifest.srcFile("src/playAds/AndroidManifest.xml")
     }
     getByName("amazonDebug") {
-      java.srcDir("src/amazon/java")
+      java.directories.add("src/amazon/java")
+      kotlin.directories.add("src/amazon/java")
       manifest.srcFile("src/amazon/AndroidManifest.xml")
     }
     getByName("amazonRelease") {
-      java.srcDir("src/amazon/java")
+      java.directories.add("src/amazon/java")
+      kotlin.directories.add("src/amazon/java")
       manifest.srcFile("src/amazon/AndroidManifest.xml")
     }
   }
