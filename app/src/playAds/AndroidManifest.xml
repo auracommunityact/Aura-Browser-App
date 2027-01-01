@@ -4,6 +4,11 @@
     <!-- Google Mobile Ads Advertising ID permission (Google Play build variants only) -->
     <uses-permission android:name="com.google.android.gms.permission.AD_ID" />
 
+    <!-- Package visibility for Google Play Store availability checks (Play builds only) -->
+    <queries>
+        <package android:name="com.android.vending" />
+    </queries>
+
     <application>
         <!-- Google Mobile Ads official Android TEST App ID (TEST_MODE active) -->
         <meta-data

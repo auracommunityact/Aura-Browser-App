@@ -60,3 +60,6 @@
     public *;
 }
 
+# Preserve Google Play In-App Updates SDK classes if R8/minify is enabled in future builds
+-keep class com.google.android.play.core.appupdate.** { *; }
+-keep class com.google.android.play.core.install.** { *; }

@@ -44,6 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -122,6 +123,10 @@ import com.example.ui.settings.VeyraWebsitePermissionsDestinationHost
 import com.example.ui.splash.VeyraSplashScreen
 import com.example.ui.tabs.TabManagerScreen
 import com.example.ui.theme.VeyraBrowserTheme
+import com.example.ui.update.FlexibleUpdateProgressBanner
+import com.example.ui.update.UpdateReadyDialog
+import com.example.update.InAppUpdateManager
+import com.example.update.InAppUpdateUiState
 import com.example.BuildConfig
 import com.example.search.SearchEngineType
 import com.example.search.SearchManager
@@ -162,9 +167,21 @@ class MainActivity : FragmentActivity() {
     private var webAuthnBridgeLauncher: GeckoWebAuthnActivityDelegate.IntentSenderLauncher? = null
     private lateinit var defaultBrowserRoleLauncher: ActivityResultLauncher<Intent>
     private lateinit var firstLaunchNotificationPermissionLauncher: ActivityResultLauncher<String>
+    private lateinit var inAppUpdateLauncher: ActivityResultLauncher<IntentSenderRequest>
+    private var inAppUpdateManager: InAppUpdateManager? = null
+    private var skipFirstResumeUpdateCheck: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Bind reusable Google Play In-App Updates manager (no-op in Amazon builds)
+        inAppUpdateManager = (application as? VeyraApplication)?.inAppUpdateManager
+        inAppUpdateLauncher = registerForActivityResult(
+            ActivityResultContracts.StartIntentSenderForResult()
+        ) { result ->
+            inAppUpdateManager?.onUpdateFlowResult(result.resultCode)
+        }
+        inAppUpdateManager?.attachLauncher(inAppUpdateLauncher)
 
         // Register first-launch native permission/role launchers before STARTED
         firstLaunchNotificationPermissionLauncher = registerForActivityResult(
@@ -231,6 +248,7 @@ class MainActivity : FragmentActivity() {
                 initialPcMode = initialPcMode,
                 playUbuntuBootSplash = playUbuntuBootSplash,
                 pcModeActivationManager = pcModeActivationManager,
+                inAppUpdateManager = inAppUpdateManager,
                 pendingNotificationUrl = notifUrl,
                 onConsumeNotificationUrl = { pendingNotificationUrl.value = null },
                 pendingOAuthCallbackUri = oauthCallback,
@@ -252,7 +270,20 @@ class MainActivity : FragmentActivity() {
             )
         }
 
-        scheduleFirstLaunchPromptsIfNeeded()
+        val triggeredFirstLaunchPrompts = scheduleFirstLaunchPromptsIfNeeded()
+        if (savedInstanceState == null) {
+            skipFirstResumeUpdateCheck = true
+            if (!triggeredFirstLaunchPrompts) {
+                window.decorView.post {
+                    if (!isFinishing && !isDestroyed) {
+                        inAppUpdateManager?.checkForUpdates(
+                            activity = this,
+                            isColdLaunch = true
+                        )
+                    }
+                }
+            }
+        }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -290,9 +321,9 @@ class MainActivity : FragmentActivity() {
         )
     }
 
-    private fun scheduleFirstLaunchPromptsIfNeeded() {
+    private fun scheduleFirstLaunchPromptsIfNeeded(): Boolean {
         val prefs = getSharedPreferences(PREFS_FIRST_LAUNCH, Context.MODE_PRIVATE)
-        if (prefs.getBoolean(KEY_FIRST_LAUNCH_PROMPTS_SHOWN, false)) return
+        if (prefs.getBoolean(KEY_FIRST_LAUNCH_PROMPTS_SHOWN, false)) return false
 
         // Mark immediately so configuration changes or future launches never repeat first-launch popups
         prefs.edit().putBoolean(KEY_FIRST_LAUNCH_PROMPTS_SHOWN, true).apply()
@@ -302,6 +333,7 @@ class MainActivity : FragmentActivity() {
                 launchDefaultBrowserRolePromptOrContinue()
             }
         }
+        return true
     }
 
     private fun launchDefaultBrowserRolePromptOrContinue() {
@@ -403,6 +435,15 @@ class MainActivity : FragmentActivity() {
             GeckoRuntimeProvider.webAuthnActivityDelegate.bindActivity(this, it)
         }
         GeckoRuntimeProvider.ensureActivityDelegateAttached()
+        inAppUpdateManager?.attachLauncher(inAppUpdateLauncher)
+        if (skipFirstResumeUpdateCheck) {
+            skipFirstResumeUpdateCheck = false
+        } else {
+            inAppUpdateManager?.checkForUpdates(
+                activity = this,
+                isColdLaunch = false
+            )
+        }
         activeViewModel?.tabManager?.onResume()
         activeViewModel?.refreshAndroidPermissionStatus()
         activeViewModel?.refreshApkInstallPermissionState()
@@ -439,6 +480,11 @@ class MainActivity : FragmentActivity() {
         if (!isChangingConfigurations) {
             activeViewModel?.flushTabSessionNow(wasCleanExit = true)
         }
+        inAppUpdateManager?.detachLauncher(
+            launcher = inAppUpdateLauncher,
+            unregisterListener = !isChangingConfigurations
+        )
+        inAppUpdateManager = null
         GeckoRuntimeProvider.webAuthnActivityDelegate.unbindLauncher(
             launcher = webAuthnBridgeLauncher,
             cancelInFlight = !isChangingConfigurations
@@ -484,6 +530,7 @@ private fun VeyraBrowserApp(
     initialPcMode: Boolean,
     playUbuntuBootSplash: Boolean,
     pcModeActivationManager: PcModeActivationManager,
+    inAppUpdateManager: InAppUpdateManager? = null,
     pendingNotificationUrl: String?,
     onConsumeNotificationUrl: () -> Unit,
     pendingOAuthCallbackUri: Uri?,
@@ -1069,6 +1116,16 @@ private fun VeyraBrowserApp(
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
+    val resolvedInAppUpdateManager = remember(inAppUpdateManager, context) {
+        inAppUpdateManager ?: (context.applicationContext as? VeyraApplication)?.inAppUpdateManager
+    }
+    val emptyUpdateStateFlow = remember { MutableStateFlow<InAppUpdateUiState>(InAppUpdateUiState.Idle) }
+    val emptyUpdateMessageFlow = remember { MutableStateFlow<String?>(null) }
+    val inAppUpdateState by (resolvedInAppUpdateManager?.uiState ?: emptyUpdateStateFlow)
+        .collectAsStateWithLifecycle()
+    val inAppUpdateStatusMessage by (resolvedInAppUpdateManager?.statusMessage ?: emptyUpdateMessageFlow)
+        .collectAsStateWithLifecycle()
+
     LaunchedEffect(snackbarMessage) {
         val msg = snackbarMessage
         if (!msg.isNullOrBlank()) {
@@ -1082,6 +1139,14 @@ private fun VeyraBrowserApp(
         if (!msg.isNullOrBlank()) {
             snackbarHostState.showSnackbar(msg)
             authViewModel.consumeStatusBanner()
+        }
+    }
+
+    LaunchedEffect(inAppUpdateStatusMessage) {
+        val msg = inAppUpdateStatusMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            resolvedInAppUpdateManager?.consumeStatusMessage()
         }
     }
 
@@ -2146,6 +2211,12 @@ private fun VeyraBrowserApp(
                                 }
                             )
                         }
+
+                        // Non-blocking progress pill during background flexible Play updates
+                        FlexibleUpdateProgressBanner(
+                            state = inAppUpdateState,
+                            modifier = Modifier.align(Alignment.TopCenter)
+                        )
                     }
                 }
 
@@ -2257,6 +2328,14 @@ private fun VeyraBrowserApp(
                     aiAssistantViewModel = aiAssistantViewModel,
                     onDismiss = { pendingWebpageTextAiDialog = null }
                 )
+
+                // Official Google Play Flexible Update Ready Dialog
+                if (inAppUpdateState is InAppUpdateUiState.Downloaded) {
+                    UpdateReadyDialog(
+                        onRestartAndInstall = { resolvedInAppUpdateManager?.completeUpdate() },
+                        onLater = { resolvedInAppUpdateManager?.dismissReadyDialog() }
+                    )
+                }
             }
         }
     }
