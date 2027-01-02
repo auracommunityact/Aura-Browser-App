@@ -758,12 +758,27 @@ fun VeyraTabCard(
     modifier: Modifier = Modifier,
     faviconState: FaviconState? = null,
     isSelectionMode: Boolean = false,
-    isSelected: Boolean = false
+    isSelected: Boolean = false,
+    isDragging: Boolean = false,
+    isDropTarget: Boolean = false
 ) {
     val borderColor = when {
+        isDragging -> MaterialTheme.colorScheme.primary
+        isDropTarget -> MaterialTheme.colorScheme.tertiary
         isSelected -> VeyraChromeBlue
         isActive -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.outlineVariant
+    }
+    val borderWidth = when {
+        isDragging -> 3.dp
+        isDropTarget -> 2.5.dp
+        isActive || isSelected -> 2.5.dp
+        else -> 1.dp
+    }
+    val cardElevation = when {
+        isDragging -> 14.dp
+        isActive -> 3.dp
+        else -> 1.dp
     }
 
     Surface(
@@ -772,17 +787,27 @@ fun VeyraTabCard(
             .fillMaxWidth()
             .height(216.dp),
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(if (isActive || isSelected) 2.5.dp else 1.dp, borderColor),
-        shadowElevation = if (isActive) 3.dp else 1.dp
+        color = if (isDropTarget) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        border = BorderStroke(borderWidth, borderColor),
+        shadowElevation = cardElevation
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // Compact Tab Card Header Strip: Favicon | Title | Close / Select
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceContainer)
-                    .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+                    .background(
+                        if (isDragging) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainer
+                        }
+                    )
+                    .padding(start = 10.dp, end = 0.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (isPrivate) {
@@ -817,10 +842,7 @@ fun VeyraTabCard(
                     modifier = Modifier.weight(1f)
                 )
                 if (isSelectionMode) {
-                    IconButton(
-                        onClick = onClick,
-                        modifier = Modifier.size(36.dp)
-                    ) {
+                    IconButton(onClick = onClick) {
                         Icon(
                             imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
                             contentDescription = if (isSelected) "Deselect tab" else "Select tab",
@@ -829,10 +851,7 @@ fun VeyraTabCard(
                         )
                     }
                 } else {
-                    IconButton(
-                        onClick = onClose,
-                        modifier = Modifier.size(36.dp)
-                    ) {
+                    IconButton(onClick = onClose) {
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Close tab $title",

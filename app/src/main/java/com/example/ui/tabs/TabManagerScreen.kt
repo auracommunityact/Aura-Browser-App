@@ -1,8 +1,14 @@
 package com.example.ui.tabs
 
+import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -22,18 +28,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tab
@@ -61,17 +68,27 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.R
+import androidx.compose.ui.zIndex
 import com.example.designsystem.VeyraEmptyState
 import com.example.designsystem.VeyraIconButton
 import com.example.designsystem.VeyraTabCard
@@ -84,11 +101,13 @@ import com.example.ui.theme.VeyraChromeBlue
 import kotlinx.coroutines.launch
 
 /**
- * Exact Material 3 Tab Switcher Grid View:
+ * Persistent Visual Material 3 Tab Switcher Grid View:
  * - Top bar: "+" (New Tab) on left, centered toggle pills for Standard Tabs vs Incognito Tabs,
  *   and 3-dot overflow menu on right ("Select tabs", "Close all tabs").
- * - 2-column rounded-corner card grid (adaptive on wide tablets) with favicon, title, X close,
- *   and live visual preview thumbnail.
+ * - Adaptive rounded-corner card grid (2-column on phone, responsive on tablets) displaying
+ *   persisted private webpage screenshot thumbnails, favicons, titles, and close buttons.
+ * - Long-press any tab card to drag and drop horizontally or vertically with smooth animations,
+ *   haptic feedback, edge auto-scrolling, and immediate Room persistence.
  * - Swipe left or right on any card to close immediately with an "Undo" snackbar at bottom.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -107,7 +126,10 @@ fun TabManagerScreen(
     onOpenSettings: () -> Unit,
     onBack: () -> Unit,
     faviconStates: Map<String, FaviconState> = emptyMap(),
-    onCloseMultipleTabs: (Set<String>) -> Unit = { ids -> ids.forEach(onCloseTab) }
+    onCloseMultipleTabs: (Set<String>) -> Unit = { ids -> ids.forEach(onCloseTab) },
+    onReorderTabs: (orderedIds: List<String>, isIncognito: Boolean) -> Unit = { _, _ -> },
+    getCachedTabPreview: (String) -> Bitmap? = { null },
+    loadTabPreview: suspend (String) -> Bitmap? = { null }
 ) {
     val activeIsPrivate = tabs.firstOrNull { it.id == activeTabId }?.isIncognito == true
     var viewingPrivate by remember(activeIsPrivate) { mutableStateOf(activeIsPrivate) }
@@ -118,9 +140,83 @@ fun TabManagerScreen(
 
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val gridState = rememberLazyGridState()
+    val density = LocalDensity.current
+
+    val normalTabs = remember(tabs) { tabs.filter { !it.isIncognito } }
+    val privateTabs = remember(tabs) { tabs.filter { it.isIncognito } }
+    val sourceDisplayedTabs = if (viewingPrivate) privateTabs else normalTabs
+
+    // Local working order during active drag-and-drop so cards animate smoothly around the slot
+    var localTabs by remember { mutableStateOf(sourceDisplayedTabs) }
+    var draggingTabId by remember { mutableStateOf<String?>(null) }
+    var dragOriginIndex by remember { mutableStateOf(-1) }
+    var dragVisualOffset by remember { mutableStateOf(Offset.Zero) }
+    var draggedItemStartGridOffset by remember { mutableStateOf<IntOffset?>(null) }
+    var currentDropTargetId by remember { mutableStateOf<String?>(null) }
+    var lastPointerInGrid by remember { mutableStateOf(Offset.Zero) }
+
+    val currentViewingPrivate by rememberUpdatedState(viewingPrivate)
+    val currentSelectionMode by rememberUpdatedState(isSelectionMode)
+    val currentSourceTabs by rememberUpdatedState(sourceDisplayedTabs)
+    val currentLocalTabs by rememberUpdatedState(localTabs)
+    val currentOnReorderTabs by rememberUpdatedState(onReorderTabs)
+
+    LaunchedEffect(sourceDisplayedTabs, draggingTabId) {
+        if (draggingTabId == null) {
+            localTabs = sourceDisplayedTabs
+        }
+    }
+
+    // Cancel any in-flight drag when switching between Standard and Incognito or entering selection mode
+    LaunchedEffect(viewingPrivate, isSelectionMode) {
+        if (draggingTabId != null) {
+            draggingTabId = null
+            currentDropTargetId = null
+            dragVisualOffset = Offset.Zero
+            draggedItemStartGridOffset = null
+            dragOriginIndex = -1
+            localTabs = sourceDisplayedTabs
+        }
+    }
+
+    // Smooth edge auto-scrolling when dragging a tab near top or bottom of the grid
+    val autoScrollEdgePx = with(density) { 64.dp.toPx() }
+    val autoScrollMaxStepPx = with(density) { 18.dp.toPx() }
+    LaunchedEffect(draggingTabId) {
+        while (draggingTabId != null) {
+            val viewportHeight = gridState.layoutInfo.viewportSize.height.toFloat()
+            val pointerY = lastPointerInGrid.y
+            val delta = when {
+                viewportHeight <= 0f -> 0f
+                pointerY < autoScrollEdgePx -> {
+                    val ratio = ((autoScrollEdgePx - pointerY) / autoScrollEdgePx).coerceIn(0f, 1f)
+                    -autoScrollMaxStepPx * ratio
+                }
+                pointerY > viewportHeight - autoScrollEdgePx -> {
+                    val ratio = ((pointerY - (viewportHeight - autoScrollEdgePx)) / autoScrollEdgePx).coerceIn(0f, 1f)
+                    autoScrollMaxStepPx * ratio
+                }
+                else -> 0f
+            }
+            if (delta != 0f) {
+                gridState.scrollBy(delta)
+            }
+            kotlinx.coroutines.delay(16L)
+        }
+    }
 
     BackHandler {
         when {
+            draggingTabId != null -> {
+                draggingTabId = null
+                currentDropTargetId = null
+                dragVisualOffset = Offset.Zero
+                draggedItemStartGridOffset = null
+                dragOriginIndex = -1
+                localTabs = sourceDisplayedTabs
+            }
             isSelectionMode -> {
                 isSelectionMode = false
                 selectedTabIds = emptySet()
@@ -129,10 +225,6 @@ fun TabManagerScreen(
             else -> onBack()
         }
     }
-
-    val normalTabs = remember(tabs) { tabs.filter { !it.isIncognito } }
-    val privateTabs = remember(tabs) { tabs.filter { it.isIncognito } }
-    val displayedTabs = if (viewingPrivate) privateTabs else normalTabs
 
     fun handleCloseTabWithUndo(tab: BrowserTab) {
         onCloseTab(tab.id)
@@ -150,6 +242,17 @@ fun TabManagerScreen(
                 }
             }
         }
+    }
+
+    fun moveTabByStep(tabId: String, delta: Int) {
+        val list = localTabs.toMutableList()
+        val fromIdx = list.indexOfFirst { it.id == tabId }
+        val toIdx = (fromIdx + delta).coerceIn(0, list.lastIndex)
+        if (fromIdx == -1 || fromIdx == toIdx) return
+        val moved = list.removeAt(fromIdx)
+        list.add(toIdx, moved)
+        localTabs = list
+        currentOnReorderTabs(list.map { it.id }, currentViewingPrivate)
     }
 
     val renderContent: @Composable () -> Unit = {
@@ -296,7 +399,7 @@ fun TabManagerScreen(
                                                     modifier = Modifier.size(20.dp)
                                                 )
                                             },
-                                            enabled = displayedTabs.isNotEmpty(),
+                                            enabled = sourceDisplayedTabs.isNotEmpty(),
                                             onClick = {
                                                 isOverflowMenuOpen = false
                                                 isSelectionMode = true
@@ -317,7 +420,7 @@ fun TabManagerScreen(
                                                     modifier = Modifier.size(20.dp)
                                                 )
                                             },
-                                            enabled = displayedTabs.isNotEmpty(),
+                                            enabled = sourceDisplayedTabs.isNotEmpty(),
                                             onClick = {
                                                 isOverflowMenuOpen = false
                                                 confirmCloseAll = true
@@ -347,7 +450,7 @@ fun TabManagerScreen(
                         .widthIn(max = 840.dp)
                         .align(Alignment.TopCenter)
                 ) {
-                    if (displayedTabs.isEmpty()) {
+                    if (localTabs.isEmpty()) {
                         VeyraEmptyState(
                             icon = if (viewingPrivate) Icons.Default.Shield else Icons.Default.Tab,
                             title = if (viewingPrivate) "No Incognito tabs" else "No open tabs",
@@ -360,12 +463,52 @@ fun TabManagerScreen(
                             onAction = { onCreateNewTab(viewingPrivate) }
                         )
                     } else {
+                        AnimatedVisibility(
+                            visible = draggingTabId != null || (!isSelectionMode && localTabs.size > 1),
+                            enter = fadeIn(),
+                            exit = fadeOut()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.DragIndicator,
+                                    contentDescription = null,
+                                    tint = if (draggingTabId != null) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                    },
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = if (draggingTabId != null) {
+                                        "Release to place tab"
+                                    } else {
+                                        "Long-press and drag tabs to reorder"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (draggingTabId != null) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                        }
+
                         LazyVerticalGrid(
+                            state = gridState,
                             columns = columns,
+                            userScrollEnabled = draggingTabId == null,
                             contentPadding = PaddingValues(
                                 start = 12.dp,
                                 end = 12.dp,
-                                top = 12.dp,
+                                top = 8.dp,
                                 bottom = 32.dp
                             ),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -373,14 +516,145 @@ fun TabManagerScreen(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .testTag("tabs_grid")
+                                .pointerInput(Unit) {
+                                    var lastSwapMs = 0L
+                                    var lastSwappedId: String? = null
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = { startOffset ->
+                                            val latestTabs = currentLocalTabs
+                                            if (currentSelectionMode || latestTabs.size <= 1) return@detectDragGesturesAfterLongPress
+                                            val hitItem = gridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                                val left = info.offset.x.toFloat()
+                                                val top = info.offset.y.toFloat()
+                                                val right = left + info.size.width.toFloat()
+                                                val bottom = top + info.size.height.toFloat()
+                                                startOffset.x in left..right && startOffset.y in top..bottom
+                                            } ?: return@detectDragGesturesAfterLongPress
+                                            val hitId = hitItem.key as? String ?: return@detectDragGesturesAfterLongPress
+                                            if (latestTabs.none { it.id == hitId }) return@detectDragGesturesAfterLongPress
+
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            draggingTabId = hitId
+                                            dragOriginIndex = latestTabs.indexOfFirst { it.id == hitId }
+                                            draggedItemStartGridOffset = hitItem.offset
+                                            dragVisualOffset = Offset.Zero
+                                            currentDropTargetId = hitId
+                                            lastPointerInGrid = startOffset
+                                            lastSwapMs = 0L
+                                            lastSwappedId = null
+                                        },
+                                        onDrag = { change, dragAmount ->
+                                            val activeId = draggingTabId ?: return@detectDragGesturesAfterLongPress
+                                            val latestTabs = currentLocalTabs
+                                            change.consume()
+                                            dragVisualOffset += dragAmount
+                                            lastPointerInGrid = change.position
+
+                                            val currentPointer = change.position
+                                            val targetItem = gridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                                val insetX = info.size.width * 0.08f
+                                                val insetY = info.size.height * 0.08f
+                                                val left = info.offset.x.toFloat() + insetX
+                                                val top = info.offset.y.toFloat() + insetY
+                                                val right = info.offset.x.toFloat() + info.size.width.toFloat() - insetX
+                                                val bottom = info.offset.y.toFloat() + info.size.height.toFloat() - insetY
+                                                currentPointer.x in left..right && currentPointer.y in top..bottom
+                                            }
+                                            val targetId = targetItem?.key as? String
+                                            val nowMs = System.currentTimeMillis()
+                                            if (targetId != null &&
+                                                targetId != activeId &&
+                                                !(targetId == lastSwappedId && nowMs - lastSwapMs < 140L)
+                                            ) {
+                                                val fromIdx = latestTabs.indexOfFirst { it.id == activeId }
+                                                val toIdx = latestTabs.indexOfFirst { it.id == targetId }
+                                                if (fromIdx != -1 && toIdx != -1 && fromIdx != toIdx) {
+                                                    val updated = latestTabs.toMutableList()
+                                                    val moved = updated.removeAt(fromIdx)
+                                                    updated.add(toIdx, moved)
+                                                    localTabs = updated
+                                                    currentDropTargetId = targetId
+                                                    lastSwapMs = nowMs
+                                                    lastSwappedId = targetId
+                                                    // Keep dragged card anchored visually under the finger across slot reflow
+                                                    val newOrigin = targetItem.offset
+                                                    val oldOrigin = draggedItemStartGridOffset
+                                                    if (oldOrigin != null) {
+                                                        dragVisualOffset -= Offset(
+                                                            x = (newOrigin.x - oldOrigin.x).toFloat(),
+                                                            y = (newOrigin.y - oldOrigin.y).toFloat()
+                                                        )
+                                                        draggedItemStartGridOffset = newOrigin
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        onDragEnd = {
+                                            val activeId = draggingTabId
+                                            if (activeId != null) {
+                                                val finalOrder = currentLocalTabs.map { it.id }
+                                                val originalOrder = currentSourceTabs.map { it.id }
+                                                draggingTabId = null
+                                                currentDropTargetId = null
+                                                dragVisualOffset = Offset.Zero
+                                                draggedItemStartGridOffset = null
+                                                dragOriginIndex = -1
+                                                if (finalOrder != originalOrder) {
+                                                    currentOnReorderTabs(finalOrder, currentViewingPrivate)
+                                                }
+                                            }
+                                        },
+                                        onDragCancel = {
+                                            draggingTabId = null
+                                            currentDropTargetId = null
+                                            dragVisualOffset = Offset.Zero
+                                            draggedItemStartGridOffset = null
+                                            dragOriginIndex = -1
+                                            localTabs = currentSourceTabs
+                                        }
+                                    )
+                                }
                         ) {
-                            items(displayedTabs, key = { it.id }) { tab ->
+                            items(localTabs, key = { it.id }) { tab ->
                                 val isSelected = tab.id in selectedTabIds
+                                val isDragging = tab.id == draggingTabId
+                                val isDropTarget = draggingTabId != null && tab.id == currentDropTargetId && !isDragging
                                 val domainKey = FaviconDomainKey.normalize(tab.url)
                                 val dismissState = rememberSwipeToDismissBoxState()
 
+                                // Seed synchronously from LRU cache or live bitmap, then lazily load compressed disk thumbnail
+                                var loadedThumbnail by remember(tab.id, tab.previewUpdatedAt, tab.isIncognito) {
+                                    mutableStateOf(
+                                        if (tab.isIncognito || tab.isHomePage) {
+                                            null
+                                        } else {
+                                            getCachedTabPreview(tab.id) ?: tab.previewBitmap
+                                        }
+                                    )
+                                }
+                                LaunchedEffect(tab.id, tab.previewUpdatedAt, tab.isIncognito, tab.isHomePage) {
+                                    if (!tab.isIncognito && !tab.isHomePage) {
+                                        val cached = getCachedTabPreview(tab.id)
+                                        if (cached != null && !cached.isRecycled) {
+                                            loadedThumbnail = cached
+                                        } else {
+                                            val fromDisk = loadTabPreview(tab.id)
+                                            if (fromDisk != null && !fromDisk.isRecycled) {
+                                                loadedThumbnail = fromDisk
+                                            } else if (tab.previewBitmap != null && !tab.previewBitmap.isRecycled) {
+                                                loadedThumbnail = tab.previewBitmap
+                                            } else {
+                                                loadedThumbnail = null
+                                            }
+                                        }
+                                    } else {
+                                        loadedThumbnail = null
+                                    }
+                                }
+
                                 LaunchedEffect(dismissState.currentValue) {
                                     if (!isSelectionMode &&
+                                        draggingTabId == null &&
                                         (dismissState.currentValue == SwipeToDismissBoxValue.StartToEnd ||
                                             dismissState.currentValue == SwipeToDismissBoxValue.EndToStart)
                                     ) {
@@ -388,23 +662,73 @@ fun TabManagerScreen(
                                     }
                                 }
 
+                                val itemIndex = localTabs.indexOfFirst { it.id == tab.id }
+                                val reorderActions = if (!isSelectionMode && localTabs.size > 1) {
+                                    buildList {
+                                        if (itemIndex > 0) {
+                                            add(
+                                                CustomAccessibilityAction("Move tab earlier") {
+                                                    moveTabByStep(tab.id, -1)
+                                                    true
+                                                }
+                                            )
+                                        }
+                                        if (itemIndex in 0 until localTabs.lastIndex) {
+                                            add(
+                                                CustomAccessibilityAction("Move tab later") {
+                                                    moveTabByStep(tab.id, 1)
+                                                    true
+                                                }
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    emptyList()
+                                }
+
+                                val itemModifier = Modifier
+                                    .then(
+                                        if (isDragging) {
+                                            Modifier
+                                                .zIndex(10f)
+                                                .graphicsLayer {
+                                                    translationX = dragVisualOffset.x
+                                                    translationY = dragVisualOffset.y
+                                                    scaleX = 1.045f
+                                                    scaleY = 1.045f
+                                                    alpha = 0.96f
+                                                }
+                                        } else {
+                                            Modifier.animateItem()
+                                        }
+                                    )
+                                    .semantics {
+                                        if (reorderActions.isNotEmpty()) {
+                                            customActions = reorderActions
+                                        }
+                                    }
+                                    .testTag("tab_card_swipe_${tab.id}")
+
                                 SwipeToDismissBox(
                                     state = dismissState,
-                                    enableDismissFromStartToEnd = !isSelectionMode,
-                                    enableDismissFromEndToStart = !isSelectionMode,
+                                    enableDismissFromStartToEnd = !isSelectionMode && draggingTabId == null,
+                                    enableDismissFromEndToStart = !isSelectionMode && draggingTabId == null,
                                     backgroundContent = {},
-                                    modifier = Modifier.testTag("tab_card_swipe_${tab.id}")
+                                    modifier = itemModifier
                                 ) {
                                     VeyraTabCard(
                                         title = if (tab.isHomePage) "New tab" else tab.title,
                                         url = if (tab.isHomePage) "" else tab.url,
                                         isActive = tab.id == activeTabId,
                                         isPrivate = tab.isIncognito,
-                                        thumbnail = tab.previewBitmap,
+                                        thumbnail = loadedThumbnail,
                                         faviconState = domainKey?.let { faviconStates[it] },
                                         isSelectionMode = isSelectionMode,
                                         isSelected = isSelected,
+                                        isDragging = isDragging,
+                                        isDropTarget = isDropTarget,
                                         onClick = {
+                                            if (draggingTabId != null) return@VeyraTabCard
                                             if (isSelectionMode) {
                                                 selectedTabIds = if (isSelected) {
                                                     selectedTabIds - tab.id
@@ -415,7 +739,11 @@ fun TabManagerScreen(
                                                 onSelectTab(tab.id)
                                             }
                                         },
-                                        onClose = { handleCloseTabWithUndo(tab) },
+                                        onClose = {
+                                            if (draggingTabId == null) {
+                                                handleCloseTabWithUndo(tab)
+                                            }
+                                        },
                                         modifier = Modifier.testTag("tab_card_${tab.id}")
                                     )
                                 }

@@ -87,13 +87,26 @@ class TabManager(
     private val onSessionSnapshotChanged: (snapshot: NormalSessionSnapshot, immediate: Boolean) -> Unit = { _, _ -> },
     private val onTabSessionStateCaptured: (tabId: String, serializedState: String, isIncognito: Boolean) -> Unit = { _, _, _ -> },
     private val readSavedTabSessionState: (tabId: String, storedPath: String?) -> String? = { _, _ -> null },
-    private val onTabStateDeleted: (tabId: String) -> Unit = {}
+    private val onTabStateDeleted: (tabId: String) -> Unit = {},
+    private val onTabPreviewCaptured: (
+        tabId: String,
+        bitmap: Bitmap,
+        isIncognito: Boolean,
+        isSensitive: Boolean,
+        onSaved: (Long) -> Unit
+    ) -> Unit = { _, _, _, _, _ -> },
+    private val readTabPreviewTimestamp: (tabId: String) -> Long = { 0L },
+    private val isWindowFlagSecureProvider: () -> Boolean = { false }
 ) {
     private val sessions = LinkedHashMap<String, GeckoSession>()
     private val activeMediaSessions = HashMap<String, org.mozilla.geckoview.MediaSession>()
     private val pendingAutoOpenSessionIds = HashSet<String>()
     private val pendingRestoreTabIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val pendingScrollRestoreByTab = java.util.Collections.synchronizedMap(HashMap<String, Int>())
+    private val lastPreviewCaptureKeyByTab = HashMap<String, String>()
+    private val lastPreviewCaptureTimeByTab = HashMap<String, Long>()
+    private var pendingPreviewCaptureRunnable: Runnable? = null
+    private var pendingPreviewCaptureTabId: String? = null
     private val sessionViewOwners = HashMap<String, WeakReference<GeckoView>>()
     private val lastOriginsByTab = HashMap<String, String>()
     private val popupsAllowedOrigins = HashSet<String>()
@@ -259,6 +272,9 @@ class TabManager(
                     ?: SearchUrlResolver.extractHost(latest.url)
                 onVisitRecorded(displayTitle, latest.url)
                 notifyNormalSessionChanged(immediate = true)
+                if (tabId == _activeTabId.value) {
+                    schedulePreviewCaptureAfterLoad(tabId)
+                }
             }
         }
 
@@ -1164,7 +1180,7 @@ class TabManager(
                 closeActivePopup()
             }
             onTabSwitchedCallback(previousId)
-            captureActiveTabPreviewAsync(previousId)
+            captureActiveTabPreviewAsync(previousId, force = true)
             if (previousId != protectedSplitTabId) {
                 throttleBackgroundSession(sessions[previousId])
             }
@@ -1334,6 +1350,8 @@ class TabManager(
                 title = if (it.isIncognito) "Ghost Tab" else "New Tab",
                 faviconUrl = null,
                 sessionStatePath = null,
+                previewBitmap = null,
+                previewUpdatedAt = 0L,
                 scrollY = 0,
                 isHomePage = true,
                 isLoading = false,
@@ -1346,6 +1364,9 @@ class TabManager(
                 lastUpdatedAt = System.currentTimeMillis()
             )
         }
+        lastPreviewCaptureKeyByTab.remove(tabId)
+        lastPreviewCaptureTimeByTab.remove(tabId)
+        cancelPendingPreviewCapture(tabId)
         if (isNormal) {
             onTabStateDeleted(tabId)
             emitNormalSnapshot(immediate = true)
@@ -1613,13 +1634,63 @@ class TabManager(
         }
     }
 
-    private fun captureActiveTabPreviewAsync(tabId: String) {
+    /**
+     * Captures the currently active normal tab's visible viewport immediately (for example,
+     * right before opening the Tab Manager or entering the background) without reloading.
+     */
+    fun captureActiveTabPreviewNow(force: Boolean = false) {
+        val activeId = _activeTabId.value ?: return
+        captureActiveTabPreviewAsync(activeId, force = force)
+    }
+
+    private fun schedulePreviewCaptureAfterLoad(tabId: String) {
+        cancelPendingPreviewCapture()
+        val runnable = Runnable {
+            pendingPreviewCaptureRunnable = null
+            pendingPreviewCaptureTabId = null
+            if (_activeTabId.value == tabId) {
+                captureActiveTabPreviewAsync(tabId, force = false)
+            }
+        }
+        pendingPreviewCaptureRunnable = runnable
+        pendingPreviewCaptureTabId = tabId
+        mainHandler.postDelayed(runnable, PREVIEW_CAPTURE_SETTLE_DELAY_MS)
+    }
+
+    private fun cancelPendingPreviewCapture(onlyForTabId: String? = null) {
+        if (onlyForTabId == null || pendingPreviewCaptureTabId == onlyForTabId) {
+            pendingPreviewCaptureRunnable?.let { mainHandler.removeCallbacks(it) }
+            pendingPreviewCaptureRunnable = null
+            pendingPreviewCaptureTabId = null
+        }
+    }
+
+    private fun captureActiveTabPreviewAsync(tabId: String, force: Boolean = false) {
         val tab = _tabs.value.firstOrNull { it.id == tabId } ?: return
         if (tab.isIncognito) {
             // Never retain preview pixel bitmaps for Private / Incognito tabs.
-            if (tab.previewBitmap != null) {
-                updateTab(tabId) { it.copy(previewBitmap = null) }
+            if (tab.previewBitmap != null || tab.previewUpdatedAt != 0L) {
+                updateTab(tabId) { it.copy(previewBitmap = null, previewUpdatedAt = 0L) }
             }
+            return
+        }
+        val isFlagSecure = runCatching { isWindowFlagSecureProvider() }.getOrDefault(false)
+        val canCapture = TabPreviewPolicy.shouldCapturePreview(
+            url = tab.url,
+            isIncognito = tab.isIncognito,
+            isHomePage = tab.isHomePage,
+            hasError = tab.errorState != null,
+            hasPendingSslError = tab.pendingSslError != null,
+            isWindowFlagSecure = isFlagSecure
+        )
+        if (!canCapture) {
+            return
+        }
+        val captureKey = "${tab.url}|${tab.title}"
+        val now = System.currentTimeMillis()
+        val prevKey = lastPreviewCaptureKeyByTab[tabId]
+        val prevTime = lastPreviewCaptureTimeByTab[tabId] ?: 0L
+        if (!force && prevKey == captureKey && (now - prevTime) < PREVIEW_CAPTURE_MIN_INTERVAL_MS) {
             return
         }
         val view = activeGeckoViewRef?.get() ?: return
@@ -1628,20 +1699,107 @@ class TabManager(
         try {
             view.capturePixels().accept(
                 { bitmap ->
-                    if (bitmap != null) {
-                        val scaled = Bitmap.createScaledBitmap(
-                            bitmap,
-                            (bitmap.width / 3).coerceAtLeast(160),
-                            (bitmap.height / 3).coerceAtLeast(240),
-                            true
+                    if (bitmap != null && !bitmap.isRecycled) {
+                        val currentTab = _tabs.value.firstOrNull { it.id == tabId } ?: return@accept
+                        val stillAllowed = TabPreviewPolicy.shouldCapturePreview(
+                            url = currentTab.url,
+                            isIncognito = currentTab.isIncognito,
+                            isHomePage = currentTab.isHomePage,
+                            hasError = currentTab.errorState != null,
+                            hasPendingSslError = currentTab.pendingSslError != null,
+                            isWindowFlagSecure = runCatching { isWindowFlagSecureProvider() }.getOrDefault(false)
                         )
-                        updateTab(tabId) { it.copy(previewBitmap = scaled) }
+                        if (!stillAllowed) return@accept
+                        lastPreviewCaptureKeyByTab[tabId] = "${currentTab.url}|${currentTab.title}"
+                        lastPreviewCaptureTimeByTab[tabId] = System.currentTimeMillis()
+                        onTabPreviewCaptured(
+                            tabId,
+                            bitmap,
+                            false,
+                            false
+                        ) { savedTimestamp ->
+                            updateTab(tabId) {
+                                if (!it.isIncognito && !it.isHomePage) {
+                                    it.copy(previewUpdatedAt = savedTimestamp)
+                                } else {
+                                    it
+                                }
+                            }
+                        }
                     }
                 },
                 { _ -> }
             )
         } catch (_: Exception) {
         }
+    }
+
+    /**
+     * Reorders tabs within the matching mode (standard or incognito) by moving [fromTabId]
+     * to the position currently occupied by [toTabId]. Preserves all stable tab IDs,
+     * active tab selection, live GeckoSessions, and opposite-mode tabs.
+     * Persists the updated order immediately for normal tabs.
+     */
+    fun reorderTabs(fromTabId: String, toTabId: String): Boolean {
+        if (fromTabId == toTabId) return false
+        val current = _tabs.value
+        val fromTab = current.firstOrNull { it.id == fromTabId } ?: return false
+        val toTab = current.firstOrNull { it.id == toTabId } ?: return false
+        if (fromTab.isIncognito != toTab.isIncognito) return false
+
+        val sameModeIds = current
+            .filter { it.isIncognito == fromTab.isIncognito }
+            .map { it.id }
+            .toMutableList()
+        val fromIndex = sameModeIds.indexOf(fromTabId)
+        val toIndex = sameModeIds.indexOf(toTabId)
+        if (fromIndex == -1 || toIndex == -1 || fromIndex == toIndex) return false
+
+        val moved = sameModeIds.removeAt(fromIndex)
+        sameModeIds.add(toIndex, moved)
+        return applyTabOrder(orderedIds = sameModeIds, isIncognito = fromTab.isIncognito)
+    }
+
+    /**
+     * Applies an explicit display order for tabs in the given mode (`isIncognito`).
+     * Unknown IDs are ignored and any omitted same-mode tabs are safely appended so
+     * no tab can ever be lost during drag-and-drop gestures.
+     * Never destroys or reloads live GeckoSessions and persists immediately for normal tabs.
+     */
+    fun applyTabOrder(orderedIds: List<String>, isIncognito: Boolean): Boolean {
+        var changed = false
+        _tabs.update { current ->
+            val targetTabs = current.filter { it.isIncognito == isIncognito }
+            if (targetTabs.size <= 1) return@update current
+            val targetById = targetTabs.associateBy { it.id }
+            val reorderedTarget = ArrayList<BrowserTab>(targetTabs.size)
+            val seen = HashSet<String>(targetTabs.size)
+            orderedIds.forEach { id ->
+                val tab = targetById[id]
+                if (tab != null && seen.add(id)) {
+                    reorderedTarget.add(tab)
+                }
+            }
+            targetTabs.forEach { tab ->
+                if (seen.add(tab.id)) {
+                    reorderedTarget.add(tab)
+                }
+            }
+            val oldIds = targetTabs.map { it.id }
+            val newIds = reorderedTarget.map { it.id }
+            if (oldIds == newIds) {
+                return@update current
+            }
+            changed = true
+            val reorderedIter = reorderedTarget.iterator()
+            current.map { tab ->
+                if (tab.isIncognito == isIncognito) reorderedIter.next() else tab
+            }
+        }
+        if (changed && !isIncognito) {
+            emitNormalSnapshot(immediate = true)
+        }
+        return changed
     }
 
     fun closeTab(tabId: String) {
@@ -1657,6 +1815,9 @@ class TabManager(
         lastOriginsByTab.remove(tabId)
         pendingRestoreTabIds.remove(tabId)
         pendingScrollRestoreByTab.remove(tabId)
+        lastPreviewCaptureKeyByTab.remove(tabId)
+        lastPreviewCaptureTimeByTab.remove(tabId)
+        cancelPendingPreviewCapture(tabId)
 
         if (!removed.isIncognito && !removed.isHomePage && removed.url.isNotBlank()) {
             onClosedTabSaved(removed.title, removed.url)
@@ -1716,6 +1877,9 @@ class TabManager(
             lastOriginsByTab.remove(tab.id)
             pendingRestoreTabIds.remove(tab.id)
             pendingScrollRestoreByTab.remove(tab.id)
+            lastPreviewCaptureKeyByTab.remove(tab.id)
+            lastPreviewCaptureTimeByTab.remove(tab.id)
+            cancelPendingPreviewCapture(tab.id)
             if (!tab.isIncognito) {
                 onTabStateDeleted(tab.id)
                 if (!tab.isHomePage && tab.url.isNotBlank()) {
@@ -1832,6 +1996,7 @@ class TabManager(
                 isHomePage = effectiveHome,
                 // Keep all restored web tabs lazy so background tabs never reload unnecessarily
                 isSuspended = !effectiveHome,
+                previewUpdatedAt = if (effectiveHome) 0L else readTabPreviewTimestamp(record.tabId),
                 scrollY = record.scrollY,
                 createdAt = record.createdAt,
                 lastUpdatedAt = record.lastUpdatedAt,
@@ -1991,6 +2156,9 @@ class TabManager(
         if (GeckoRuntimeProvider.webAuthnActivityDelegate.hasPendingRequest()) {
             return
         }
+        // Capture active normal tab viewport before throttling session so thumbnail is fresh
+        captureActiveTabPreviewNow(force = true)
+        cancelPendingPreviewCapture()
         sessions.values.forEach { throttleBackgroundSession(it) }
         _activePopupWindow.value?.session?.let { throttleBackgroundSession(it) }
         // Keep up to MAX_WARM_SESSIONS alive on routine backgrounding so returning from
@@ -2017,6 +2185,9 @@ class TabManager(
         lastOriginsByTab.clear()
         pendingRestoreTabIds.clear()
         pendingScrollRestoreByTab.clear()
+        lastPreviewCaptureKeyByTab.clear()
+        lastPreviewCaptureTimeByTab.clear()
+        cancelPendingPreviewCapture()
         sessions.values.forEach { session ->
             try {
                 session.stop()
@@ -2071,5 +2242,7 @@ class TabManager(
 
     companion object {
         private const val TAG = "VeyraTabManager"
+        private const val PREVIEW_CAPTURE_SETTLE_DELAY_MS = 450L
+        private const val PREVIEW_CAPTURE_MIN_INTERVAL_MS = 4_000L
     }
 }

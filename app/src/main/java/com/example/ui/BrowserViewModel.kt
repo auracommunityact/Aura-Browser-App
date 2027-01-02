@@ -267,6 +267,21 @@ class BrowserViewModel(
         onTabStateDeleted = { tabId ->
             tabSessionRepo.deleteTabStateAsync(tabId)
         },
+        onTabPreviewCaptured = { tabId, bitmap, isIncognito, isSensitive, onSaved ->
+            tabSessionRepo.saveTabPreviewAsync(
+                tabId = tabId,
+                bitmap = bitmap,
+                isIncognito = isIncognito,
+                isSensitive = isSensitive,
+                onSaved = onSaved
+            )
+        },
+        readTabPreviewTimestamp = { tabId ->
+            tabSessionRepo.getPreviewTimestamp(tabId)
+        },
+        isWindowFlagSecureProvider = {
+            isPrivateModeActive.value
+        },
         onDownloadRequested = { tabId, request ->
             val pageOrigin = tabs.value.firstOrNull { it.id == tabId }?.url?.ifBlank { request.url } ?: request.url
             val guessedFileName = DownloadFormatter.resolveSafeFileName(
@@ -755,6 +770,9 @@ class BrowserViewModel(
     private var pendingSettingsCategoryId: String? = null
 
     fun navigateTo(destination: AuraDestination) {
+        if (destination == AuraDestination.Tabs && _currentDestination.value == AuraDestination.Browser) {
+            tabManager.captureActiveTabPreviewNow(force = true)
+        }
         _isFindInPageVisible.value = false
         _currentDestination.value = destination
     }
@@ -1162,6 +1180,7 @@ class BrowserViewModel(
     }
 
     fun onMemoryPressure(isCritical: Boolean) {
+        tabSessionRepo.trimPreviewMemory(isCritical = isCritical)
         tabManager.onMemoryPressure(isCritical = isCritical)
         flushTabSessionNow(wasCleanExit = false)
     }
@@ -1418,6 +1437,16 @@ class BrowserViewModel(
         tabManager.closeAllTabs(incognitoMode)
         showMessage(if (incognitoMode) "All Private / Incognito tabs closed and session cleared" else "All standard tabs closed")
     }
+
+    fun reorderTabs(orderedIds: List<String>, isIncognito: Boolean) {
+        tabManager.applyTabOrder(orderedIds = orderedIds, isIncognito = isIncognito)
+    }
+
+    fun getCachedTabPreview(tabId: String): android.graphics.Bitmap? =
+        tabSessionRepo.getCachedTabPreview(tabId)
+
+    suspend fun loadTabPreview(tabId: String): android.graphics.Bitmap? =
+        tabSessionRepo.loadTabPreview(tabId)
 
     fun goHomeInActiveTab() {
         val active = tabManager.getActiveTab() ?: return

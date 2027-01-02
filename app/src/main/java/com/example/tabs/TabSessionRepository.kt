@@ -32,6 +32,7 @@ import java.util.UUID
 class TabSessionRepository(
     private val dao: TabSessionDao,
     val stateStorage: TabSessionStateStorage,
+    val previewStorage: TabPreviewStorage? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + ioDispatcher),
     private val debounceMs: Long = DEFAULT_DEBOUNCE_MS
@@ -44,6 +45,7 @@ class TabSessionRepository(
     ) : this(
         dao = dao,
         stateStorage = TabSessionStateStorage(context.applicationContext),
+        previewStorage = TabPreviewStorage(context.applicationContext),
         ioDispatcher = ioDispatcher,
         scope = scope
     )
@@ -84,6 +86,7 @@ class TabSessionRepository(
                         return@withContext migrated
                     }
                     stateStorage.retainOnly(emptySet())
+                    previewStorage?.retainOnly(emptySet())
                     return@withContext RestoredBrowserSession(
                         tabs = emptyList(),
                         activeTabId = null,
@@ -95,6 +98,7 @@ class TabSessionRepository(
                 val validatedTabs = validateAndSanitizeRecords(rawTabs)
                 val validIds = validatedTabs.map { it.tabId }.toSet()
                 stateStorage.retainOnly(validIds)
+                previewStorage?.retainOnly(validIds)
 
                 if (validatedTabs.isEmpty()) {
                     dao.clearAllTabs()
@@ -269,12 +273,66 @@ class TabSessionRepository(
     }
 
     /**
-     * Deletes persisted state file and row for a closed tab.
+     * Compresses and saves a visual thumbnail for a normal tab asynchronously.
+     * Invokes [onSaved] with the saved timestamp when persisted. Strictly refuses incognito/sensitive tabs.
+     */
+    fun saveTabPreviewAsync(
+        tabId: String,
+        bitmap: android.graphics.Bitmap,
+        isIncognito: Boolean,
+        isSensitive: Boolean,
+        onSaved: (Long) -> Unit = {}
+    ) {
+        val storage = previewStorage ?: return
+        if (isIncognito || isSensitive || tabId.isBlank() || bitmap.isRecycled) return
+        scope.launch {
+            val savedFile = storage.savePreview(
+                tabId = tabId,
+                source = bitmap,
+                isIncognito = false,
+                isSensitive = false
+            )
+            if (savedFile != null) {
+                onSaved(savedFile.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis())
+            }
+        }
+    }
+
+    /**
+     * Fast O(1) memory cache lookup for a tab preview bitmap.
+     */
+    fun getCachedTabPreview(tabId: String): android.graphics.Bitmap? =
+        previewStorage?.getCachedPreview(tabId)
+
+    /**
+     * Loads a tab preview bitmap from memory cache or compressed disk storage.
+     */
+    suspend fun loadTabPreview(tabId: String): android.graphics.Bitmap? = withContext(ioDispatcher) {
+        previewStorage?.loadPreview(tabId)
+    }
+
+    /**
+     * Returns the saved preview timestamp for a normal tab, or `0L` if no preview exists.
+     */
+    fun getPreviewTimestamp(tabId: String): Long =
+        previewStorage?.getPreviewTimestamp(tabId) ?: 0L
+
+    /**
+     * Trims the in-memory preview LRU cache under OS memory pressure while keeping
+     * all compressed disk previews intact.
+     */
+    fun trimPreviewMemory(isCritical: Boolean) {
+        previewStorage?.trimMemory(isCritical)
+    }
+
+    /**
+     * Deletes persisted state file, preview thumbnail, and row for a closed tab.
      */
     fun deleteTabStateAsync(tabId: String) {
         if (tabId.isBlank()) return
         scope.launch {
             stateStorage.deleteState(tabId)
+            previewStorage?.deletePreview(tabId)
             writeMutex.withLock {
                 runCatching { dao.deleteTabById(tabId) }
             }
@@ -282,7 +340,7 @@ class TabSessionRepository(
     }
 
     /**
-     * Clears all persisted normal tab records and state files safely.
+     * Clears all persisted normal tab records, state files, and preview thumbnails safely.
      */
     suspend fun clearAll() = withContext(ioDispatcher) {
         debounceJob?.cancel()
@@ -294,6 +352,7 @@ class TabSessionRepository(
                 dao.clearSessionMeta()
             }
             stateStorage.clearAll()
+            previewStorage?.clearAll()
         }
     }
 
@@ -313,6 +372,7 @@ class TabSessionRepository(
                         val effectiveHome = tab.isHomePage || (cleanUrl.isBlank() && cleanLastValid.isBlank())
                         val statePath = if (effectiveHome) {
                             stateStorage.deleteState(tab.tabId)
+                            previewStorage?.deletePreview(tab.tabId)
                             null
                         } else {
                             tab.sessionStatePath ?: stateStorage.existingStatePath(tab.tabId)
@@ -349,6 +409,7 @@ class TabSessionRepository(
                     )
                 )
                 stateStorage.retainOnly(keepIds)
+                previewStorage?.retainOnly(keepIds)
             } catch (t: Throwable) {
                 Log.e(TAG, "Failed saving tab session snapshot: ${t.javaClass.simpleName}", t)
             }
@@ -437,6 +498,7 @@ class TabSessionRepository(
 
     private suspend fun recoverFromCorruption(): RestoredBrowserSession {
         runCatching { stateStorage.clearAll() }
+        runCatching { previewStorage?.clearAll() }
         runCatching { dao.clearAllTabs() }
         runCatching { dao.clearSessionMeta() }
         return RestoredBrowserSession(

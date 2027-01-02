@@ -226,6 +226,7 @@ data class BrowserTab(
     val isSuspended: Boolean = false,
     val favicon: Bitmap? = null,
     val previewBitmap: Bitmap? = null,
+    val previewUpdatedAt: Long = 0L,
     val errorState: WebErrorState? = null,
     val pendingSslError: PendingSslError? = null,
     val webAppManifest: WebAppManifestInfo? = null,
