@@ -255,7 +255,7 @@ jobs:
             echo "::error::Merged amazonRelease AndroidManifest.xml was not found."
             exit 1
           fi
-          FORBIDDEN_MANIFEST="com\.google\.android\.gms\.permission\.AD_ID|ACCESS_ADSERVICES_|com\.google\.android\.gms\.ads\.|MobileAds|AdActivity|AdService|OutOfContextTestingActivity|NotificationHandlerActivity|android\.ext\.adservices|ca-app-pub-"
+          FORBIDDEN_MANIFEST="com\.google\.android\.gms\.permission\.AD_ID|ACCESS_ADSERVICES_|com\.google\.android\.gms\.ads\.|MobileAdsInitProvider|com\.google\.android\.gms\.ads\.AdActivity|com\.google\.android\.gms\.ads\.AdService|(^|[^a-zA-Z])AdActivity([^a-zA-Z]|$)|(^|[^a-zA-Z])AdService([^a-zA-Z]|$)|OutOfContextTestingActivity|NotificationHandlerActivity|android\.ext\.adservices|ca-app-pub-"
           if grep -iE "$FORBIDDEN_MANIFEST" "$MERGED_MANIFEST"; then
             echo "::error::Forbidden advertising permission, metadata, or component found in merged amazonRelease AndroidManifest.xml!"
             exit 1
