@@ -57,6 +57,7 @@ import com.example.designsystem.VeyraLogoMark
 import com.example.veyrasearch.data.VeyraSearchCuratedDiscovery
 import com.example.veyrasearch.model.VeyraSearchCategory
 import com.example.veyrasearch.model.VeyraSearchUiState
+import com.example.ui.navigation.LocalVeyraBottomChromePadding
 
 @Composable
 fun VeyraSearchHomeTab(
@@ -75,13 +76,16 @@ fun VeyraSearchHomeTab(
         else uiState.recentSearches.filter { it.contains(trimmedDraft, ignoreCase = true) }.take(4)
     }
 
+    val bottomChromePadding = LocalVeyraBottomChromePadding.current
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
             .testTag("veyra_search_home_tab"),
         contentPadding = PaddingValues(
-            horizontal = if (isDesktopLayout) 32.dp else 16.dp,
-            vertical = if (isDesktopLayout) 32.dp else 18.dp
+            start = if (isDesktopLayout) 32.dp else 16.dp,
+            end = if (isDesktopLayout) 32.dp else 16.dp,
+            top = if (isDesktopLayout) 32.dp else 18.dp,
+            bottom = (if (isDesktopLayout) 32.dp else 18.dp) + bottomChromePadding
         ),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(20.dp)

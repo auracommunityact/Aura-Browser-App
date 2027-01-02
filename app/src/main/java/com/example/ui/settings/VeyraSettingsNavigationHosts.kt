@@ -225,6 +225,9 @@ fun VeyraWebsitePermissionsDestinationHost(
         onResetOriginPermissions = { origin ->
             viewModel.resetSitePermissions(origin, isIncognito = false)
         },
+        onBlockAllOriginPermissions = { origin ->
+            viewModel.blockAllSitePermissions(origin, isIncognito = false)
+        },
         onResetAllPermissions = { viewModel.resetAllWebsitePermissions() },
         onBack = {
             val wasDeepLinked = focusedSiteHostname != null

@@ -291,6 +291,8 @@ class AuraPermissionAndNotificationTest {
 
     @Test
     fun `website notification enforces permission origin safety rate limit and incognito isolation`() = runBlocking {
+        val app = context as Application
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         val prefs = BrowserPreferences(websiteNotificationsEnabled = true)
 
         // 1. Unapproved site is blocked
@@ -330,7 +332,7 @@ class AuraPermissionAndNotificationTest {
         assertEquals(1, saved.size)
         assertEquals("https://news.example", saved.first().targetUrl)
 
-        // 4. Incognito notification never persists to Room Notification Center
+        // 4. Incognito notification is strictly suppressed (never persisted or exposed on OS shade)
         repository.setPermissionState(
             rawOrigin = "https://secret.example",
             type = WebsitePermissionType.NOTIFICATIONS,
@@ -347,7 +349,7 @@ class AuraPermissionAndNotificationTest {
             isIncognito = true,
             preferences = prefs
         )
-        assertTrue(incogDelivered)
+        assertFalse(incogDelivered)
         val afterIncog = db.websiteNotificationDao().observeAll().first()
         assertEquals(1, afterIncog.size) // Still only the normal-mode notification!
 

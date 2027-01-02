@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.sp
 import com.example.search.SearchEngineType
 import com.example.search.SearchProviderCategoryResolver
 import com.example.search.SearchResultCategory
+import com.example.ui.navigation.LocalVeyraBottomChromePadding
 import com.example.veyrasearch.model.VeyraSafeSearchLevel
 import com.example.veyrasearch.model.VeyraSearchCategory
 import com.example.veyrasearch.model.VeyraSearchResultState
@@ -324,6 +325,8 @@ fun VeyraSearchResultsTab(
             )
         }
 
+        val bottomChromePadding = LocalVeyraBottomChromePadding.current
+
         // Independently scrollable body below pinned search bar & categories
         when {
             showHistory -> {
@@ -331,6 +334,7 @@ fun VeyraSearchResultsTab(
                     recentSearches = uiState.recentSearches,
                     horizontalPadding = horizontalPadding,
                     maxContentWidth = maxContentWidth,
+                    bottomChromePadding = bottomChromePadding,
                     onSelectQuery = ::executeSearch,
                     modifier = Modifier.weight(1f)
                 )
@@ -349,6 +353,7 @@ fun VeyraSearchResultsTab(
                     errorMessage = uiState.suggestionsError,
                     horizontalPadding = horizontalPadding,
                     maxContentWidth = maxContentWidth,
+                    bottomChromePadding = bottomChromePadding,
                     onSelectSuggestion = ::executeSearch,
                     modifier = Modifier.weight(1f)
                 )
@@ -371,7 +376,9 @@ fun VeyraSearchResultsTab(
                     onDetachGeckoView = onDetachGeckoView ?: {},
                     onReload = onReloadProviderResults ?: {},
                     onOpenInFullBrowser = onOpenProviderInFullBrowser ?: {},
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(bottom = bottomChromePadding)
                 )
             }
 
@@ -381,6 +388,7 @@ fun VeyraSearchResultsTab(
                     isDesktopLayout = isDesktopLayout,
                     horizontalPadding = horizontalPadding,
                     maxContentWidth = maxContentWidth,
+                    bottomChromePadding = bottomChromePadding,
                     onSubmitSearch = ::executeSearch,
                     onSelectCategory = onSelectCategory,
                     onSelectPage = onSelectPage,
@@ -401,6 +409,7 @@ private fun SearchHistoryList(
     recentSearches: List<String>,
     horizontalPadding: Dp,
     maxContentWidth: Dp,
+    bottomChromePadding: Dp = 0.dp,
     onSelectQuery: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -426,7 +435,7 @@ private fun SearchHistoryList(
             .fillMaxWidth()
             .testTag("veyra_search_recent_history"),
         horizontalAlignment = Alignment.CenterHorizontally,
-        contentPadding = PaddingValues(vertical = 4.dp)
+        contentPadding = PaddingValues(top = 4.dp, bottom = 4.dp + bottomChromePadding)
     ) {
         items(recentSearches, key = { "history_$it" }) { recent ->
             SearchQueryRow(
@@ -448,6 +457,7 @@ private fun LiveSuggestionsList(
     errorMessage: String?,
     horizontalPadding: Dp,
     maxContentWidth: Dp,
+    bottomChromePadding: Dp = 0.dp,
     onSelectSuggestion: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -458,7 +468,7 @@ private fun LiveSuggestionsList(
                     .fillMaxWidth()
                     .testTag("veyra_search_suggestions_list"),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                contentPadding = PaddingValues(vertical = 4.dp)
+                contentPadding = PaddingValues(top = 4.dp, bottom = 4.dp + bottomChromePadding)
             ) {
                 items(suggestions, key = { "suggestion_$it" }) { suggestion ->
                     SearchQueryRow(
@@ -599,6 +609,7 @@ private fun SearchResultsList(
     isDesktopLayout: Boolean,
     horizontalPadding: Dp,
     maxContentWidth: Dp,
+    bottomChromePadding: Dp = 0.dp,
     onSubmitSearch: (String) -> Unit,
     onSelectCategory: (VeyraSearchCategory) -> Unit,
     onSelectPage: (Int) -> Unit,
@@ -614,7 +625,12 @@ private fun SearchResultsList(
         modifier = modifier
             .fillMaxWidth()
             .testTag("veyra_search_results_list"),
-        contentPadding = PaddingValues(horizontal = horizontalPadding, vertical = 8.dp),
+        contentPadding = PaddingValues(
+            start = horizontalPadding,
+            end = horizontalPadding,
+            top = 8.dp,
+            bottom = 16.dp + bottomChromePadding
+        ),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         when (val state = uiState.resultsState) {

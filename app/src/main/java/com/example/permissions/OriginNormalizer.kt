@@ -19,13 +19,13 @@ object OriginNormalizer {
             val uri = URI(rawUrlOrOrigin.trim())
             val scheme = uri.scheme?.lowercase(Locale.US) ?: return null
             if (scheme !in allowedWebSchemes) return null
-            val host = uri.host?.lowercase(Locale.US)?.takeIf { it.isNotBlank() } ?: return null
+            val rawHost = uri.host?.lowercase(Locale.US)?.trimEnd('.')?.takeIf { it.isNotBlank() } ?: return null
             val port = uri.port
             val isDefaultPort = (scheme == "https" && port == 443) || (scheme == "http" && port == 80) || port == -1
             if (isDefaultPort) {
-                "$scheme://$host"
+                "$scheme://$rawHost"
             } else {
-                "$scheme://$host:$port"
+                "$scheme://$rawHost:$port"
             }
         } catch (_: Exception) {
             null

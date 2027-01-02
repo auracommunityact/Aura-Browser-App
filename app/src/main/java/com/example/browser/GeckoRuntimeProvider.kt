@@ -14,6 +14,8 @@ import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.StorageController
+import org.mozilla.geckoview.WebNotification
+import org.mozilla.geckoview.WebNotificationDelegate
 
 data class GeckoEngineInfo(
     val engineName: String = "Mozilla GeckoView",
@@ -51,6 +53,61 @@ object GeckoRuntimeProvider {
      */
     val webAuthnActivityDelegate: GeckoWebAuthnActivityDelegate = GeckoWebAuthnActivityDelegate()
 
+    /**
+     * Bridge callback registered by [com.example.ui.BrowserViewModel] to enforce
+     * two-level permission checks, Incognito privacy, and native Android notification delivery
+     * for all real GeckoView `WebNotification` events.
+     */
+    interface WebNotificationBridge {
+        fun onShow(notification: WebNotification)
+        fun onClose(notification: WebNotification)
+    }
+
+    @Volatile
+    private var webNotificationBridge: WebNotificationBridge? = null
+
+    private val geckoWebNotificationDelegate = object : WebNotificationDelegate {
+        override fun onShowNotification(notification: WebNotification) {
+            val bridge = webNotificationBridge
+            if (bridge == null) {
+                runCatching { notification.dismiss() }
+                return
+            }
+            bridge.onShow(notification)
+        }
+
+        override fun onCloseNotification(notification: WebNotification) {
+            val bridge = webNotificationBridge
+            if (bridge == null) {
+                runCatching { notification.dismiss() }
+                return
+            }
+            bridge.onClose(notification)
+        }
+    }
+
+    fun registerWebNotificationBridge(bridge: WebNotificationBridge?) {
+        webNotificationBridge = bridge
+        ensureWebNotificationDelegateAttached()
+    }
+
+    fun ensureWebNotificationDelegateAttached() {
+        val rt = runtime ?: return
+        val attach = {
+            runCatching {
+                rt.webNotificationDelegate = geckoWebNotificationDelegate
+            }.onFailure { err ->
+                Log.w(TAG, "Failed attaching WebNotificationDelegate: ${err.javaClass.simpleName}")
+            }
+        }
+        val mainLooper = Looper.getMainLooper()
+        if (mainLooper == null || Looper.myLooper() == mainLooper) {
+            attach()
+        } else {
+            android.os.Handler(mainLooper).post { attach() }
+        }
+    }
+
     fun getRuntime(
         context: Context,
         initialPreferences: BrowserPreferences = BrowserPreferences()
@@ -59,6 +116,7 @@ object GeckoRuntimeProvider {
             if (existing.activityDelegate == null) {
                 existing.activityDelegate = webAuthnActivityDelegate
             }
+            existing.webNotificationDelegate = geckoWebNotificationDelegate
             return existing
         }
         check(Looper.myLooper() == Looper.getMainLooper()) {
@@ -211,6 +269,7 @@ object GeckoRuntimeProvider {
         val settings = buildRuntimeSettings(preferences)
         return GeckoRuntime.create(appContext, settings).also { created ->
             created.activityDelegate = webAuthnActivityDelegate
+            created.webNotificationDelegate = geckoWebNotificationDelegate
             GeckoAdBlockBridge.syncWithRuntime(
                 runtime = created,
                 config = preferences.privateDnsConfig,

@@ -46,12 +46,15 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Mic
@@ -59,9 +62,12 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -95,26 +101,32 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.database.WebsitePermissionEntity
 import com.example.permissions.AndroidPermissionStatus
+import com.example.permissions.OriginNormalizer
 import com.example.permissions.PermissionState
 import com.example.permissions.SiteControllerState
 import com.example.permissions.SitePermissionCategory
 import com.example.permissions.SiteRule
 import com.example.permissions.SiteRulesStore
+import com.example.permissions.WebsitePermissionCapabilities
 import com.example.permissions.WebsitePermissionType
 import com.example.ui.components.SiteFaviconAvatar
 import com.example.ui.theme.AuraDangerRed
 import com.example.ui.theme.AuraSecureGreen
 import com.example.ui.theme.AuraWarningAmber
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private sealed interface SiteSettingsPane {
     data object Overview : SiteSettingsPane
     data object AllSites : SiteSettingsPane
     data class CategoryDetail(val category: SitePermissionCategory) : SiteSettingsPane
-    data class DomainDetail(val hostname: String) : SiteSettingsPane
+    data class DomainDetail(val origin: String, val hostname: String) : SiteSettingsPane
     data object AndroidPermissions : SiteSettingsPane
 }
 
 private data class DomainSummaryItem(
+    val origin: String,
     val hostname: String,
     val overrideCount: Int,
     val desktopMode: Boolean?,
@@ -147,16 +159,24 @@ fun WebsitePermissionsScreen(
     onAddSiteException: (SitePermissionCategory, String, PermissionState) -> Unit = { _, _, _ -> },
     onRemoveSiteException: (SitePermissionCategory, String) -> Unit = { _, _ -> },
     onResetOriginPermissions: (origin: String) -> Unit,
+    onBlockAllOriginPermissions: (origin: String) -> Unit = {},
     onResetAllPermissions: () -> Unit,
     onBack: () -> Unit
 ) {
-    val normalizedInitialHost = remember(initialHostname) {
-        SiteRulesStore.normalizeHostname(initialHostname)
+    val initialNormalizedOrigin = remember(initialHostname) {
+        OriginNormalizer.normalizeOrigin(initialHostname)
     }
-    var activePane by remember(normalizedInitialHost) {
+    val normalizedInitialHost = remember(initialHostname, initialNormalizedOrigin) {
+        initialNormalizedOrigin?.let { OriginNormalizer.extractDisplayHost(it) }
+            ?: SiteRulesStore.normalizeHostname(initialHostname)
+    }
+    var activePane by remember(initialNormalizedOrigin, normalizedInitialHost) {
         mutableStateOf<SiteSettingsPane>(
             if (normalizedInitialHost != null) {
-                SiteSettingsPane.DomainDetail(normalizedInitialHost)
+                SiteSettingsPane.DomainDetail(
+                    origin = initialNormalizedOrigin ?: "https://$normalizedInitialHost",
+                    hostname = normalizedInitialHost
+                )
             } else {
                 SiteSettingsPane.Overview
             }
@@ -165,38 +185,52 @@ fun WebsitePermissionsScreen(
     var siteSearchQuery by remember { mutableStateOf("") }
     var showResetAllDialog by remember { mutableStateOf(false) }
 
-    // Merge SiteRulesStore O(1) entries with legacy Room WebsitePermissionEntity rows
-    val allDomains: List<DomainSummaryItem> = remember(siteControllerState.siteRules, savedPermissions, normalizedInitialHost) {
+    // Keep exact normalized scheme+host+port origins distinct so http://, https://, and :port never collide
+    val allDomains: List<DomainSummaryItem> = remember(siteControllerState.siteRules, savedPermissions, initialNormalizedOrigin, normalizedInitialHost) {
         val merged = LinkedHashMap<String, DomainSummaryItem>()
-        siteControllerState.siteRules.values.forEach { rule ->
-            if (!rule.isEmpty()) {
-                merged[rule.hostname] = DomainSummaryItem(
-                    hostname = rule.hostname,
-                    overrideCount = rule.overrideCount(),
-                    desktopMode = rule.desktopMode,
-                    zoomPercent = rule.zoomPercent
+        val hostsWithExplicitOrigins = mutableSetOf<String>()
+
+        savedPermissions.groupBy { OriginNormalizer.normalizeOrigin(it.origin) }.forEach { (origin, rows) ->
+            if (origin != null) {
+                val host = OriginNormalizer.extractDisplayHost(origin)
+                hostsWithExplicitOrigins.add(host)
+                val siteRule = siteControllerState.siteRules[host]
+                merged[origin] = DomainSummaryItem(
+                    origin = origin,
+                    hostname = host,
+                    overrideCount = maxOf(rows.size, siteRule?.overrideCount() ?: 0),
+                    desktopMode = siteRule?.desktopMode,
+                    zoomPercent = siteRule?.zoomPercent
                 )
             }
         }
-        savedPermissions.groupBy { SiteRulesStore.normalizeHostname(it.origin) }.forEach { (host, rows) ->
-            if (host != null && host !in merged) {
-                merged[host] = DomainSummaryItem(
-                    hostname = host,
-                    overrideCount = rows.size,
+        siteControllerState.siteRules.values.forEach { rule ->
+            if (!rule.isEmpty() && rule.hostname !in hostsWithExplicitOrigins) {
+                val syntheticOrigin = "https://${rule.hostname}"
+                if (syntheticOrigin !in merged) {
+                    merged[syntheticOrigin] = DomainSummaryItem(
+                        origin = syntheticOrigin,
+                        hostname = rule.hostname,
+                        overrideCount = rule.overrideCount(),
+                        desktopMode = rule.desktopMode,
+                        zoomPercent = rule.zoomPercent
+                    )
+                }
+            }
+        }
+        if (normalizedInitialHost != null) {
+            val targetOrigin = initialNormalizedOrigin ?: "https://$normalizedInitialHost"
+            if (targetOrigin !in merged) {
+                merged[targetOrigin] = DomainSummaryItem(
+                    origin = targetOrigin,
+                    hostname = normalizedInitialHost,
+                    overrideCount = 0,
                     desktopMode = null,
                     zoomPercent = null
                 )
             }
         }
-        if (normalizedInitialHost != null && normalizedInitialHost !in merged) {
-            merged[normalizedInitialHost] = DomainSummaryItem(
-                hostname = normalizedInitialHost,
-                overrideCount = 0,
-                desktopMode = null,
-                zoomPercent = null
-            )
-        }
-        merged.values.sortedBy { it.hostname }
+        merged.values.sortedWith(compareBy({ it.hostname }, { it.origin }))
     }
 
     BoxWithConstraints(
@@ -295,11 +329,12 @@ fun WebsitePermissionsScreen(
                         SiteSettingsDetailHost(
                             pane = activePane,
                             allDomains = allDomains,
+                            savedPermissions = savedPermissions,
                             siteSearchQuery = siteSearchQuery,
                             onSiteSearchQueryChange = { siteSearchQuery = it },
                             siteControllerState = siteControllerState,
                             androidStatus = androidStatus,
-                            onSelectDomain = { activePane = SiteSettingsPane.DomainDetail(it) },
+                            onSelectDomain = { item -> activePane = SiteSettingsPane.DomainDetail(item.origin, item.hostname) },
                             onSelectCategory = { activePane = SiteSettingsPane.CategoryDetail(it) },
                             onOpenAllSites = { activePane = SiteSettingsPane.AllSites },
                             onOpenAndroidPermissions = { activePane = SiteSettingsPane.AndroidPermissions },
@@ -310,7 +345,8 @@ fun WebsitePermissionsScreen(
                             onSetSiteDesktopMode = onSetSiteDesktopMode,
                             onSetSiteZoom = onSetSiteZoom,
                             onClearSiteData = onClearSiteData,
-                            onResetDomain = { host -> onResetOriginPermissions("https://$host") },
+                            onBlockAllDomain = onBlockAllOriginPermissions,
+                            onResetDomain = onResetOriginPermissions,
                             onRequestAndroidPermissions = onRequestAndroidPermissions,
                             onOpenAndroidAppSettings = onOpenAndroidAppSettings,
                             onRequestResetAll = { showResetAllDialog = true }
@@ -337,11 +373,12 @@ fun WebsitePermissionsScreen(
                     SiteSettingsDetailHost(
                         pane = pane,
                         allDomains = allDomains,
+                        savedPermissions = savedPermissions,
                         siteSearchQuery = siteSearchQuery,
                         onSiteSearchQueryChange = { siteSearchQuery = it },
                         siteControllerState = siteControllerState,
                         androidStatus = androidStatus,
-                        onSelectDomain = { activePane = SiteSettingsPane.DomainDetail(it) },
+                        onSelectDomain = { item -> activePane = SiteSettingsPane.DomainDetail(item.origin, item.hostname) },
                         onSelectCategory = { activePane = SiteSettingsPane.CategoryDetail(it) },
                         onOpenAllSites = { activePane = SiteSettingsPane.AllSites },
                         onOpenAndroidPermissions = { activePane = SiteSettingsPane.AndroidPermissions },
@@ -352,7 +389,8 @@ fun WebsitePermissionsScreen(
                         onSetSiteDesktopMode = onSetSiteDesktopMode,
                         onSetSiteZoom = onSetSiteZoom,
                         onClearSiteData = onClearSiteData,
-                        onResetDomain = { host -> onResetOriginPermissions("https://$host") },
+                        onBlockAllDomain = onBlockAllOriginPermissions,
+                        onResetDomain = onResetOriginPermissions,
                         onRequestAndroidPermissions = onRequestAndroidPermissions,
                         onOpenAndroidAppSettings = onOpenAndroidAppSettings,
                         onRequestResetAll = { showResetAllDialog = true }
@@ -492,11 +530,12 @@ private fun SidebarNavItem(
 private fun SiteSettingsDetailHost(
     pane: SiteSettingsPane,
     allDomains: List<DomainSummaryItem>,
+    savedPermissions: List<WebsitePermissionEntity>,
     siteSearchQuery: String,
     onSiteSearchQueryChange: (String) -> Unit,
     siteControllerState: SiteControllerState,
     androidStatus: AndroidPermissionStatus,
-    onSelectDomain: (String) -> Unit,
+    onSelectDomain: (DomainSummaryItem) -> Unit,
     onSelectCategory: (SitePermissionCategory) -> Unit,
     onOpenAllSites: () -> Unit,
     onOpenAndroidPermissions: () -> Unit,
@@ -507,6 +546,7 @@ private fun SiteSettingsDetailHost(
     onSetSiteDesktopMode: (String, Boolean) -> Unit,
     onSetSiteZoom: (String, Int?) -> Unit,
     onClearSiteData: (String) -> Unit,
+    onBlockAllDomain: (String) -> Unit,
     onResetDomain: (String) -> Unit,
     onRequestAndroidPermissions: (List<String>) -> Unit,
     onOpenAndroidAppSettings: () -> Unit,
@@ -543,13 +583,18 @@ private fun SiteSettingsDetailHost(
         }
         is SiteSettingsPane.DomainDetail -> {
             DomainPermissionDetailView(
+                origin = pane.origin,
                 hostname = pane.hostname,
+                savedPermissions = savedPermissions,
+                androidStatus = androidStatus,
                 siteControllerState = siteControllerState,
-                onSetCategory = { cat, state -> onSetSiteCategory("https://${pane.hostname}", cat, state) },
-                onSetDesktopMode = { onSetSiteDesktopMode("https://${pane.hostname}", it) },
-                onSetZoom = { onSetSiteZoom("https://${pane.hostname}", it) },
-                onClearSiteData = { onClearSiteData("https://${pane.hostname}") },
-                onResetDomain = { onResetDomain(pane.hostname) }
+                onSetCategory = { cat, state -> onSetSiteCategory(pane.origin, cat, state) },
+                onSetDesktopMode = { onSetSiteDesktopMode(pane.origin, it) },
+                onSetZoom = { onSetSiteZoom(pane.origin, it) },
+                onClearSiteData = { onClearSiteData(pane.origin) },
+                onBlockAllDomain = { onBlockAllDomain(pane.origin) },
+                onResetDomain = { onResetDomain(pane.origin) },
+                onRequestAndroidPermissions = onRequestAndroidPermissions
             )
         }
         SiteSettingsPane.AndroidPermissions -> {
@@ -702,12 +747,14 @@ private fun AllSitesListView(
     domains: List<DomainSummaryItem>,
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
-    onSelectDomain: (String) -> Unit,
+    onSelectDomain: (DomainSummaryItem) -> Unit,
     onResetDomain: (String) -> Unit
 ) {
     val filtered = remember(domains, searchQuery) {
         val q = searchQuery.trim().lowercase()
-        if (q.isEmpty()) domains else domains.filter { it.hostname.lowercase().contains(q) }
+        if (q.isEmpty()) domains else domains.filter {
+            it.hostname.lowercase().contains(q) || it.origin.lowercase().contains(q)
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -755,7 +802,7 @@ private fun AllSitesListView(
                     )
                 }
                 if (searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { onSearchQueryChange("") }, modifier = Modifier.size(32.dp)) {
+                    IconButton(onClick = { onSearchQueryChange("") }) {
                         Icon(Icons.Filled.Close, contentDescription = "Clear search", modifier = Modifier.size(18.dp))
                     }
                 }
@@ -796,21 +843,21 @@ private fun AllSitesListView(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 24.dp)
             ) {
-                items(filtered, key = { it.hostname }) { item ->
+                items(filtered, key = { it.origin }) { item ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 62.dp)
-                            .clickable { onSelectDomain(item.hostname) }
+                            .clickable { onSelectDomain(item) }
                             .padding(horizontal = 16.dp, vertical = 8.dp)
-                            .testTag("all_sites_row_${item.hostname}"),
+                            .testTag("all_sites_row_${item.origin}"),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        SiteFaviconAvatar(url = "https://${item.hostname}", title = item.hostname, size = 36.dp)
+                        SiteFaviconAvatar(url = item.origin, title = item.hostname, size = 36.dp)
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = item.hostname,
+                                text = item.origin,
                                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
@@ -828,12 +875,12 @@ private fun AllSitesListView(
                             )
                         }
                         IconButton(
-                            onClick = { onResetDomain(item.hostname) },
-                            modifier = Modifier.testTag("all_sites_delete_${item.hostname}")
+                            onClick = { onResetDomain(item.origin) },
+                            modifier = Modifier.testTag("all_sites_delete_${item.origin}")
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.DeleteOutline,
-                                contentDescription = "Reset ${item.hostname}",
+                                contentDescription = "Reset ${item.origin}",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -1148,22 +1195,32 @@ private fun CollapsibleExceptionListCard(
 
 @Composable
 private fun DomainPermissionDetailView(
+    origin: String,
     hostname: String,
+    savedPermissions: List<WebsitePermissionEntity>,
+    androidStatus: AndroidPermissionStatus,
     siteControllerState: SiteControllerState,
     onSetCategory: (SitePermissionCategory, PermissionState) -> Unit,
     onSetDesktopMode: (Boolean) -> Unit,
     onSetZoom: (Int?) -> Unit,
     onClearSiteData: () -> Unit,
-    onResetDomain: () -> Unit
+    onBlockAllDomain: () -> Unit,
+    onResetDomain: () -> Unit,
+    onRequestAndroidPermissions: (List<String>) -> Unit
 ) {
     val rule = siteControllerState.siteRules[hostname]
     val zoomPercent = rule?.zoomPercent ?: SiteRule.DEFAULT_ZOOM
     val desktopEnabled = rule?.desktopMode == true
+    val originRows = remember(savedPermissions, origin) {
+        savedPermissions.filter { OriginNormalizer.isSameOrigin(it.origin, origin) }
+            .associateBy { WebsitePermissionType.fromRaw(it.permissionType) }
+    }
+    val dateFormatter = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .testTag("domain_detail_view_$hostname"),
+            .testTag("domain_detail_view_$origin"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -1172,7 +1229,7 @@ private fun DomainPermissionDetailView(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                SiteFaviconAvatar(url = "https://$hostname", title = hostname, size = 42.dp)
+                SiteFaviconAvatar(url = origin, title = hostname, size = 42.dp)
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = hostname,
@@ -1180,9 +1237,11 @@ private fun DomainPermissionDetailView(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "${rule?.overrideCount() ?: 0} custom override(s)",
+                        text = origin,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -1237,7 +1296,7 @@ private fun DomainPermissionDetailView(
             }
         }
 
-        // All 11 Permission Categories for this domain
+        // All 11 Permission Categories for this exact origin
         item {
             Text(
                 text = "Permissions",
@@ -1246,67 +1305,185 @@ private fun DomainPermissionDetailView(
             )
         }
         items(SitePermissionCategory.entries) { category ->
-            val current = siteControllerState.effectiveState(hostname, category, isIncognito = false)
-            val isAllowed = current == PermissionState.ALLOW
+            val mappedType = category.mappedWebsitePermission
+            val entity = mappedType?.let { originRows[it] }
+            val current = entity?.let { PermissionState.fromRaw(it.permissionState) }
+                ?: siteControllerState.effectiveState(hostname, category, isIncognito = false)
+            val osPermissionMissing = current == PermissionState.ALLOW &&
+                mappedType != null &&
+                !androidStatus.isSatisfiedFor(mappedType)
+            val choices = if (category.supportsAskState) {
+                listOf(PermissionState.ALLOW, PermissionState.ASK, PermissionState.BLOCK)
+            } else {
+                listOf(PermissionState.ALLOW, PermissionState.BLOCK)
+            }
+
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
+                border = BorderStroke(
+                    1.dp,
+                    if (osPermissionMissing) AuraWarningAmber.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outlineVariant
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("domain_perm_card_${category.name.lowercase()}")
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 52.dp)
-                        .clickable {
-                            onSetCategory(category, if (isAllowed) PermissionState.BLOCK else PermissionState.ALLOW)
-                        }
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(category.iconVector(), contentDescription = null, modifier = Modifier.size(20.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(category.displayName, style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            text = current.displayName,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = when (current) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(category.iconVector(), contentDescription = null, modifier = Modifier.size(20.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(category.displayName, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
+                            val metaLine = buildString {
+                                append(current.displayName)
+                                if (entity != null) {
+                                    append(if (entity.sessionOnly) " • This visit" else " • Saved")
+                                    append(" • ")
+                                    append(dateFormatter.format(Date(entity.updatedAt)))
+                                }
+                            }
+                            Text(
+                                text = metaLine,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = when (current) {
+                                    PermissionState.ALLOW -> if (osPermissionMissing) AuraWarningAmber else AuraSecureGreen
+                                    PermissionState.BLOCK -> AuraDangerRed
+                                    PermissionState.ASK -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        choices.forEach { stateOption ->
+                            val selected = current == stateOption
+                            val chipLabel = when (stateOption) {
+                                PermissionState.ALLOW -> "Allow"
+                                PermissionState.ASK -> "Ask"
+                                PermissionState.BLOCK -> "Block"
+                            }
+                            val selectedBg = when (stateOption) {
+                                PermissionState.ALLOW -> AuraSecureGreen.copy(alpha = 0.18f)
+                                PermissionState.BLOCK -> AuraDangerRed.copy(alpha = 0.18f)
+                                PermissionState.ASK -> MaterialTheme.colorScheme.primaryContainer
+                            }
+                            val selectedFg = when (stateOption) {
                                 PermissionState.ALLOW -> AuraSecureGreen
                                 PermissionState.BLOCK -> AuraDangerRed
-                                PermissionState.ASK -> MaterialTheme.colorScheme.onSurfaceVariant
+                                PermissionState.ASK -> MaterialTheme.colorScheme.onPrimaryContainer
                             }
-                        )
-                    }
-                    Switch(
-                        checked = isAllowed,
-                        onCheckedChange = { checked ->
-                            onSetCategory(category, if (checked) PermissionState.ALLOW else PermissionState.BLOCK)
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onSetCategory(category, stateOption) },
+                                label = {
+                                    Text(
+                                        text = chipLabel,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = selectedBg,
+                                    selectedLabelColor = selectedFg
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("domain_perm_${category.name.lowercase()}_${stateOption.name.lowercase()}")
+                            )
                         }
-                    )
+                    }
+
+                    if (osPermissionMissing && mappedType != null) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = AuraWarningAmber.copy(alpha = 0.14f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.WarningAmber,
+                                    contentDescription = null,
+                                    tint = AuraWarningAmber,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Android permission revoked",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = { onRequestAndroidPermissions(mappedType.requiredAndroidPermissions()) },
+                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                ) {
+                                    Text("Grant", color = AuraWarningAmber, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
 
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(
-                    onClick = onClearSiteData,
+                    onClick = onBlockAllDomain,
+                    border = BorderStroke(1.dp, AuraDangerRed.copy(alpha = 0.7f)),
                     shape = RoundedCornerShape(999.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("domain_revoke_all_permissions_button")
                 ) {
-                    Text("Clear site data")
+                    Icon(Icons.Filled.Block, contentDescription = null, tint = AuraDangerRed, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Revoke all permissions", color = AuraDangerRed)
                 }
-                OutlinedButton(
-                    onClick = onResetDomain,
-                    border = BorderStroke(1.dp, AuraDangerRed.copy(alpha = 0.55f)),
-                    shape = RoundedCornerShape(999.dp),
-                    modifier = Modifier.weight(1f)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("Reset site", color = AuraDangerRed)
+                    OutlinedButton(
+                        onClick = onClearSiteData,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Text("Clear site data")
+                    }
+                    OutlinedButton(
+                        onClick = onResetDomain,
+                        border = BorderStroke(1.dp, AuraDangerRed.copy(alpha = 0.55f)),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("domain_clear_permissions_button")
+                    ) {
+                        Text("Clear permissions", color = AuraDangerRed, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }
@@ -1319,6 +1496,8 @@ private fun AndroidOsPermissionsPane(
     onRequestAndroidPermissions: (List<String>) -> Unit,
     onOpenAndroidAppSettings: () -> Unit
 ) {
+    val platformCapabilities = remember { WebsitePermissionCapabilities.getAll() }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -1402,11 +1581,96 @@ private fun AndroidOsPermissionsPane(
                         shape = RoundedCornerShape(999.dp),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
                             .testTag("open_android_app_settings_button")
                     ) {
                         Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("Open Android App Permission Settings")
+                    }
+                }
+            }
+        }
+
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("platform_capabilities_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Info,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Platform & Engine Capabilities",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Text(
+                        text = "Honest browser engine support matrix for GeckoView & Android platform restrictions.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    platformCapabilities.forEachIndexed { idx, cap ->
+                        val badgeColor = when {
+                            !cap.isSupported -> AuraWarningAmber
+                            cap.statusLabel.equals("Restricted", ignoreCase = true) -> MaterialTheme.colorScheme.primary
+                            else -> AuraSecureGreen
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (cap.isSupported) Icons.Filled.CheckCircle else Icons.Filled.WarningAmber,
+                                    contentDescription = null,
+                                    tint = badgeColor,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = cap.displayName,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = badgeColor.copy(alpha = 0.14f)
+                                ) {
+                                    Text(
+                                        text = cap.statusLabel,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = badgeColor,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = cap.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (idx < platformCapabilities.lastIndex) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                        }
                     }
                 }
             }

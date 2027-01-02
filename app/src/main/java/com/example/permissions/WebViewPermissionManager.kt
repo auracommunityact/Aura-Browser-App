@@ -849,6 +849,44 @@ class WebViewPermissionManager(
         }
     }
 
+    fun revokePendingForOrigin(rawOrigin: String?) {
+        val normalized = OriginNormalizer.normalizeOrigin(rawOrigin) ?: return
+        val active = currentActive
+        if (active != null && active.prompt.origin == normalized) {
+            active.deny()
+            currentActive = null
+            _activePrompt.value = null
+            advanceQueue()
+        }
+        val iterator = pendingQueue.iterator()
+        while (iterator.hasNext()) {
+            val item = iterator.next()
+            if (item.prompt.origin == normalized) {
+                item.deny()
+                iterator.remove()
+            }
+        }
+    }
+
+    fun revokePendingForOriginAndType(rawOrigin: String?, type: WebsitePermissionType) {
+        val normalized = OriginNormalizer.normalizeOrigin(rawOrigin) ?: return
+        val active = currentActive
+        if (active != null && active.prompt.origin == normalized && type in active.prompt.permissionTypes) {
+            active.deny()
+            currentActive = null
+            _activePrompt.value = null
+            advanceQueue()
+        }
+        val iterator = pendingQueue.iterator()
+        while (iterator.hasNext()) {
+            val item = iterator.next()
+            if (item.prompt.origin == normalized && type in item.prompt.permissionTypes) {
+                item.deny()
+                iterator.remove()
+            }
+        }
+    }
+
     fun revokeAllPending() {
         currentActive?.deny()
         currentActive = null

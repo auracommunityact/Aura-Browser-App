@@ -154,6 +154,86 @@ data class AndroidPermissionStatus(
     }
 }
 
+data class PlatformPermissionCapability(
+    val id: String,
+    val displayName: String,
+    val statusLabel: String,
+    val description: String,
+    val isSupported: Boolean
+)
+
+object WebsitePermissionCapabilities {
+    /**
+     * Honest runtime capability matrix reflecting what Android GeckoView / WebView
+     * genuinely enforces vs. platform-restricted or unsupported APIs.
+     */
+    fun getAll(): List<PlatformPermissionCapability> = listOf(
+        PlatformPermissionCapability(
+            id = "camera",
+            displayName = "Camera",
+            statusLabel = "Supported",
+            description = "Enforced via GeckoView onMediaPermissionRequest / WebChromeClient.onPermissionRequest + Android CAMERA.",
+            isSupported = true
+        ),
+        PlatformPermissionCapability(
+            id = "microphone",
+            displayName = "Microphone",
+            statusLabel = "Supported",
+            description = "Enforced via GeckoView onMediaPermissionRequest / WebChromeClient.onPermissionRequest + Android RECORD_AUDIO.",
+            isSupported = true
+        ),
+        PlatformPermissionCapability(
+            id = "location",
+            displayName = "Geolocation",
+            statusLabel = "Supported",
+            description = "Enforced per origin via GeckoView PERMISSION_GEOLOCATION / onGeolocationPermissionsShowPrompt + Android Location.",
+            isSupported = true
+        ),
+        PlatformPermissionCapability(
+            id = "notifications",
+            displayName = "Foreground Notifications",
+            statusLabel = "Supported",
+            description = "Delivered natively via GeckoRuntime.webNotificationDelegate + Android NotificationManager + POST_NOTIFICATIONS.",
+            isSupported = true
+        ),
+        PlatformPermissionCapability(
+            id = "file_photo_picker",
+            displayName = "File & Photo Selection",
+            statusLabel = "System Picker",
+            description = "Zero-permission Android SAF / Photo Picker invoked only on user tap; no broad storage permissions requested.",
+            isSupported = true
+        ),
+        PlatformPermissionCapability(
+            id = "protected_media",
+            displayName = "Protected Media (DRM)",
+            statusLabel = "Supported",
+            description = "Gated per origin via PERMISSION_MEDIA_KEY_SYSTEM_ACCESS / RESOURCE_PROTECTED_MEDIA_ID.",
+            isSupported = true
+        ),
+        PlatformPermissionCapability(
+            id = "clipboard",
+            displayName = "Clipboard",
+            statusLabel = "Restricted",
+            description = "Browser-enforced secure context & user-gesture restriction. Silent background clipboard reads are blocked.",
+            isSupported = true
+        ),
+        PlatformPermissionCapability(
+            id = "bluetooth",
+            displayName = "Web Bluetooth",
+            statusLabel = "Not Supported",
+            description = "Not exposed by Mozilla GeckoView or Android System WebView. VEYRA never requests Bluetooth permissions or fakes device access.",
+            isSupported = false
+        ),
+        PlatformPermissionCapability(
+            id = "background_web_push",
+            displayName = "Background Web Push",
+            statusLabel = "Requires Push Relay",
+            description = "Foreground & active-session notifications work natively. Closed-app Web Push for arbitrary websites requires a dedicated VAPID/Autopush/FCM relay server.",
+            isSupported = false
+        )
+    )
+}
+
 data class PendingPermissionPrompt(
     val id: String = UUID.randomUUID().toString(),
     val tabId: String,

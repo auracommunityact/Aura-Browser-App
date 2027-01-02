@@ -557,6 +557,57 @@ class BrowserViewModel(
         tabManager.setSiteRuleLookup { url, isIncognito ->
             siteRulesStore.getRule(url, isIncognito)
         }
+        GeckoRuntimeProvider.registerWebNotificationBridge(
+            object : GeckoRuntimeProvider.WebNotificationBridge {
+                override fun onShow(notification: org.mozilla.geckoview.WebNotification) {
+                    val authoritativeOrigin = notification.source
+                    val isPrivate = notification.privateBrowsing
+                    val handle = object : com.example.notifications.LiveWebNotificationHandle {
+                        override fun notifyShown() {
+                            viewModelScope.launch(Dispatchers.Main) {
+                                runCatching { notification.show() }
+                            }
+                        }
+
+                        override fun notifyClicked() {
+                            viewModelScope.launch(Dispatchers.Main) {
+                                runCatching { notification.click() }
+                            }
+                        }
+
+                        override fun notifyDismissed() {
+                            viewModelScope.launch(Dispatchers.Main) {
+                                runCatching { notification.dismiss() }
+                            }
+                        }
+                    }
+                    viewModelScope.launch {
+                        val active = tabManager.getActiveTab()
+                        notificationManager.postWebsiteNotification(
+                            rawOrigin = authoritativeOrigin,
+                            websiteName = OriginNormalizer.extractDisplayHost(authoritativeOrigin),
+                            title = notification.title.orEmpty(),
+                            body = notification.text.orEmpty(),
+                            rawTargetUrl = authoritativeOrigin,
+                            tabId = active?.id.orEmpty(),
+                            isIncognito = isPrivate,
+                            preferences = preferences.value,
+                            rawTag = notification.tag,
+                            rawIconUrl = notification.imageUrl,
+                            liveHandle = handle
+                        )
+                    }
+                }
+
+                override fun onClose(notification: org.mozilla.geckoview.WebNotification) {
+                    notificationManager.onEngineNotificationClosed(
+                        rawOrigin = notification.source,
+                        rawTag = notification.tag
+                    )
+                    runCatching { notification.dismiss() }
+                }
+            }
+        )
         viewModelScope.launch {
             permissionRepository.cleanupSessionAndExpiredOnStartup()
             downloadManager.recoverInterruptedDownloads()
@@ -2539,6 +2590,12 @@ class BrowserViewModel(
         reloadNow: Boolean = false
     ) {
         siteRulesStore.syncFromWebsitePermission(origin, type, state, isIncognito)
+        if (state != PermissionState.ALLOW) {
+            permissionManager.revokePendingForOriginAndType(origin, type)
+            if (type == WebsitePermissionType.NOTIFICATIONS && !isIncognito) {
+                notificationManager.revokeOriginNotifications(origin)
+            }
+        }
         viewModelScope.launch {
             if (type.requiresSecureOrigin && state == PermissionState.ALLOW && !OriginNormalizer.isSecureOrigin(origin)) {
                 showMessage("${type.displayName} requires a secure HTTPS connection")
@@ -2568,6 +2625,10 @@ class BrowserViewModel(
 
     fun resetSitePermissions(origin: String, isIncognito: Boolean = false) {
         siteRulesStore.resetSite(origin, isIncognito)
+        permissionManager.revokePendingForOrigin(origin)
+        if (!isIncognito) {
+            notificationManager.revokeOriginNotifications(origin)
+        }
         tabManager.setMutedForOrigin(origin, false)
         tabManager.setDesktopModeForOrigin(
             origin = origin,
@@ -2601,6 +2662,10 @@ class BrowserViewModel(
         SitePermissionCategory.entries.forEach { cat ->
             siteRulesStore.setCategoryRule(origin, cat, PermissionState.BLOCK, isIncognito)
         }
+        permissionManager.revokePendingForOrigin(origin)
+        if (!isIncognito) {
+            notificationManager.revokeOriginNotifications(origin)
+        }
         tabManager.setMutedForOrigin(origin, true)
         viewModelScope.launch {
             permissionRepository.blockAllForOrigin(origin, isIncognito)
@@ -2630,11 +2695,14 @@ class BrowserViewModel(
         GeckoRuntimeProvider.clearSiteDataForOrigin(origin)
         PrivacyManager.clearSiteDataForOrigin(origin)
         PrivacyManager.clearSiteCookiesForOrigin(origin)
+        notificationManager.revokeOriginNotifications(origin)
         showMessage("Site data cleared for ${OriginNormalizer.extractDisplayHost(origin)}")
     }
 
     fun resetAllWebsitePermissions() {
         siteRulesStore.resetAllSites()
+        permissionManager.revokeAllPending()
+        notificationManager.revokeAllOriginNotifications()
         viewModelScope.launch {
             permissionRepository.resetAllPersistentPermissions()
             refreshActiveSitePermissions()
@@ -2643,15 +2711,46 @@ class BrowserViewModel(
     }
 
     // Notifications
-    fun openNotificationTargetUrl(url: String?, notificationId: Long? = null) {
+    fun openNotificationTargetUrl(
+        url: String?,
+        notificationId: Long? = null,
+        origin: String? = null,
+        tag: String? = null
+    ) {
+        if (origin != null && tag != null) {
+            notificationManager.onNotificationClicked(origin, tag)
+        }
         if (notificationId != null) {
             viewModelScope.launch { notificationManager.markAsRead(notificationId) }
         }
-        if (url.isNullOrBlank() || !OriginNormalizer.isSafeNavigationUrl(url)) {
-            showMessage("Blocked unsafe notification link")
-            return
+        val action = com.example.notifications.NotificationTabRouter.resolve(
+            rawUrl = url,
+            openTabs = tabs.value.map {
+                com.example.notifications.NotificationRoutableTab(
+                    id = it.id,
+                    url = it.url,
+                    isIncognito = it.isIncognito,
+                    isHomePage = it.isHomePage
+                )
+            }
+        )
+        when (action) {
+            com.example.notifications.NotificationRouteAction.BlockUnsafe -> {
+                showMessage("Blocked unsafe notification link")
+                return
+            }
+            is com.example.notifications.NotificationRouteAction.FocusExistingNoReload -> {
+                tabManager.selectTab(action.tabId)
+            }
+            is com.example.notifications.NotificationRouteAction.NavigateExistingTab -> {
+                tabManager.selectTab(action.tabId)
+                tabManager.loadUrlInTab(action.tabId, action.url)
+            }
+            is com.example.notifications.NotificationRouteAction.OpenNewTab -> {
+                tabManager.createTab(initialUrl = action.url, isIncognito = false, switchToNewTab = true)
+            }
         }
-        openUrl(url, inNewTab = false)
+        _currentDestination.value = AuraDestination.Browser
     }
 
     fun markNotificationRead(id: Long) = viewModelScope.launch { notificationManager.markAsRead(id) }
@@ -3008,6 +3107,7 @@ class BrowserViewModel(
         ghostController.cleanup()
         privateDnsController.cleanup()
         dismissPendingGeckoPrompt()
+        GeckoRuntimeProvider.registerWebNotificationBridge(null)
         permissionManager.revokeAllPending()
         tabManager.destroyAll(skipFlush = true)
     }

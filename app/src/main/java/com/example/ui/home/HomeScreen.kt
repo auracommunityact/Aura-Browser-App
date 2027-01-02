@@ -3,6 +3,13 @@ package com.example.ui.home
 import android.Manifest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -16,20 +23,24 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -88,7 +99,10 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -131,6 +145,7 @@ import com.example.settings.BrowserPreferences
 import com.example.settings.HomeShortcut
 import com.example.ui.browser.ChromeOverflowMenu
 import com.example.ui.browser.OmniboxAutocompleteEngine
+import com.example.ui.navigation.rememberDynamicChromeState
 import com.example.ui.theme.VeyraChromeBlue
 import com.example.ui.theme.VeyraErrorRed
 import com.example.veyrasearch.model.VeyraSearchTab
@@ -334,141 +349,116 @@ fun HomeScreen(
         }
     }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        bottomBar = {
-            if (onOpenVeyraSection != null) {
-                HomeUnifiedBottomNavigationBar(
-                    selectedTab = VeyraSearchTab.HOME,
-                    onSelectTab = onOpenVeyraSection
-                )
+    val density = LocalDensity.current
+    val topBarHeight = 52.dp
+    val topGuardPx = remember(density) { with(density) { 48.dp.toPx() } }
+    val hasUnifiedBottomNav = onOpenVeyraSection != null
+    val chromeState = rememberDynamicChromeState(
+        canHideChrome = {
+            if (isPrivate) {
+                false
+            } else {
+                listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > topGuardPx
             }
         }
-    ) { innerPadding ->
-        Column(
+    )
+    val isAtTop by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset <= topGuardPx
+        }
+    }
+    LaunchedEffect(isAtTop, isPrivate) {
+        if (isAtTop || isPrivate) {
+            chromeState.showChrome()
+        }
+    }
+    var measuredBottomNavHeight by remember { mutableStateOf(80.dp) }
+    val navBarsBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val feedBottomPadding = when {
+        chromeState.isImeVisible -> 16.dp
+        hasUnifiedBottomNav && chromeState.isScrollChromeVisible -> measuredBottomNavHeight + 16.dp
+        hasUnifiedBottomNav -> navBarsBottom + 16.dp
+        else -> 24.dp
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .testTag("home_screen_root")
+    ) {
+        // Main full-bleed scrollable content area (uses freed space when top/bottom chrome hides)
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
                 .statusBarsPadding()
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .imePadding()
                 .then(
-                    if (onOpenVeyraSection == null) {
+                    if (!hasUnifiedBottomNav) {
                         Modifier.navigationBarsPadding()
                     } else {
                         Modifier
                     }
                 )
+                .nestedScroll(chromeState.nestedScrollConnection)
         ) {
-            // Minimal Top Bar (Right-aligned Tab Count | 3-Dot Menu; top-left mode toggle removed)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-                    .padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Spacer(modifier = Modifier.weight(1f))
+            val isWide = maxWidth >= 600.dp
+            val isCompactControlsRow = maxWidth < 420.dp
+            val horizontalPadding = if (isWide) 20.dp else 10.dp
+            val contentMaxWidth = 760.dp
 
-                VeyraTabCountButton(
-                    tabCount = tabCount,
-                    onClick = onOpenTabs,
-                    contentDescription = stringResource(R.string.tabs_desc),
-                    testTag = "home_tabs_button"
-                )
-
-                Box {
-                    VeyraIconButton(
-                        icon = Icons.Default.MoreVert,
-                        contentDescription = stringResource(R.string.more_options_desc),
-                        onClick = { isMenuOpen = true },
-                        testTag = "home_menu_button"
-                    )
-                    ChromeOverflowMenu(
-                        expanded = isMenuOpen,
-                        onDismiss = { isMenuOpen = false },
-                        canGoForward = false,
-                        isBookmarked = false,
-                        isLoading = false,
-                        isDesktopMode = false,
-                        isOnWebPage = false,
-                        onGoForward = {},
-                        onToggleBookmark = {},
-                        onDownloadPage = {},
-                        onOpenPageInfo = {},
-                        onReloadOrStop = {},
-                        onNewTab = { onNewTab(false) },
-                        onNewIncognitoTab = { onNewTab(true) },
-                        onOpenHistory = { onOpenLibrary(LibrarySection.HISTORY) },
-                        onOpenDownloads = { onOpenLibrary(LibrarySection.DOWNLOADS) },
-                        onOpenBookmarks = { onOpenLibrary(LibrarySection.BOOKMARKS) },
-                        onOpenRecentTabs = { onOpenLibrary(LibrarySection.CLOSED_TABS) },
-                        onShare = {},
-                        onFindInPage = {},
-                        onToggleDesktopSite = {},
-                        onOpenSettings = onOpenSettings
-                    )
-                }
-            }
-
-            // Main Adaptive Content Area
-            BoxWithConstraints(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-            ) {
-                val isWide = maxWidth >= 600.dp
-                val isCompactControlsRow = maxWidth < 420.dp
-                val horizontalPadding = if (isWide) 20.dp else 10.dp
-                val contentMaxWidth = 760.dp
-
-                if (isPrivate) {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(horizontal = horizontalPadding, vertical = 24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        item(key = "incognito_content") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .widthIn(max = 560.dp)
-                            ) {
-                                IncognitoNewTabContent(
-                                    incognitoTabCount = incognitoTabCount.coerceAtLeast(1),
-                                    searchQuery = searchQuery,
-                                    isSearchSubmitting = isSearchSubmitting,
-                                    onQueryChange = {
-                                        searchQuery = it
-                                        if (searchError != null) onClearSearchError()
-                                    },
-                                    onSubmit = { submitQuery(searchQuery) },
-                                    onVoiceSearch = onVoiceSearchClick,
-                                    onOpenAiHelper = onOpenAiAssistant,
-                                    onExitIncognito = { onTogglePrivateMode(false) },
-                                    onEndIncognitoSession = onEndIncognitoSession
-                                )
-                            }
+            if (isPrivate) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = horizontalPadding,
+                        end = horizontalPadding,
+                        top = topBarHeight + 16.dp,
+                        bottom = feedBottomPadding
+                    ),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    item(key = "incognito_content") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 560.dp)
+                        ) {
+                            IncognitoNewTabContent(
+                                incognitoTabCount = incognitoTabCount.coerceAtLeast(1),
+                                searchQuery = searchQuery,
+                                isSearchSubmitting = isSearchSubmitting,
+                                onQueryChange = {
+                                    searchQuery = it
+                                    if (searchError != null) onClearSearchError()
+                                },
+                                onSubmit = { submitQuery(searchQuery) },
+                                onVoiceSearch = onVoiceSearchClick,
+                                onOpenAiHelper = onOpenAiAssistant,
+                                onExitIncognito = { onTogglePrivateMode(false) },
+                                onEndIncognitoSession = onEndIncognitoSession
+                            )
                         }
                     }
-                } else {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .testTag("home_v2_feed_list"),
-                        contentPadding = PaddingValues(
-                            start = horizontalPadding,
-                            end = horizontalPadding,
-                            top = if (isWide) 12.dp else 4.dp,
-                            bottom = 24.dp
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        // ==================== 1. VEYRA HANGING BRANDING ====================
-                        item(key = "section_branding") {
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("home_v2_feed_list"),
+                    contentPadding = PaddingValues(
+                        start = horizontalPadding,
+                        end = horizontalPadding,
+                        top = topBarHeight + if (isWide) 12.dp else 4.dp,
+                        bottom = feedBottomPadding
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    // ==================== 1. VEYRA HANGING BRANDING ====================
+                    item(key = "section_branding") {
                             Box(
                                 contentAlignment = Alignment.TopCenter,
                                 modifier = Modifier
@@ -878,6 +868,119 @@ fun HomeScreen(
                         }
                     }
                 }
+            }
+
+        // Translucent status bar scrim so scrolled news cards remain readable behind system icons
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsTopHeight(WindowInsets.statusBars)
+                .background(MaterialTheme.colorScheme.background.copy(alpha = 0.96f))
+                .align(Alignment.TopCenter)
+        )
+
+        // Dynamic Top App UI Header (slides smoothly away when scrolling down, returns on scroll up)
+        AnimatedVisibility(
+            visible = chromeState.isTopChromeVisible,
+            enter = slideInVertically(
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                initialOffsetY = { -it }
+            ) + fadeIn(animationSpec = tween(durationMillis = 180)),
+            exit = slideOutVertically(
+                animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                targetOffsetY = { -it }
+            ) + fadeOut(animationSpec = tween(durationMillis = 150)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .testTag("home_dynamic_top_bar")
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.background.copy(alpha = 0.96f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(topBarHeight)
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Spacer(modifier = Modifier.weight(1f))
+
+                    VeyraTabCountButton(
+                        tabCount = tabCount,
+                        onClick = onOpenTabs,
+                        contentDescription = stringResource(R.string.tabs_desc),
+                        testTag = "home_tabs_button"
+                    )
+
+                    Box {
+                        VeyraIconButton(
+                            icon = Icons.Default.MoreVert,
+                            contentDescription = stringResource(R.string.more_options_desc),
+                            onClick = { isMenuOpen = true },
+                            testTag = "home_menu_button"
+                        )
+                        ChromeOverflowMenu(
+                            expanded = isMenuOpen,
+                            onDismiss = { isMenuOpen = false },
+                            canGoForward = false,
+                            isBookmarked = false,
+                            isLoading = false,
+                            isDesktopMode = false,
+                            isOnWebPage = false,
+                            onGoForward = {},
+                            onToggleBookmark = {},
+                            onDownloadPage = {},
+                            onOpenPageInfo = {},
+                            onReloadOrStop = {},
+                            onNewTab = { onNewTab(false) },
+                            onNewIncognitoTab = { onNewTab(true) },
+                            onOpenHistory = { onOpenLibrary(LibrarySection.HISTORY) },
+                            onOpenDownloads = { onOpenLibrary(LibrarySection.DOWNLOADS) },
+                            onOpenBookmarks = { onOpenLibrary(LibrarySection.BOOKMARKS) },
+                            onOpenRecentTabs = { onOpenLibrary(LibrarySection.CLOSED_TABS) },
+                            onShare = {},
+                            onFindInPage = {},
+                            onToggleDesktopSite = {},
+                            onOpenSettings = onOpenSettings
+                        )
+                    }
+                }
+            }
+        }
+
+        // Dynamic Bottom Navigation Bar:
+        // Strictly removed from composition whenever Android keyboard is open so tabs never
+        // float above or overlap the keyboard; animates smoothly on scroll when keyboard is closed.
+        if (hasUnifiedBottomNav && !chromeState.isImeVisible) {
+            AnimatedVisibility(
+                visible = chromeState.isScrollChromeVisible,
+                enter = slideInVertically(
+                    animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+                    initialOffsetY = { it }
+                ) + fadeIn(animationSpec = tween(durationMillis = 180)),
+                exit = slideOutVertically(
+                    animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                    targetOffsetY = { it }
+                ) + fadeOut(animationSpec = tween(durationMillis = 150)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .testTag("home_dynamic_bottom_bar_container")
+            ) {
+                HomeUnifiedBottomNavigationBar(
+                    selectedTab = VeyraSearchTab.HOME,
+                    onSelectTab = onOpenVeyraSection,
+                    modifier = Modifier.onSizeChanged { size ->
+                        if (size.height > 0) {
+                            measuredBottomNavHeight = with(density) { size.height.toDp() }
+                        }
+                    }
+                )
             }
         }
     }

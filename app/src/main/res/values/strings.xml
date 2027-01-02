@@ -263,4 +263,13 @@
     <string name="discover_ad_loading">Loading sponsored content</string>
     <string name="discover_ad_icon_desc">Advertiser icon</string>
     <string name="discover_ad_card_desc">Sponsored advertisement</string>
+    <string name="in_app_update_ready_title">VEYRA update is ready</string>
+    <string name="in_app_update_ready_message">A newer version of VEYRA has been downloaded and is ready to install. Restart to finish updating.</string>
+    <string name="in_app_update_restart_install">Restart &amp; Install</string>
+    <string name="in_app_update_later">Later</string>
+    <string name="in_app_update_downloading">Downloading update…</string>
+    <string name="in_app_update_downloading_percent">Downloading update… %1$d%%</string>
+    <string name="in_app_update_installing">Installing VEYRA update…</string>
+    <string name="in_app_update_failed">Could not complete the update right now.</string>
+    <string name="in_app_update_install_failed">Could not install the downloaded update. Please try again.</string>
 </resources>

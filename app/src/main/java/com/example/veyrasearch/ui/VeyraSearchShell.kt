@@ -2,9 +2,13 @@ package com.example.veyrasearch.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -16,18 +20,22 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -50,19 +58,27 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.ui.navigation.LocalVeyraBottomChromePadding
+import com.example.ui.navigation.rememberDynamicChromeState
 import com.example.auth.AuthSessionState
 import com.example.homepage.discover.DiscoverCategory
 import com.example.homepage.discover.DiscoverLanguage
@@ -229,48 +245,28 @@ fun VeyraSearchShellScreen(
             .testTag("veyra_search_shell_root")
     ) {
         val isDesktopLayout = maxWidth >= 600.dp
+        val density = LocalDensity.current
+        val chromeState = rememberDynamicChromeState()
+        val showMobileHomeTopBar = !isDesktopLayout &&
+            uiState.activeTab != VeyraSearchTab.WEBMASTER &&
+            uiState.activeTab != VeyraSearchTab.SEARCH &&
+            uiState.activeTab != VeyraSearchTab.PROFILE
+        var measuredBottomNavHeight by remember { mutableStateOf(80.dp) }
+        val navBarsBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val bottomChromePadding = when {
+            isDesktopLayout -> 0.dp
+            chromeState.isImeVisible -> 0.dp
+            chromeState.isScrollChromeVisible -> measuredBottomNavHeight
+            else -> navBarsBottom
+        }
 
-        Scaffold(
-            containerColor = MaterialTheme.colorScheme.background,
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            topBar = {
-                if (isDesktopLayout) {
-                    VeyraSearchDesktopTopBar(
-                        activeTab = uiState.activeTab,
-                        onSelectTab = handleTabSelection,
-                        onBackToBrowser = onOpenBrowserHome ?: onBackToBrowser
-                    )
-                } else if (uiState.activeTab != VeyraSearchTab.WEBMASTER &&
-                    uiState.activeTab != VeyraSearchTab.SEARCH &&
-                    uiState.activeTab != VeyraSearchTab.PROFILE
-                ) {
-                    VeyraSearchMobileTopBar(
-                        activeTab = uiState.activeTab,
-                        onBack = {
-                            if (onOpenBrowserHome != null) {
-                                onOpenBrowserHome()
-                            } else if (!onHandleInternalBack()) {
-                                onBackToBrowser()
-                            }
-                        }
-                    )
-                }
-            },
-            bottomBar = {
-                if (!isDesktopLayout) {
-                    VeyraSearchMobileBottomNav(
-                        activeTab = uiState.activeTab,
-                        onSelectTab = handleTabSelection
-                    )
-                }
-            }
-        ) { innerPadding ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-            ) {
+        // Switching tabs always restores the bottom navigation (unless keyboard is open)
+        LaunchedEffect(uiState.activeTab) {
+            chromeState.showChrome()
+        }
+
+        val tabContent: @Composable () -> Unit = {
+            CompositionLocalProvider(LocalVeyraBottomChromePadding provides bottomChromePadding) {
                 AnimatedContent(
                     targetState = uiState.activeTab,
                     transitionSpec = {
@@ -414,6 +410,113 @@ fun VeyraSearchShellScreen(
                             onShowMessage = onShowMessage,
                             isSuperAdmin = isSuperAdmin,
                             onOpenAdminControlCenter = onOpenAdminControlCenter
+                        )
+                    }
+                }
+            }
+        }
+
+        if (isDesktopLayout) {
+            Scaffold(
+                containerColor = MaterialTheme.colorScheme.background,
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                topBar = {
+                    VeyraSearchDesktopTopBar(
+                        activeTab = uiState.activeTab,
+                        onSelectTab = handleTabSelection,
+                        onBackToBrowser = onOpenBrowserHome ?: onBackToBrowser
+                    )
+                }
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                        .imePadding()
+                ) {
+                    tabContent()
+                }
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background)
+            ) {
+                // Full-bleed tab content; imePadding() resizes cleanly above keyboard across all 4 tabs
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = if (showMobileHomeTopBar) 56.dp else 0.dp)
+                        .then(if (showMobileHomeTopBar) Modifier.statusBarsPadding() else Modifier)
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                        .imePadding()
+                        .nestedScroll(chromeState.nestedScrollConnection)
+                ) {
+                    tabContent()
+                }
+
+                if (showMobileHomeTopBar) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .windowInsetsTopHeight(WindowInsets.statusBars)
+                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f))
+                            .align(Alignment.TopCenter)
+                    )
+                    AnimatedVisibility(
+                        visible = chromeState.isTopChromeVisible,
+                        enter = slideInVertically(
+                            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                            initialOffsetY = { -it }
+                        ) + fadeIn(animationSpec = tween(durationMillis = 180)),
+                        exit = slideOutVertically(
+                            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                            targetOffsetY = { -it }
+                        ) + fadeOut(animationSpec = tween(durationMillis = 150)),
+                        modifier = Modifier.align(Alignment.TopCenter)
+                    ) {
+                        VeyraSearchMobileTopBar(
+                            activeTab = uiState.activeTab,
+                            onBack = {
+                                if (onOpenBrowserHome != null) {
+                                    onOpenBrowserHome()
+                                } else if (!onHandleInternalBack()) {
+                                    onBackToBrowser()
+                                }
+                            }
+                        )
+                    }
+                }
+
+                // Bottom navigation bar:
+                // Completely removed whenever the Android keyboard is open so tabs never appear
+                // above or overlap the keyboard; slides smoothly on scroll when keyboard is closed.
+                if (!chromeState.isImeVisible) {
+                    AnimatedVisibility(
+                        visible = chromeState.isScrollChromeVisible,
+                        enter = slideInVertically(
+                            animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+                            initialOffsetY = { it }
+                        ) + fadeIn(animationSpec = tween(durationMillis = 180)),
+                        exit = slideOutVertically(
+                            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                            targetOffsetY = { it }
+                        ) + fadeOut(animationSpec = tween(durationMillis = 150)),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .testTag("veyra_search_mobile_bottom_nav_container")
+                    ) {
+                        VeyraSearchMobileBottomNav(
+                            activeTab = uiState.activeTab,
+                            onSelectTab = handleTabSelection,
+                            modifier = Modifier.onSizeChanged { size ->
+                                if (size.height > 0) {
+                                    measuredBottomNavHeight = with(density) { size.height.toDp() }
+                                }
+                            }
                         )
                     }
                 }
@@ -605,12 +708,13 @@ private fun VeyraSearchMobileTopBar(
 @Composable
 private fun VeyraSearchMobileBottomNav(
     activeTab: VeyraSearchTab,
-    onSelectTab: (VeyraSearchTab) -> Unit
+    onSelectTab: (VeyraSearchTab) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
         tonalElevation = 3.dp,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .testTag("veyra_search_mobile_bottom_nav")
     ) {

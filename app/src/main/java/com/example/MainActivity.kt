@@ -142,6 +142,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import java.util.Locale
+import com.example.updates.InAppUpdateController
+import com.example.updates.InAppUpdateControllerFactory
+import com.example.updates.InAppUpdateUiHost
+import com.example.updates.InAppUpdateUiState
 
 class MainActivity : FragmentActivity() {
 
@@ -151,7 +155,7 @@ class MainActivity : FragmentActivity() {
     private val pcModeActivationManager = PcModeActivationManager()
     private var pcModeHardwareKeyHandler: ((KeyEvent) -> Boolean)? = null
     private var mobileHardwareKeyHandler: ((KeyEvent) -> Boolean)? = null
-    private val pendingNotificationUrl = MutableStateFlow<String?>(null)
+    private val pendingNotificationIntent = MutableStateFlow<Triple<String, String?, String?>?>(null)
     private val pendingOAuthCallbackUri = MutableStateFlow<Uri?>(null)
     private val pendingExternalWebUrl = MutableStateFlow<String?>(null)
     private val pendingDownloadDeepLink = MutableStateFlow<Pair<Long, Boolean>?>(null)
@@ -160,6 +164,8 @@ class MainActivity : FragmentActivity() {
 
     private lateinit var webAuthnIntentSenderLauncher: ActivityResultLauncher<IntentSenderRequest>
     private var webAuthnBridgeLauncher: GeckoWebAuthnActivityDelegate.IntentSenderLauncher? = null
+    private lateinit var inAppUpdateLauncher: ActivityResultLauncher<IntentSenderRequest>
+    private var inAppUpdateController: InAppUpdateController? = null
     private lateinit var defaultBrowserRoleLauncher: ActivityResultLauncher<Intent>
     private lateinit var firstLaunchNotificationPermissionLauncher: ActivityResultLauncher<String>
 
@@ -192,6 +198,17 @@ class MainActivity : FragmentActivity() {
         GeckoRuntimeProvider.webAuthnActivityDelegate.bindActivity(this, bridgeLauncher)
         GeckoRuntimeProvider.ensureActivityDelegateAttached()
 
+        // Official Google Play In-App Updates (no-op on Amazon flavor)
+        inAppUpdateLauncher = registerForActivityResult(
+            ActivityResultContracts.StartIntentSenderForResult()
+        ) { result ->
+            inAppUpdateController?.onActivityResult(result.resultCode)
+        }
+        val updateController = InAppUpdateControllerFactory.create(applicationContext).also {
+            it.bindActivityResultLauncher(inAppUpdateLauncher)
+        }
+        inAppUpdateController = updateController
+
         handleIncomingIntent(intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
@@ -220,19 +237,21 @@ class MainActivity : FragmentActivity() {
         applyPcModeSystemWindowState(initialPcMode)
 
         setContent {
-            val notifUrl by pendingNotificationUrl.collectAsStateWithLifecycle()
+            val notifPayload by pendingNotificationIntent.collectAsStateWithLifecycle()
             val oauthCallback by pendingOAuthCallbackUri.collectAsStateWithLifecycle()
             val externalUrl by pendingExternalWebUrl.collectAsStateWithLifecycle()
             val downloadDeepLink by pendingDownloadDeepLink.collectAsStateWithLifecycle()
             val openAiDownloadCenter by pendingOpenAiDownloadCenter.collectAsStateWithLifecycle()
             val openPrivateStorageUnlock by pendingOpenPrivateStorageUnlock.collectAsStateWithLifecycle()
 
+            val inAppUpdateState by updateController.uiState.collectAsStateWithLifecycle()
+
             VeyraBrowserApp(
                 initialPcMode = initialPcMode,
                 playUbuntuBootSplash = playUbuntuBootSplash,
                 pcModeActivationManager = pcModeActivationManager,
-                pendingNotificationUrl = notifUrl,
-                onConsumeNotificationUrl = { pendingNotificationUrl.value = null },
+                pendingNotificationIntent = notifPayload,
+                onConsumeNotificationIntent = { pendingNotificationIntent.value = null },
                 pendingOAuthCallbackUri = oauthCallback,
                 onConsumeOAuthCallbackUri = { pendingOAuthCallbackUri.value = null },
                 pendingExternalWebUrl = externalUrl,
@@ -243,6 +262,10 @@ class MainActivity : FragmentActivity() {
                 onConsumeOpenAiDownloadCenter = { pendingOpenAiDownloadCenter.value = false },
                 pendingOpenPrivateStorageUnlock = openPrivateStorageUnlock,
                 onConsumePrivateStorageUnlock = { pendingOpenPrivateStorageUnlock.value = false },
+                inAppUpdateState = inAppUpdateState,
+                onConfirmInAppUpdateInstall = { updateController.confirmCompleteFlexibleUpdate() },
+                onDismissInAppUpdateLater = { updateController.dismissReadyDialogForLater() },
+                onClearInAppUpdateError = { updateController.clearTransientMessage() },
                 onBindViewModel = { vm -> activeViewModel = vm },
                 onBindPremiumViewModel = { vm -> activePremiumViewModel = vm },
                 onBindSignedInUser = { user -> activeSignedInUser = user },
@@ -252,6 +275,9 @@ class MainActivity : FragmentActivity() {
             )
         }
 
+        if (savedInstanceState == null) {
+            updateController.checkForUpdate(this, isResume = false)
+        }
         scheduleFirstLaunchPromptsIfNeeded()
     }
 
@@ -355,7 +381,7 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        extractSafeNotificationUrl(intent)?.let { pendingNotificationUrl.value = it }
+        extractSafeNotificationPayload(intent)?.let { pendingNotificationIntent.value = it }
         extractOAuthCallbackUri(intent)?.let { pendingOAuthCallbackUri.value = it }
         extractExternalHttpUrl(intent)?.let { pendingExternalWebUrl.value = it }
         if (intent?.action == DownloadNotificationManager.ACTION_OPEN_DOWNLOAD_DETAILS) {
@@ -408,6 +434,7 @@ class MainActivity : FragmentActivity() {
         activeViewModel?.refreshApkInstallPermissionState()
         activePremiumViewModel?.checkAutomaticExpiry()
         activePremiumViewModel?.onReturnedFromPaymentLink(activeSignedInUser)
+        inAppUpdateController?.checkForUpdate(this, isResume = true)
     }
 
     override fun onTrimMemory(level: Int) {
@@ -444,13 +471,20 @@ class MainActivity : FragmentActivity() {
             cancelInFlight = !isChangingConfigurations
         )
         webAuthnBridgeLauncher = null
+        inAppUpdateController?.onDestroy()
+        inAppUpdateController = null
         super.onDestroy()
     }
 
-    private fun extractSafeNotificationUrl(intent: Intent?): String? {
+    private fun extractSafeNotificationPayload(intent: Intent?): Triple<String, String?, String?>? {
         if (intent?.action != WebsiteNotificationManager.ACTION_OPEN_WEBSITE_NOTIFICATION) return null
         val candidate = intent.getStringExtra(WebsiteNotificationManager.EXTRA_NOTIFICATION_URL)
-        return candidate?.takeIf { OriginNormalizer.isSafeNavigationUrl(it) }
+        val safeUrl = candidate?.takeIf { OriginNormalizer.isSafeNavigationUrl(it) } ?: return null
+        val safeOrigin = OriginNormalizer.normalizeOrigin(
+            intent.getStringExtra(WebsiteNotificationManager.EXTRA_NOTIFICATION_ORIGIN)
+        )
+        val safeTag = intent.getStringExtra(WebsiteNotificationManager.EXTRA_NOTIFICATION_TAG)
+        return Triple(safeUrl, safeOrigin, safeTag)
     }
 
     private fun extractOAuthCallbackUri(intent: Intent?): Uri? {
@@ -484,8 +518,8 @@ private fun VeyraBrowserApp(
     initialPcMode: Boolean,
     playUbuntuBootSplash: Boolean,
     pcModeActivationManager: PcModeActivationManager,
-    pendingNotificationUrl: String?,
-    onConsumeNotificationUrl: () -> Unit,
+    pendingNotificationIntent: Triple<String, String?, String?>?,
+    onConsumeNotificationIntent: () -> Unit,
     pendingOAuthCallbackUri: Uri?,
     onConsumeOAuthCallbackUri: () -> Unit,
     pendingExternalWebUrl: String?,
@@ -496,6 +530,10 @@ private fun VeyraBrowserApp(
     onConsumeOpenAiDownloadCenter: () -> Unit,
     pendingOpenPrivateStorageUnlock: Boolean,
     onConsumePrivateStorageUnlock: () -> Unit,
+    inAppUpdateState: InAppUpdateUiState,
+    onConfirmInAppUpdateInstall: () -> Unit,
+    onDismissInAppUpdateLater: () -> Unit,
+    onClearInAppUpdateError: () -> Unit,
     onBindViewModel: (BrowserViewModel?) -> Unit,
     onBindPremiumViewModel: (PremiumViewModel?) -> Unit,
     onBindSignedInUser: (com.example.auth.AuthUserProfile?) -> Unit,
@@ -990,10 +1028,15 @@ private fun VeyraBrowserApp(
         }
     }
 
-    LaunchedEffect(pendingNotificationUrl) {
-        if (!pendingNotificationUrl.isNullOrBlank()) {
-            viewModel.openNotificationTargetUrl(pendingNotificationUrl)
-            onConsumeNotificationUrl()
+    LaunchedEffect(pendingNotificationIntent) {
+        val payload = pendingNotificationIntent
+        if (payload != null) {
+            viewModel.openNotificationTargetUrl(
+                url = payload.first,
+                origin = payload.second,
+                tag = payload.third
+            )
+            onConsumeNotificationIntent()
         }
     }
 
@@ -2261,6 +2304,14 @@ private fun VeyraBrowserApp(
                     viewModel = viewModel,
                     aiAssistantViewModel = aiAssistantViewModel,
                     onDismiss = { pendingWebpageTextAiDialog = null }
+                )
+
+                // Official Google Play Flexible Update progress pill & ready-to-install dialog
+                InAppUpdateUiHost(
+                    state = inAppUpdateState,
+                    onConfirmRestartAndInstall = onConfirmInAppUpdateInstall,
+                    onDismissForLater = onDismissInAppUpdateLater,
+                    onClearError = onClearInAppUpdateError
                 )
             }
         }

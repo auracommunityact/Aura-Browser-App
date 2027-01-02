@@ -87,6 +87,7 @@ import com.example.homepage.discover.DiscoverLanguage
 import com.example.homepage.discover.DiscoverUiState
 import com.example.veyrasearch.model.VeyraSearchCategory
 import com.example.veyrasearch.model.VeyraSearchUiState
+import com.example.ui.navigation.LocalVeyraBottomChromePadding
 import com.example.veyrasearch.ui.devcenter.DevCenterSection
 import com.example.veyrasearch.ui.profile.AdminDashboard
 import com.example.veyrasearch.ui.profile.AvatarPreviewDialog
@@ -237,13 +238,14 @@ fun VeyraProfileTab(
             onOpenSettings = onOpenAppSettings
         )
 
+        val bottomChromePadding = LocalVeyraBottomChromePadding.current
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
                 .testTag("veyra_search_profile_tab"),
-            contentPadding = PaddingValues(bottom = 28.dp),
+            contentPadding = PaddingValues(bottom = 28.dp + bottomChromePadding),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             if (hasBanner) {

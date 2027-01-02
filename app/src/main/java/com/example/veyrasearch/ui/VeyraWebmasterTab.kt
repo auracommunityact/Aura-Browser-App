@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import com.example.auth.AuthSessionState
 import com.example.veyrasearch.model.VeyraSearchUiState
 import com.example.veyrasearch.model.WebmasterVerificationMethod
+import com.example.ui.navigation.LocalVeyraBottomChromePadding
 import com.example.veyrasearch.ui.webmaster.ErrorStateView
 import com.example.veyrasearch.ui.webmaster.WebmasterCard
 import com.example.veyrasearch.ui.webmaster.WebmasterSection
@@ -292,14 +293,17 @@ fun VeyraWebmasterTab(
                         }
                     }
 
+                    val bottomChromePadding = LocalVeyraBottomChromePadding.current
                     LazyColumn(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
                             .testTag("veyra_search_webmaster_tab"),
                         contentPadding = PaddingValues(
-                            horizontal = if (usePersistentSidebar) 28.dp else 14.dp,
-                            vertical = 16.dp
+                            start = if (usePersistentSidebar) 28.dp else 14.dp,
+                            end = if (usePersistentSidebar) 28.dp else 14.dp,
+                            top = 16.dp,
+                            bottom = 16.dp + bottomChromePadding
                         ),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(14.dp)
